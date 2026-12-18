@@ -1,3 +1,9 @@
+import 'package:mangayomi/services/reading_profiles.dart';
+
+import 'dart:ui' as ui;
+
+import 'widgets/series_controls.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/modules/manga/reader/mixins/page_ocr_mixin.dart';
@@ -70,7 +76,14 @@ class _ImageViewVerticalState extends ConsumerState<ImageViewVertical>
     return applyReaderColorFilter(
       GestureDetector(
         onLongPress: () => widget.onLongPressData.call(widget.data),
-        child: imageWidget,
+        child:
+            ReadingProfile.series(
+                  'manga',
+                  widget.data.chapter?.mangaId,
+                ).get('sharpen', false) &&
+                ui.ImageFilter.isShaderFilterSupported
+            ? SharpenedPage(child: imageWidget)
+            : imageWidget,
       ),
       ref,
     );

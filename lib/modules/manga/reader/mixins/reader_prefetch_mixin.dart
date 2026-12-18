@@ -27,7 +27,23 @@ mixin ReaderPrefetchMixin<T extends ConsumerStatefulWidget>
   final List<int> cropBorderCheckList = [];
   Timer? evictionAndPrefetchDebounce;
 
-  int get pagePreloadAmount => ref.read(pagePreloadAmountStateProvider);
+  DateTime? _conserveUntil;
+  double? _kilobytesPerSecond;
+  void reducePrefetch() {
+    _conserveUntil = DateTime.now().add(const Duration(seconds: 45));
+    _prefetchSessionId++;
+  }
+
+  int get pagePreloadAmount {
+    final cache = PaintingBinding.instance.imageCache;
+    return adaptivePreload(
+      ref.read(pagePreloadAmountStateProvider),
+      memoryPressure:
+          (_conserveUntil?.isAfter(DateTime.now()) ?? false) ||
+          cache.currentSizeBytes > cache.maximumSizeBytes * .85,
+      throughput: _kilobytesPerSecond,
+    );
+  }
 
   Chapter get activeChapterForPrefetch;
   ReaderController get activeReaderControllerForPrefetch;
@@ -174,7 +190,7 @@ mixin ReaderPrefetchMixin<T extends ConsumerStatefulWidget>
     );
     final startIdx = actualIdx.clamp(0, pages.length - 1);
 
-    final preloadAmount = ref.read(pagePreloadAmountStateProvider);
+    final preloadAmount = pagePreloadAmount;
     final forwardLimit = (startIdx + preloadAmount).clamp(0, pages.length - 1);
     final backwardLimit = (startIdx - 2).clamp(0, pages.length - 1);
 
@@ -202,7 +218,14 @@ mixin ReaderPrefetchMixin<T extends ConsumerStatefulWidget>
 
           final provider = page.getImageProvider(ref, true);
           if (provider is CustomExtendedNetworkImageProvider) {
-            await provider.getNetworkImageData();
+            final clock = Stopwatch()..start();
+            final bytes = await provider.getNetworkImageData();
+            final elapsed = clock.elapsedMilliseconds;
+            if (bytes != null && elapsed >= 80) {
+              final sample = bytes.length * 1000 / 1024 / elapsed;
+              _kilobytesPerSecond =
+                  (_kilobytesPerSecond ?? sample) * .7 + sample * .3;
+            }
             if (page.resolvedFilePath == null) {
               final path = await page.getLocalFilePath;
               if (path != null) {
@@ -214,7 +237,9 @@ mixin ReaderPrefetchMixin<T extends ConsumerStatefulWidget>
       }
     }
 
-    await Future.wait([worker(), worker(), worker()]);
+    await Future.wait(
+      List.generate(preloadAmount.clamp(1, 3), (_) => worker()),
+    );
   }
 
   Future<void> handleEvictionsAndPrefetch() async {
@@ -328,4 +353,15 @@ mixin ReaderPrefetchMixin<T extends ConsumerStatefulWidget>
     ];
     setState(() => preloadManager.replacePage(index, parts));
   }
+}
+
+int adaptivePreload(
+  int requested, {
+  required bool memoryPressure,
+  double? throughput,
+}) {
+  if (requested <= 0) return 0;
+  if (memoryPressure || (throughput != null && throughput < 250)) return 1;
+  if (throughput != null && throughput < 900) return requested.clamp(1, 3);
+  return requested;
 }

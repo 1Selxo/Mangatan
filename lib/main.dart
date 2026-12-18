@@ -1,3 +1,5 @@
+import 'package:mangayomi/services/reading_profiles.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -5,7 +7,7 @@ import 'dart:ui' show AppExitResponse;
 
 import 'package:app_links/app_links.dart';
 import 'package:hive_flutter/adapters.dart';
-import 'package:mangayomi/modules/widgets/end_selection.dart';
+import 'package:mangayomi/modules/main_view/end_selection.dart';
 import 'package:mangayomi/services/crash_native.dart';
 import 'package:mangayomi/services/sync_server.dart';
 import 'package:archive/archive.dart';
@@ -371,6 +373,7 @@ Future<void> _postLaunchInit(StorageProvider storage) async {
   }
   // The tracker library cache moved to Isar; its old Hive files go.
   unawaited(_deleteLegacyHiveCache());
+  await ReadingProfile.initialize();
   YouTubePreferences.markStorageReady();
   unawaited(PlayerOutputPreferences.load());
   unawaited(DictionaryUpdateService.instance.runAutomaticIfDue());

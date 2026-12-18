@@ -1,10 +1,10 @@
+import '../utils/novel_notebook.dart';
+
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:flutter_tts/flutter_tts.dart';
-import 'package:html/parser.dart' as html_parser;
-import 'package:html/dom.dart' as dom;
+import 'package:mangayomi/modules/novel/utils/novel_text.dart';
 
 enum TtsState { stopped, playing, paused }
 
@@ -44,6 +44,11 @@ class NovelTtsService {
   List<String> _paragraphs = [];
   List<String> get paragraphs => _paragraphs;
 
+  String pronunciations = '';
+  Map<String, String>? dialogueVoice;
+  Map<String, String>? narratorVoice;
+  SpokenText? _spoken;
+  bool _bookVoiceActive = false;
   int _currentIndex = 0;
   int get currentIndex => _currentIndex;
   int _currentWordStart = -1;
@@ -89,8 +94,12 @@ class NovelTtsService {
       String word,
     ) {
       if (_state == TtsState.playing) {
-        final absoluteStart = startOffset + _currentUtteranceOffset;
-        final absoluteEnd = endOffset + _currentUtteranceOffset;
+        final absoluteStart =
+            (_spoken?.original(startOffset) ?? startOffset) +
+            _currentUtteranceOffset;
+        final absoluteEnd =
+            (_spoken?.original(endOffset) ?? endOffset) +
+            _currentUtteranceOffset;
         _currentWordStart = absoluteStart;
         _currentWordEnd = absoluteEnd;
         _wordProgressController.add(
@@ -157,38 +166,8 @@ class NovelTtsService {
     _pausedNatively = false;
   }
 
-  static const _blockSelector =
-      'p, h1, h2, h3, h4, h5, h6, li, blockquote, div';
-
-  List<String> extractParagraphs(String htmlContent) {
-    final doc = html_parser.parse(htmlContent);
-    final body = doc.body;
-    if (body == null) return [];
-
-    final text = body.text.trim();
-    if (text.isEmpty) return [];
-
-    final blocks = _getLeafBlocks(body);
-    final paragraphs = <String>[];
-    for (final block in blocks) {
-      final t = block.text.trim();
-      if (t.isNotEmpty) {
-        paragraphs.add(t);
-      }
-    }
-
-    // Fallback: if no block elements found, split by newlines
-    if (paragraphs.isEmpty) {
-      for (final line in text.split(RegExp(r'\n+'))) {
-        final trimmed = line.trim();
-        if (trimmed.isNotEmpty) {
-          paragraphs.add(trimmed);
-        }
-      }
-    }
-
-    return paragraphs;
-  }
+  List<String> extractParagraphs(String htmlContent) =>
+      NovelText(htmlContent).paragraphs;
 
   Future<void> setSpeed(double speed) async {
     _speed = speed;
@@ -247,7 +226,10 @@ class NovelTtsService {
     await _ensureInitialized();
     if (session != _sessionGeneration) return;
     _paragraphs = extractParagraphs(htmlContent);
-    if (_paragraphs.isEmpty) return;
+    if (_paragraphs.isEmpty) {
+      _setState(TtsState.stopped);
+      return;
+    }
 
     _currentIndex = startIndex.clamp(0, _paragraphs.length - 1);
     _resetWordProgress();
@@ -294,9 +276,29 @@ class NovelTtsService {
 
     _currentUtteranceOffset = startOffset;
     _resumeOffset = startOffset;
+    final voice = isDialogue(paragraph)
+        ? dialogueVoice ?? narratorVoice
+        : narratorVoice;
+    if (voice != null) {
+      await _flutterTts!.setVoice(voice);
+      _bookVoiceActive = true;
+    } else if (_bookVoiceActive) {
+      if (Platform.isAndroid || Platform.isIOS || Platform.isMacOS) {
+        await _flutterTts!.clearVoice();
+      }
+      if (_language != null) await _flutterTts!.setLanguage(_language!);
+      _bookVoiceActive = false;
+    }
+    if (expectedSession != _sessionGeneration || _state != TtsState.playing) {
+      return;
+    }
+    _spoken = SpokenText.replace(
+      paragraph.substring(startOffset),
+      pronunciations,
+    );
     _hasStartedNativeSpeech = true;
     try {
-      await _flutterTts!.speak(paragraph.substring(startOffset));
+      await _flutterTts!.speak(_spoken!.value);
     } catch (_) {
       _hasStartedNativeSpeech = false;
       rethrow;
@@ -348,7 +350,9 @@ class NovelTtsService {
         _pausedNatively = false;
         _hasStartedNativeSpeech = true;
         try {
-          await _flutterTts!.speak(_paragraphs[_currentIndex]);
+          await _flutterTts!.speak(
+            _spoken?.value ?? _paragraphs[_currentIndex],
+          );
         } catch (_) {
           _hasStartedNativeSpeech = false;
           rethrow;
@@ -430,143 +434,18 @@ class NovelTtsService {
     _resetWordProgress();
   }
 
-  /// Returns the same HTML with `data-tts-index` on every readable block,
-  /// `data-tts-active="true"` on the active paragraph, and an inline
-  /// `<span data-tts-word="true">` around the word at [wordStart]..[wordEnd]
-  /// within the active paragraph. Also returns the total block count.
   (String, int) highlightHtml(
     String htmlContent,
     int activeIndex, {
     int wordStart = -1,
     int wordEnd = -1,
   }) {
-    final doc = html_parser.parse(htmlContent);
-    final body = doc.body;
-    if (body == null) return (htmlContent, 0);
-
-    final blocks = _getReadableBlocks(body);
-    if (blocks.isEmpty) return (htmlContent, 0);
-
-    for (int i = 0; i < blocks.length; i++) {
-      blocks[i].attributes['data-tts-index'] = '$i';
-      if (i == activeIndex) {
-        blocks[i].attributes['data-tts-active'] = 'true';
-        // Inject word-level highlight if offsets are valid.
-        if (wordStart >= 0 && wordEnd > wordStart) {
-          _highlightWordInElement(blocks[i], wordStart, wordEnd);
-        }
-      } else {
-        blocks[i].attributes.remove('data-tts-active');
-      }
-    }
-
-    return (doc.outerHtml, blocks.length);
-  }
-
-  /// Walk the text nodes of [element] and wrap the character range
-  /// [startOffset]..[endOffset] (in plain-text coordinates) with a
-  /// `<span data-tts-word="true">`.
-  void _highlightWordInElement(
-    dom.Element element,
-    int startOffset,
-    int endOffset,
-  ) {
-    final textNodes = <dom.Text>[];
-    _collectTextNodes(element, textNodes);
-
-    // Account for leading whitespace trimmed in extractParagraphs.
-    final fullText = element.text;
-    final trimmedText = fullText.trimLeft();
-    final leadingOffset = fullText.length - trimmedText.length;
-    final adjStart = startOffset + leadingOffset;
-    final adjEnd = endOffset + leadingOffset;
-
-    int currentOffset = 0;
-    for (final textNode in textNodes) {
-      final nodeText = textNode.text;
-      final nodeStart = currentOffset;
-      final nodeEnd = currentOffset + nodeText.length;
-
-      // Check whether the word range overlaps this text node.
-      if (adjStart < nodeEnd && adjEnd > nodeStart) {
-        final localStart = math.max(0, adjStart - nodeStart);
-        final localEnd = math.min(nodeText.length, adjEnd - nodeStart);
-
-        final before = nodeText.substring(0, localStart);
-        final word = nodeText.substring(localStart, localEnd);
-        final after = nodeText.substring(localEnd);
-
-        final parent = textNode.parent;
-        if (parent == null) {
-          currentOffset = nodeEnd;
-          continue;
-        }
-
-        final idx = parent.nodes.indexOf(textNode);
-        parent.nodes.removeAt(idx);
-
-        int insertAt = idx;
-        if (before.isNotEmpty) {
-          parent.nodes.insert(insertAt, dom.Text(before));
-          insertAt++;
-        }
-
-        final span = dom.Element.tag('span');
-        span.attributes['data-tts-word'] = 'true';
-        span.append(dom.Text(word));
-        parent.nodes.insert(insertAt, span);
-        insertAt++;
-
-        if (after.isNotEmpty) {
-          parent.nodes.insert(insertAt, dom.Text(after));
-        }
-
-        // If the word is fully within this node we're done;
-        // otherwise continue to wrap remaining nodes.
-        if (adjEnd <= nodeEnd) break;
-      }
-
-      currentOffset = nodeEnd;
-    }
-  }
-
-  /// Recursively collect all [dom.Text] nodes under [node] in DOM order.
-  void _collectTextNodes(dom.Node node, List<dom.Text> result) {
-    if (node is dom.Text) {
-      result.add(node);
-    } else {
-      for (final child in node.nodes.toList()) {
-        _collectTextNodes(child, result);
-      }
-    }
-  }
-
-  List<dom.Element> _getReadableBlocks(dom.Element root) {
-    return _getLeafBlocks(root);
-  }
-
-  /// Return only "leaf" block elements — blocks that don't contain other
-  /// matching block children with text. This prevents a wrapper `<div>`
-  /// from being treated as a single paragraph covering the whole chapter.
-  List<dom.Element> _getLeafBlocks(dom.Element root) {
-    final all = root.querySelectorAll(_blockSelector);
-    final allSet = all.toSet();
-    final blocks = <dom.Element>[];
-    for (final el in all) {
-      final t = el.text.trim();
-      if (t.isEmpty) continue;
-      // Skip this element if it has a descendant block that also has text.
-      final childBlocks = el.querySelectorAll(_blockSelector);
-      final hasChildBlock = childBlocks.any(
-        (child) =>
-            child != el &&
-            allSet.contains(child) &&
-            child.text.trim().isNotEmpty,
-      );
-      if (!hasChildBlock) {
-        blocks.add(el);
-      }
-    }
-    return blocks;
+    final text = NovelText(htmlContent);
+    final result = text.highlight((
+      paragraph: activeIndex,
+      start: wordStart,
+      end: wordEnd,
+    ), speech: true);
+    return (result, text.paragraphs.length);
   }
 }

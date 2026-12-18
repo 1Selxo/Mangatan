@@ -1,3 +1,7 @@
+import 'package:mangayomi/services/download_manager/download_limits.dart';
+
+import 'download_limits_sheet.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -53,7 +57,9 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
           length: 2,
           child: Scaffold(
             appBar: AppBar(
-              title: Text(l10n.downloads),
+              title: Text(
+                DownloadLimits.allowed ? l10n.downloads : 'Scheduled downloads',
+              ),
               leading: isTv
                   ? IconButton(
                       autofocus: true,
@@ -62,6 +68,24 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                     )
                   : null,
               actions: [
+                IconButton(
+                  icon: const Icon(Icons.schedule),
+                  tooltip: 'Download limits',
+                  onPressed: () async {
+                    final saved = await showModalBottomSheet<bool>(
+                      context: context,
+                      useSafeArea: true,
+                      isScrollControlled: true,
+                      builder: (_) => const DownloadLimitsSheet(),
+                    );
+                    if (mounted && saved == true) {
+                      if (DownloadLimits.allowed && !downloadsPaused.value) {
+                        resumeDownloads(ref);
+                      }
+                      setState(() {});
+                    }
+                  },
+                ),
                 // Pause while downloads run; otherwise start every download
                 // in the queue again, failed ones included, from the top.
                 ListenableBuilder(
@@ -77,9 +101,7 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                       return const SizedBox.shrink();
                     }
                     return IconButton(
-                      tooltip: running
-                          ? l10n.pause
-                          : l10n.resume_all_downloads,
+                      tooltip: running ? l10n.pause : l10n.resume_all_downloads,
                       onPressed: running
                           ? pauseDownloads
                           : () => _resumeAll(queued),

@@ -154,15 +154,18 @@ class ReaderController extends _$ReaderController
     int newIndex,
     bool save, [
     List pageUrlsFallback = const [],
+    bool? continuousEndVisible,
   ]) {
     if (chapter.isRead! || incognitoMode) return;
     final pageLength = getCachedPageLength(pageUrlsFallback);
     if (pageLength == 0 || (!save && newIndex == _lastSavedIndex)) return;
     _lastSavedIndex = newIndex;
     final isContinuousLike = getCachedIsContinuousLike();
-    final isRead = isContinuousLike
-        ? (newIndex + 2) >= pageLength - 1
-        : (newIndex + 2) >= pageLength;
+    final isRead =
+        continuousEndVisible ??
+        (isContinuousLike
+            ? (newIndex + 2) >= pageLength - 1
+            : (newIndex + 2) >= pageLength);
     if (isRead || save) {
       void executeSave() {
         if (chapter.isRead! || incognitoMode) return;

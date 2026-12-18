@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:isar_community/isar.dart';
 import 'package:mangayomi/eval/mihon/bridge_protocol.dart';
 import 'package:mangayomi/main.dart';
+import 'package:mangayomi/services/mihon_source_ids.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/services/fetch_sources_list.dart';
@@ -130,9 +131,21 @@ MihonApkImportPlan planMihonApkImport({
     scheme: 'mihon-apk',
     host: extension.packageName,
   ).toString();
+  final ids = MihonSourceIds(
+    itemType,
+    {
+      for (final source in existingSources)
+        if (source.itemType != itemType && source.id != null) source.id!,
+    },
+    {
+      for (final source in existingSources)
+        if (source.itemType == itemType && source.id != null) source.id!,
+    },
+  );
   final existingByNativeId = <String, Source>{};
   final existingPackageSources = <Source>[];
   for (final source in existingSources) {
+    if (source.itemType != itemType) continue;
     final metadata = mihonSourceMetadata(source);
     if (metadata == null) continue;
     existingByNativeId[metadata.sourceId] = source;
@@ -156,7 +169,7 @@ MihonApkImportPlan planMihonApkImport({
             isLocallyImportedMihonExtension(existing) &&
             existing.isAdded != true;
         return Source()
-          ..id = mihonLocalSourceId(descriptor.id)
+          ..id = ids.resolve(descriptor.id)
           ..name = descriptor.name
           ..baseUrl = descriptor.baseUrl
           ..lang = descriptor.lang

@@ -1,3 +1,6 @@
+import 'package:mangayomi/services/reading_profiles.dart';
+import 'package:mangayomi/modules/manga/reader/widgets/series_controls.dart';
+
 import 'dart:async';
 import 'dart:math';
 
@@ -362,6 +365,7 @@ class _MangaChapterPageGalleryState
 
   @override
   void didHaveMemoryPressure() {
+    reducePrefetch();
     DecodedImageBudget.instance.clear();
     super.didHaveMemoryPressure();
   }
@@ -399,7 +403,27 @@ class _MangaChapterPageGalleryState
     if (actualIndex < 0 || actualIndex >= pages.length) return;
     final index = pages[actualIndex].index;
     if (index != null) {
-      _readerController.setPageIndex(index, true, _chapterUrlModel.pageUrls);
+      if (!_readerController.incognitoMode &&
+          chapter.id != null &&
+          _cachedReaderMode.isContinuous) {
+        unawaited(_series.set('position.${chapter.id}', [index, _withinPage]));
+      }
+      if (!_readerController.incognitoMode && chapter.id != null) {
+        unawaited(
+          _series.set(
+            'pages.${chapter.id}',
+            _chapterUrlModel.pageUrls.isEmpty
+                ? _chapterUrlModel.uChapDataPreload.length
+                : _chapterUrlModel.pageUrls.length,
+          ),
+        );
+      }
+      _readerController.setPageIndex(
+        index,
+        true,
+        _chapterUrlModel.pageUrls,
+        _continuousEnd,
+      );
     }
   }
 
@@ -443,7 +467,110 @@ class _MangaChapterPageGalleryState
     });
   }
 
-  late ReaderMode _cachedReaderMode = _readerController.getReaderMode();
+  late final _series = ReadingProfile.series('manga', widget.chapter.mangaId);
+  ReaderMode? _detectLayout() => !_series.get('auto', false)
+      ? null
+      : suggestedLayout(
+          _readerController.getManga().genre ?? const [],
+          pages
+              .take(6)
+              .where((p) => p.loadedHeight != null && (p.loadedWidth ?? 0) > 0)
+              .map((p) => p.loadedHeight! / p.loadedWidth!),
+        );
+
+  late ReaderMode _cachedReaderMode =
+      (_series.get('auto', false)
+          ? suggestedLayout(
+              _readerController.getManga().genre ?? const [],
+              const [],
+            )
+          : null) ??
+      _readerController.getReaderMode();
+  Future<void> _seriesControls() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (_) => SeriesControls(profile: _series),
+    );
+    if (!mounted) return;
+    final mode = _detectLayout();
+    if (mode != null && mode != _cachedReaderMode) _setReaderMode(mode, ref);
+    setState(() {});
+  }
+
+  double _withinPage = 0;
+  bool _endVisible = false;
+  bool? get _continuousEnd =>
+      _cachedReaderMode.isContinuous && _pageMode != PageMode.doublePage
+      ? _endVisible
+      : null;
+
+  // Wide and extra-tall images can be split after decoding. The file's
+  // original page number plus a proportion across its slices is stable.
+  (double, double) _pageSpan(int index) {
+    var first = index;
+    var last = index;
+    if (index < pages.length && pages[index].srcRect != null) {
+      final page = pages[index];
+      bool same(int i) =>
+          i >= 0 &&
+          i < pages.length &&
+          i < _listController.numberOfItems &&
+          pages[i].chapter?.id == page.chapter?.id &&
+          pages[i].index == page.index;
+      while (same(first - 1)) {
+        first--;
+      }
+      while (same(last + 1)) {
+        last++;
+      }
+    }
+    final start = _itemStart(first);
+    final end = _itemStart(last) + _listController.extentForIndex(last).$1;
+    return (start, end - start);
+  }
+
+  void _releaseInitialPosition() {
+    _initialContinuousJumpPending = false;
+    _initialContinuousTargetIndex = null;
+  }
+
+  // The package exposes this only for testing. It is the same prefix
+  // lookup jumpToItem uses internally, without starting a second scroll.
+  double _itemStart(int index) =>
+      // ignore: invalid_use_of_visible_for_testing_member
+      _listController.getOffsetToReveal(index, 0);
+
+  double _fractionAt(int index) {
+    if (!_listController.isAttached ||
+        !_continuousScrollController.hasClients ||
+        index < 0 ||
+        index >= _listController.numberOfItems) {
+      return 0;
+    }
+    final (start, extent) = _pageSpan(index);
+    if (extent <= 0 || !extent.isFinite || !start.isFinite) return 0;
+    return ((_continuousScrollController.offset - start) / extent).clamp(
+      0.0,
+      .9999,
+    );
+  }
+
+  void _restoreFraction(int index, double fraction) {
+    if (fraction <= 0 || index < 0 || index >= _listController.numberOfItems) {
+      return;
+    }
+    final (start, size) = _pageSpan(index);
+    final pos = _continuousScrollController.position;
+    final target = start + size * fraction;
+    if (target.isFinite) {
+      _continuousScrollController.jumpTo(
+        target.clamp(pos.minScrollExtent, pos.maxScrollExtent),
+      );
+    }
+  }
+
   late PageMode _pageMode = _readerController.getPageMode();
   Orientation? _lastOrientation;
   Size? _lastViewSize;
@@ -516,7 +643,17 @@ class _MangaChapterPageGalleryState
     });
 
     final saved = _savedPageIndex;
-    if (saved > 0 && _cachedReaderMode.isContinuous) {
+    if (!_readerController.incognitoMode &&
+        chapter.isRead != true &&
+        _cachedReaderMode.isContinuous) {
+      final stored = _series.get('position.${chapter.id}', const <dynamic>[]);
+      if (stored.length == 2 &&
+          stored.first == saved &&
+          stored.last is double) {
+        _withinPage = stored.last;
+      }
+    }
+    if ((saved > 0 || _withinPage > 0) && _cachedReaderMode.isContinuous) {
       _initialContinuousJumpPending = true;
       _initialContinuousTargetIndex = _currentIndex;
     }
@@ -717,6 +854,11 @@ class _MangaChapterPageGalleryState
       focusNode: _keyboardFocusNode,
       child: NotificationListener<ScrollNotification>(
         onNotification: (notification) {
+          if (notification is UserScrollNotification ||
+              notification is ScrollStartNotification &&
+                  notification.dragDetails != null) {
+            _releaseInitialPosition();
+          }
           if (notification is ScrollStartNotification) {
             if (notification.dragDetails != null) {
               isUserDragging = true;
@@ -773,7 +915,7 @@ class _MangaChapterPageGalleryState
                     onFailedToLoadImage: _onFailedToLoadImage,
                     onWidePage: splitWidePage,
                     onTallPage: splitTallPage,
-                    onPageImageLoaded: _onContinuousPageImageLoaded,
+                    onPageImageLoaded: _onPageImageLoaded,
                     onWideSinglePageLoaded: (index) {
                       Future.delayed(const Duration(milliseconds: 300), () {
                         if (!mounted) return;
@@ -822,6 +964,9 @@ class _MangaChapterPageGalleryState
                   valueListenable: _hasCurrentPageImageError,
                   builder: (context, hasCurrentError, child) {
                     return ReaderOverlays(
+                      zones: _series.get('useZones', false)
+                          ? _series.get('zones', defaultZones)
+                          : null,
                       isReverseHorizontal: _isReverseHorizontal,
                       hasCurrentPageImageError: hasCurrentError,
                       isContinuousMode: readerMode.isContinuous,
@@ -893,6 +1038,13 @@ class _MangaChapterPageGalleryState
                   showChapterList: false,
                   onOcrPressed: ReaderOcrState.handleOcrButton,
                   onStatsPressed: showStatsSheet,
+                  extraActions: [
+                    ShioriMenuItem(
+                      label: 'Series controls',
+                      icon: Icons.tune,
+                      onSelected: _seriesControls,
+                    ),
+                  ],
                   onBackPressed: () => Navigator.pop(context),
                   onBookmarkPressed: () {
                     _readerController.setChapterBookmarked();
@@ -1129,6 +1281,7 @@ class _MangaChapterPageGalleryState
       _initialContinuousTargetIndex = null;
     }
     final newIndex = first;
+    _withinPage = _fractionAt(first);
     final bool pageChanged = _currentIndex != newIndex;
     _currentIndex = newIndex;
     _currentPageViewIndex.value = newIndex;
@@ -1142,6 +1295,30 @@ class _MangaChapterPageGalleryState
     if (_currentIndex! >= 0 && _currentIndex! < pagesLength) {
       final actualIndex = pageViewToActualIndex(_currentIndex!);
       _updateChapterIfNeeded(actualIndex);
+      if (_continuousEnd != null &&
+          _continuousScrollController.hasClients &&
+          last < pages.length &&
+          last < _listController.numberOfItems) {
+        final page = pages[last];
+        final pos = _continuousScrollController.position;
+        final edge = _itemStart(last) + _listController.extentForIndex(last).$1;
+        final completed =
+            page.isTransitionPage ||
+            page.chapter?.id != chapter.id ||
+            (page.index == _chapterUrlModel.pageUrls.length - 1 &&
+                (last + 1 >= pages.length ||
+                    pages[last + 1].index != page.index ||
+                    pages[last + 1].chapter?.id != chapter.id) &&
+                pageEndVisible(edge, pos.pixels, pos.viewportDimension));
+        final changed = _endVisible != completed;
+        _endVisible = completed;
+        final idx = pages[actualIndex].index;
+        if (idx != null &&
+            (changed || !pageChanged) &&
+            !_readerController.incognitoMode) {
+          _schedulePageSave(idx);
+        }
+      }
 
       // ── Next-chapter preloading: trigger when near the end ──
       // On a new page only: this runs on every frame of a scroll, and even a
@@ -1162,7 +1339,18 @@ class _MangaChapterPageGalleryState
     }
   }
 
-  void _onContinuousPageImageLoaded(int index) {
+  void _onPageImageLoaded(int index) {
+    if (_series.get('auto', false) &&
+        _cachedReaderMode != ReaderMode.webtoon &&
+        _detectLayout() == ReaderMode.webtoon) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            _series.get('auto', false) &&
+            _cachedReaderMode != ReaderMode.webtoon) {
+          _setReaderMode(ReaderMode.webtoon, ref);
+        }
+      });
+    }
     if (!_initialContinuousJumpPending ||
         !_cachedReaderMode.isContinuous ||
         _initialContinuousTargetIndex == null) {
@@ -1182,6 +1370,7 @@ class _MangaChapterPageGalleryState
         scrollController: _continuousScrollController,
         alignment: 0.0,
       );
+      _restoreFraction(targetIndex, _withinPage);
     });
   }
 
@@ -1296,7 +1485,12 @@ class _MangaChapterPageGalleryState
     if (_currentPageDisplayIndex.value != idx) {
       _currentPageDisplayIndex.value = idx;
       _updateHasCurrentError();
-      _readerController.setPageIndex(idx, false, _chapterUrlModel.pageUrls);
+      _readerController.setPageIndex(
+        idx,
+        false,
+        _chapterUrlModel.pageUrls,
+        _continuousEnd,
+      );
       _schedulePageSave(idx);
       ref.read(currentIndexProvider(chapter).notifier).setCurrentIndex(idx);
       onLearningPageShown(actualIndex);
@@ -1316,7 +1510,13 @@ class _MangaChapterPageGalleryState
     final pageUrls = _chapterUrlModel.pageUrls;
     _pageSaveTimer = Timer(const Duration(milliseconds: 300), () {
       if (!mounted) return;
-      controller.setPageIndex(idx, true, pageUrls);
+      if (controller != _readerController) return;
+      if (!_readerController.incognitoMode &&
+          chapter.id != null &&
+          _cachedReaderMode.isContinuous) {
+        unawaited(_series.set('position.${chapter.id}', [idx, _withinPage]));
+      }
+      controller.setPageIndex(idx, true, pageUrls, _continuousEnd);
     });
   }
 
@@ -1346,6 +1546,10 @@ class _MangaChapterPageGalleryState
     int? forceIndex,
     bool fromUser = false,
   }) async {
+    if (fromUser) {
+      _releaseInitialPosition();
+      unawaited(_series.set('auto', false));
+    }
     // A new reading mode moves the tap zones; show where they went, for a
     // moment, whether or not the map is set to show on start.
     final showOverlay =
@@ -1389,6 +1593,7 @@ class _MangaChapterPageGalleryState
     }
     // Wait for the next frame so the scroll view rebuilds
     await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || _cachedReaderMode != value) return;
 
     final isDoubleInNewMode =
         effectivePageMode == PageMode.doublePage &&
@@ -1407,6 +1612,9 @@ class _MangaChapterPageGalleryState
       if (_listController.isAttached &&
           _continuousScrollController.hasClients) {
         _jumpToContinuousPage(targetIndex);
+        if (_initialContinuousJumpPending) {
+          _restoreFraction(targetIndex, _withinPage);
+        }
         // The strip estimates the extents of pages it has not laid out yet;
         // as their images load the estimate changes and a single jump ended
         // on the page before (S6). Aim again while they settle, unless the
@@ -1423,11 +1631,21 @@ class _MangaChapterPageGalleryState
             break;
           }
           final shown = _listController.visibleRange?.$1;
+          if (_initialContinuousJumpPending && _withinPage > 0) {
+            _restoreFraction(targetIndex, _withinPage);
+            continue;
+          }
           if (shown == targetIndex) continue;
           if (shown != null && (shown - targetIndex).abs() > 1) break;
           _jumpToContinuousPage(targetIndex);
         }
       }
+    }
+    if (mounted &&
+        forceIndex != null &&
+        _initialContinuousTargetIndex == targetIndex) {
+      _releaseInitialPosition();
+      _scheduleReadProgressListener();
     }
     // Split halves are in the order of the direction read.
     if (directionChanged) rejoinSplitPages();
@@ -1445,6 +1663,7 @@ class _MangaChapterPageGalleryState
       return;
     }
     final keep = _currentIndex;
+    final fraction = _withinPage;
     if (keep == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
@@ -1453,6 +1672,7 @@ class _MangaChapterPageGalleryState
         return;
       }
       _jumpToContinuousPage(keep);
+      _restoreFraction(keep, fraction);
     });
   }
 

@@ -1,3 +1,9 @@
+import 'package:mangayomi/services/reading_profiles.dart';
+
+import 'dart:ui' as ui;
+
+import 'widgets/series_controls.dart';
+
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -239,6 +245,27 @@ class _ImageViewPagedState extends ConsumerState<ImageViewPaged>
     });
   }
 
+  (double, Offset)? _beforeHold;
+  void _hold(LongPressStartDetails details) {
+    final ctl = widget.controller;
+    if (ctl == null || !ctl.isReady) return;
+    final point = ctl.viewToSourceCoord(details.localPosition);
+    if (point == null) return;
+    _beforeHold = (ctl.scale, ctl.translation);
+    ctl.setScaleAndCenter(
+      (ctl.scale * 2.25).clamp(ctl.minScale, ctl.minScale * 8),
+      point,
+    );
+  }
+
+  void _release() {
+    final before = _beforeHold;
+    _beforeHold = null;
+    if (before != null) {
+      widget.controller?.setScaleAndTranslation(before.$1, before.$2);
+    }
+  }
+
   Duration _doubleTapAnimationDuration() => ReaderMotion.doubleTapZoom(
     ref.read(doubleTapAnimationSpeedStateProvider),
   );
@@ -281,6 +308,15 @@ class _ImageViewPagedState extends ConsumerState<ImageViewPaged>
     }
 
     final bool isAnimated = _isAnimated;
+    final profile = ReadingProfile.series(
+      'manga',
+      widget.data.chapter?.mangaId,
+    );
+    final magnify =
+        profile.get('magnify', false) &&
+        widget.controller != null &&
+        widget.zoomEnabled &&
+        !isAnimated;
 
     final ssivScaleType = switch (scaleType) {
       ScaleType.fitScreen => ssiv.ScaleType.centerInside,
@@ -307,7 +343,9 @@ class _ImageViewPagedState extends ConsumerState<ImageViewPaged>
         colorBlendMode: colorBlendMode,
         color: color,
         minimumScaleType: ssivScaleType,
-        filterQuality: FilterQuality.medium,
+        filterQuality: profile.get('upscale', false)
+            ? FilterQuality.high
+            : FilterQuality.medium,
         zoomEnabled: widget.zoomEnabled,
         panEnabled: widget.panEnabled,
         cropBorders: cropBorders,
@@ -335,8 +373,17 @@ class _ImageViewPagedState extends ConsumerState<ImageViewPaged>
 
     return applyReaderColorFilter(
       GestureDetector(
-        onLongPress: () => widget.onLongPressData.call(widget.data),
-        child: content,
+        onLongPress: magnify
+            ? null
+            : () => widget.onLongPressData.call(widget.data),
+        onLongPressStart: magnify ? _hold : null,
+        onLongPressEnd: magnify ? (_) => _release() : null,
+        onLongPressCancel: magnify ? _release : null,
+        child:
+            profile.get('sharpen', false) &&
+                ui.ImageFilter.isShaderFilterSupported
+            ? SharpenedPage(child: content)
+            : content,
       ),
       ref,
     );

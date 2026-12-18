@@ -1,158 +1,118 @@
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:d4rt/d4rt.dart';
 import 'package:flutter_qjs/flutter_qjs.dart';
-import 'package:http_interceptor/http_interceptor.dart';
+import 'package:http/http.dart' as http;
 import 'package:mangayomi/eval/http_response_extensions.dart';
 import 'package:mangayomi/services/http/m_client.dart';
-import 'package:http/http.dart' as http;
 
 class JsHttpClient {
-  late JavascriptRuntime runtime;
-  JsHttpClient(this.runtime);
+  final JavascriptRuntime runtime;
+  final http.Client? client;
+  JsHttpClient(this.runtime, {this.client});
 
   void init() {
-    InterceptedClient client() {
-      return MClient.init();
+    runtime.onMessage('ln_fetch', (dynamic args) async {
+      final request = http.Request(args[1], Uri.parse(args[0]));
+      final headers = (args[2] as Map?).toMapStringString ?? {};
+      request.headers.addAll(headers);
+      final body = args[3];
+      if (body != null) {
+        if (args[4] == true) {
+          request.body = (body as List)
+              .map(
+                (e) =>
+                    '${Uri.encodeQueryComponent(e[0])}=${Uri.encodeQueryComponent(e[1])}',
+              )
+              .join('&');
+          request.headers['content-type'] =
+              'application/x-www-form-urlencoded; charset=UTF-8';
+        } else if (body is String) {
+          request.body = body;
+        } else if (headers['content-type']?.contains('application/json') ??
+            false) {
+          request.body = jsonEncode(body);
+        } else if (body is Map) {
+          request.bodyFields = body.toMapStringString!;
+        } else {
+          request.bodyBytes = (body as List).cast<int>();
+        }
+      }
+      final stream = await (client ?? MClient.init()).send(request);
+      final response = await http.Response.fromStream(stream);
+      // Preserve raw bytes for chapter images and encrypted payloads. The
+      // QuickJS binding transfers Uint8List to an ArrayBuffer directly.
+      return {
+        'status': response.statusCode,
+        'statusText': response.reasonPhrase,
+        'headers': response.headers,
+        'redirected': response.isRedirect,
+        'url': response.request?.url.toString() ?? args[0],
+        'bytes': response.bodyBytes,
+        'body': response.headers['content-type']?.contains('charset=') == true
+            ? response.body
+            : utf8.decode(response.bodyBytes, allowMalformed: true),
+      };
+    });
+    runtime.evaluate(r'''
+class Headers {
+  constructor(init = {}) {
+    for (const [key, value] of Array.isArray(init) ? init : Object.entries(init)) {
+      this.set(key, value);
     }
+  }
+  set(key, value) { this[String(key).toLowerCase()] = String(value); }
+  get(key) { return this[String(key).toLowerCase()] ?? null; }
+  has(key) { return this.get(key) !== null; }
+  delete(key) { delete this[String(key).toLowerCase()]; }
+  append(key, value) { this.set(key, this.has(key) ? this.get(key) + ', ' + value : value); }
+  entries() { return Object.entries(this)[Symbol.iterator](); }
+  [Symbol.iterator]() { return this.entries(); }
+  forEach(fn) { for (const [key, value] of this) fn(value, key, this); }
+}
 
-    runtime.onMessage('http_head', (dynamic args) async {
-      return await _toHttpResponse(client(), "HEAD", args);
-    });
-    runtime.onMessage('http_get', (dynamic args) async {
-      return await _toHttpResponse(client(), "GET", args);
-    });
-    runtime.onMessage('http_post', (dynamic args) async {
-      return await _toHttpResponse(client(), "POST", args);
-    });
-    runtime.onMessage('http_put', (dynamic args) async {
-      return await _toHttpResponse(client(), "PUT", args);
-    });
-    runtime.onMessage('http_delete', (dynamic args) async {
-      return await _toHttpResponse(client(), "DELETE", args);
-    });
-    runtime.onMessage('http_patch', (dynamic args) async {
-      return await _toHttpResponse(client(), "PATCH", args);
-    });
-    runtime.evaluate('''
 class Response {
-  constructor(url, result) {
-    this.url = url;
-    this.response = JSON.parse(result);
+  constructor(result) {
+    Object.assign(this, result);
+    this.headers = new Headers(result.headers);
   }
-  get status() {
-    return this.response.statusCode;
-  }
-  get statusText() {
-    return this.response.reasonPhrase;
-  }
-  get ok() {
-    return this.status >= 200 && this.status <= 299;
-  }
-  get redirected() {
-    return this.response.isRedirect;
-  }
-  get headers() {
-    return this.response.headers;
-  }
-  get body() {
-    return this.response.body;
-  }
-  json() {
-    const val = JSON.parse(this.body);
-    return new Promise(function(resolve, reject) {
-      resolve(val);
-    });
-  }
-  text() {
-    const val = this.body;
-    return new Promise(function(resolve, reject) {
-      resolve(val);
-    });
+  get ok() { return this.status >= 200 && this.status < 300; }
+  async json() { return JSON.parse(this.body); }
+  async text() { return this.body; }
+  async arrayBuffer() { return this.bytes; }
+  async blob() {
+    return {bytes: this.bytes, type: this.headers.get('content-type') || 'application/octet-stream'};
   }
 }
 
-async function fetchApi(url, init) {
-  const method = init?.method ? init.method.toLowerCase() : "get";
-  const result = await sendMessage(
-    "http_" + method,
-    JSON.stringify([url, init?.headers, init?.body])
-  );
-  return new Response(url, result);
+class FileReader {
+  readAsDataURL(blob) {
+    try {
+      const base64 = sendMessage("ln_base64", JSON.stringify(Array.from(new Uint8Array(blob.bytes))));
+      this.result = "data:" + blob.type + ";base64," + base64;
+      this.onload?.({target: this});
+    } catch (error) { this.onerror?.(error); }
+    this.onloadend?.({target: this});
+  }
 }
 
+async function fetchApi(url, init = {}) {
+  const headers = new Headers(init.headers);
+  let body = init.body;
+  if (body instanceof URLSearchParams) {
+    body = body.toString();
+    if (!headers.has('content-type')) headers.set('content-type', 'application/x-www-form-urlencoded');
+  }
+  const result = await sendMessage("ln_fetch", JSON.stringify([
+    String(url), (init.method || 'GET').toUpperCase(), headers, body, body instanceof FormData
+  ]));
+  return new Response(result);
+}
 async function fetchText(url, init, encoding) {
   const res = await fetchApi(url, init);
-  return await res.text();
+  if (encoding) return new TextDecoder(encoding).decode(await res.arrayBuffer());
+  return res.text();
 }
+const fetch = fetchApi;
 ''');
   }
-}
-
-Future<String> _toHttpResponse(Client client, String method, List args) async {
-  final url = args[0] as String;
-  final headers = (args[1] as Map?)?.toMapStringString ?? {};
-  final body = args.length >= 3
-      ? args[2] is List
-            ? args[2] as List
-            : args[2] is String
-            ? args[2] as String
-            : (args[2] as Map?)?.toMapStringDynamic
-      : null;
-  var request = http.Request(method, Uri.parse(url));
-  request.headers.addAll(headers);
-  if ((request.headers[HttpHeaders.contentTypeHeader]?.contains(
-        "application/json",
-      )) ??
-      false) {
-    request.body = json.encode(body);
-    request.headers.addAll(headers);
-    http.StreamedResponse response = await client.send(request);
-    final res = Response(
-      "",
-      response.statusCode,
-      request: response.request,
-      headers: response.headers,
-      isRedirect: response.isRedirect,
-      persistentConnection: response.persistentConnection,
-      reasonPhrase: response.reasonPhrase,
-    );
-    Map<String, dynamic> resMap = res.toJson();
-    resMap["body"] = await response.stream.bytesToString();
-    return jsonEncode(resMap);
-  }
-  String? formData;
-  if (body is Map && body.containsKey("_data")) {
-    formData = (body.get("_data") as List<dynamic>)
-        .map(
-          (e) =>
-              "${Uri.encodeQueryComponent(e[0])}"
-              "=${Uri.encodeQueryComponent(e[1])}",
-        )
-        .join("&");
-    headers["content-type"] =
-        "application/x-www-form-urlencoded; charset=UTF-8";
-  }
-  final future = switch (method) {
-    "HEAD" => client.head(Uri.parse(url), headers: headers),
-    "GET" => client.get(Uri.parse(url), headers: headers),
-    "POST" => client.post(
-      Uri.parse(url),
-      headers: headers,
-      body: formData ?? body,
-    ),
-    "PUT" => client.put(
-      Uri.parse(url),
-      headers: headers,
-      body: formData ?? body,
-    ),
-    "DELETE" => client.delete(
-      Uri.parse(url),
-      headers: headers,
-      body: formData ?? body,
-    ),
-    _ => client.patch(Uri.parse(url), headers: headers, body: formData ?? body),
-  };
-  return jsonEncode((await future).toJson());
 }

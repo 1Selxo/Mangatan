@@ -299,7 +299,10 @@ Map<String, dynamic> _decodeProtoExtension(_ProtoReader reader, Uri indexUri) {
         versionName = reader.readString(field);
       case 7:
         contentWarning = reader.readVarintField(field);
-      case 8:
+      // Mihon stores sources in field 8. Aniyomi reserves 8 for a
+      // varint torrent flag (omitted when false) and puts sources in 9.
+      case 8 when field.wireType == 2:
+      case 9 when field.wireType == 2:
         sources.add(_decodeProtoSource(reader.readMessage(field)));
       default:
         reader.skip(field);

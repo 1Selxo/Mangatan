@@ -7,6 +7,7 @@ import 'package:flutter/rendering.dart';
 import 'package:isar_community/isar.dart';
 import 'package:mangayomi/main.dart';
 import 'package:mangayomi/models/chapter.dart';
+import 'package:mangayomi/modules/novel/utils/novel_text.dart';
 import 'package:mangayomi/models/epub_book_progress.dart';
 import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/modules/mining/widgets/dictionary_lookup_popup.dart';
@@ -34,10 +35,16 @@ class NovelDictionarySelection extends StatefulWidget {
     super.key,
     required this.chapter,
     required this.child,
+    this.text,
+    this.onHighlight,
+    this.contextFor,
   });
 
   final Chapter chapter;
   final Widget child;
+  final NovelText? text;
+  final ValueChanged<String>? onHighlight;
+  final Future<String?> Function(String)? contextFor;
 
   @override
   State<NovelDictionarySelection> createState() =>
@@ -62,6 +69,10 @@ class _NovelDictionarySelectionState extends State<NovelDictionarySelection> {
     if (query.isEmpty) return;
 
     ContextMenuController.removeAny();
+    final sentence = widget.contextFor == null
+        ? widget.text?.sentenceFor(query) ?? query
+        : await widget.contextFor!(query);
+    if (!mounted || sentence == null) return;
     final manga = widget.chapter.manga.value;
     final source = manga?.sourceId == null
         ? null
@@ -96,7 +107,7 @@ class _NovelDictionarySelectionState extends State<NovelDictionarySelection> {
         ),
         sourceTitle: manga?.name ?? '',
         chapterTitle: widget.chapter.name ?? '',
-        sentence: query,
+        sentence: sentence,
         sourceUri: Uri.tryParse(widget.chapter.archivePath ?? ''),
       ),
     );
@@ -150,6 +161,15 @@ class _NovelDictionarySelectionState extends State<NovelDictionarySelection> {
                 type: ContextMenuButtonType.lookUp,
                 label: 'Dictionary',
                 onPressed: () => unawaited(_lookup(selectableRegionState)),
+              ),
+            if (widget.onHighlight != null && _selectedText.isNotEmpty)
+              ContextMenuButtonItem(
+                label: 'Highlight',
+                onPressed: () {
+                  final selection = _selectedText;
+                  ContextMenuController.removeAny();
+                  widget.onHighlight!(selection);
+                },
               ),
             ...selectableRegionState.contextMenuButtonItems,
           ];

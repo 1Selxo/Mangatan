@@ -1,3 +1,4 @@
+import "package:mangayomi/modules/more/activity_screen.dart";
 import 'package:mangayomi/modules/more/settings/keyboard_shortcuts/keyboard_shortcuts_screen.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:bot_toast/bot_toast.dart';
@@ -280,6 +281,7 @@ class RouterNotifier extends ChangeNotifier {
           key: ValueKey('novelReader-${args.chapterId}'),
           chapterId: args.chapterId,
           initialProgress: args.initialProgress,
+          passage: args.passage,
           initialEpubSpineIndex: args.initialEpubSpineIndex,
         ),
         int id => NovelReaderView(
@@ -313,6 +315,7 @@ class RouterNotifier extends ChangeNotifier {
       name: "sourceFilter",
       builder: (itemType) => SourcesFilterScreen(itemType: itemType),
     ),
+    _genericRoute(name: "activity", child: const ActivityScreen()),
     _genericRoute(name: "downloadQueue", child: const DownloadQueueScreen()),
     _genericRoute<Map<String, dynamic>>(
       name: "mangawebview",

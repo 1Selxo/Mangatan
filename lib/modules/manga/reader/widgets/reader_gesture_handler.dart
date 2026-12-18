@@ -32,6 +32,7 @@ import 'package:mangayomi/utils/platform_utils.dart';
 class ReaderGestureHandler extends StatelessWidget {
   /// Whether tap zones are enabled for navigation
   final bool usePageTapZones;
+  final String? zones;
 
   /// Whether the reader is in RTL mode
   final bool isRTL;
@@ -72,6 +73,7 @@ class ReaderGestureHandler extends StatelessWidget {
   const ReaderGestureHandler({
     super.key,
     required this.usePageTapZones,
+    this.zones,
     required this.isRTL,
     required this.hasImageError,
     required this.isContinuousMode,
@@ -180,6 +182,28 @@ class ReaderGestureHandler extends StatelessWidget {
       );
     }
 
+    final cells = zones;
+    if (cells != null && cells.length == 9 && cells.contains('1')) {
+      return Column(
+        children: [
+          for (var row = 0; row < 3; row++)
+            Expanded(
+              child: Row(
+                children: [
+                  for (var col = 0; col < 3; col++)
+                    Expanded(
+                      child: switch (cells[row * 3 + col]) {
+                        '0' => _zone(onPreviousPage),
+                        '2' => _zone(onNextPage),
+                        _ => _uiZone(),
+                      },
+                    ),
+                ],
+              ),
+            ),
+        ],
+      );
+    }
     return switch (navigationLayout) {
       1 => _buildLShaped(context),
       2 => _buildKindle(context),

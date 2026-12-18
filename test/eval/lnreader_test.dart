@@ -1,16 +1,19 @@
 import 'dart:ffi';
 import 'dart:io';
 
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mangayomi/eval/lnreader/js_cheerio.dart';
 import 'package:mangayomi/eval/lnreader/service.dart';
 import 'package:mangayomi/models/source.dart';
 
 void main() {
-  group('LNReader JsCheerio Optimizations', skip: _quickJsUnavailable(), () {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  group('LNReader Cheerio', skip: _quickJsUnavailable(), () {
     test('ElementCollection batch find, text, and eq work properly', () async {
       final runtime = getJavascriptRuntime();
-      final cheerio = JsCheerio(runtime)..init();
+      addTearDown(runtime.dispose);
+      runtime.evaluate(await rootBundle.loadString('assets/lnreader_html.js'));
+      runtime.evaluate('const {load} = lnHtml;');
 
       const html = '''
         <div class="chapters">
@@ -42,16 +45,13 @@ void main() {
 
       final lastText = runtime.evaluate('lastText').stringResult;
       expect(lastText.trim(), 'Chapter 3');
-
-      cheerio.dispose();
-      try {
-        runtime.dispose();
-      } catch (_) {}
     });
 
     test('ElementCollection each can break early on returning false', () async {
       final runtime = getJavascriptRuntime();
-      final cheerio = JsCheerio(runtime)..init();
+      addTearDown(runtime.dispose);
+      runtime.evaluate(await rootBundle.loadString('assets/lnreader_html.js'));
+      runtime.evaluate('const {load} = lnHtml;');
 
       const html = '''
         <ul>
@@ -72,21 +72,19 @@ void main() {
 
       final count = runtime.evaluate('count').rawResult;
       expect(count, 2);
-
-      cheerio.dispose();
-      try {
-        runtime.dispose();
-      } catch (_) {}
     });
   });
 
-  group('LNReaderExtensionService storage and headers', skip: _quickJsUnavailable(), () {
-    test('storage get and set persist within session', () async {
-      final source = Source()
-        ..id = 12345
-        ..name = 'TestNovelSource'
-        ..sourceCodeLanguage = SourceCodeLanguage.lnreader
-        ..sourceCode = '''
+  group(
+    'LNReaderExtensionService storage and headers',
+    skip: _quickJsUnavailable(),
+    () {
+      test('storage get and set persist within session', () async {
+        final source = Source()
+          ..id = 12345
+          ..name = 'TestNovelSource'
+          ..sourceCodeLanguage = SourceCodeLanguage.lnreader
+          ..sourceCode = '''
           const storage = require("@libs/storage").storage;
           storage.set("token", "my_secret_token");
           exports.default = {
@@ -97,20 +95,20 @@ void main() {
           };
         ''';
 
-      final service = LNReaderExtensionService(source);
-      final headers = service.getHeaders();
-      expect(headers['Authorization'], 'Bearer my_secret_token');
-      expect(headers['Referer'], 'https://example.com');
+        final service = LNReaderExtensionService(source);
+        final headers = service.getHeaders();
+        expect(headers['Authorization'], 'Bearer my_secret_token');
+        expect(headers['Referer'], 'https://example.com');
 
-      service.dispose();
-    });
+        service.dispose();
+      });
 
-    test('imageRequestInit headers take precedence', () async {
-      final source = Source()
-        ..id = 12345
-        ..name = 'TestNovelSource'
-        ..sourceCodeLanguage = SourceCodeLanguage.lnreader
-        ..sourceCode = '''
+      test('imageRequestInit headers take precedence', () async {
+        final source = Source()
+          ..id = 12345
+          ..name = 'TestNovelSource'
+          ..sourceCodeLanguage = SourceCodeLanguage.lnreader
+          ..sourceCode = '''
           exports.default = {
             headers: {
               "User-Agent": "LegacyUA"
@@ -124,22 +122,22 @@ void main() {
           };
         ''';
 
-      final service = LNReaderExtensionService(source);
-      final headers = service.getHeaders();
-      expect(headers['User-Agent'], 'CustomLNReaderUA');
-      expect(headers['Referer'], 'https://novel.com');
+        final service = LNReaderExtensionService(source);
+        final headers = service.getHeaders();
+        expect(headers['User-Agent'], 'CustomLNReaderUA');
+        expect(headers['Referer'], 'https://novel.com');
 
-      service.dispose();
-    });
+        service.dispose();
+      });
 
-    test(
-      'storage full API supports delete, clearAll, and getAllKeys',
-      () async {
-        final source = Source()
-          ..id = 999
-          ..name = 'StorageSource'
-          ..sourceCodeLanguage = SourceCodeLanguage.lnreader
-          ..sourceCode = '''
+      test(
+        'storage full API supports delete, clearAll, and getAllKeys',
+        () async {
+          final source = Source()
+            ..id = 999
+            ..name = 'StorageSource'
+            ..sourceCodeLanguage = SourceCodeLanguage.lnreader
+            ..sourceCode = '''
           const storageLib = require("@libs/storage");
           const storage = storageLib.storage;
           storage.set("k1", "val1");
@@ -159,24 +157,24 @@ void main() {
           };
         ''';
 
-        final service = LNReaderExtensionService(source);
-        service.getHeaders(); // triggers _init
-        final res = service.runtime
-            .evaluate('JSON.stringify(extension)')
-            .stringResult;
-        expect(res, contains('val1'));
-        expect(res, contains('"afterClear":[]'));
+          final service = LNReaderExtensionService(source);
+          service.getHeaders(); // triggers _init
+          final res = service.runtime
+              .evaluate('JSON.stringify(extension)')
+              .stringResult;
+          expect(res, contains('val1'));
+          expect(res, contains('"afterClear":[]'));
 
-        service.dispose();
-      },
-    );
+          service.dispose();
+        },
+      );
 
-    test('@libs/fetch exports fetchText and fetchApi', () async {
-      final source = Source()
-        ..id = 888
-        ..name = 'FetchSource'
-        ..sourceCodeLanguage = SourceCodeLanguage.lnreader
-        ..sourceCode = '''
+      test('@libs/fetch exports fetchText and fetchApi', () async {
+        final source = Source()
+          ..id = 888
+          ..name = 'FetchSource'
+          ..sourceCodeLanguage = SourceCodeLanguage.lnreader
+          ..sourceCode = '''
           const fetchLib = require("@libs/fetch");
           exports.default = {
             hasFetchApi: typeof fetchLib.fetchApi === "function",
@@ -184,23 +182,23 @@ void main() {
           };
         ''';
 
-      final service = LNReaderExtensionService(source);
-      service.getHeaders();
-      final res = service.runtime
-          .evaluate('JSON.stringify(extension)')
-          .stringResult;
-      expect(res, contains('"hasFetchApi":true'));
-      expect(res, contains('"hasFetchText":true'));
+        final service = LNReaderExtensionService(source);
+        service.getHeaders();
+        final res = service.runtime
+            .evaluate('JSON.stringify(extension)')
+            .stringResult;
+        expect(res, contains('"hasFetchApi":true'));
+        expect(res, contains('"hasFetchText":true'));
 
-      service.dispose();
-    });
+        service.dispose();
+      });
 
-    test('@libs/novelStatus includes STUB and Inactive', () async {
-      final source = Source()
-        ..id = 777
-        ..name = 'StatusSource'
-        ..sourceCodeLanguage = SourceCodeLanguage.lnreader
-        ..sourceCode = '''
+      test('@libs/novelStatus includes STUB and Inactive', () async {
+        final source = Source()
+          ..id = 777
+          ..name = 'StatusSource'
+          ..sourceCodeLanguage = SourceCodeLanguage.lnreader
+          ..sourceCode = '''
           const statusLib = require("@libs/novelStatus");
           exports.default = {
             stub: statusLib.NovelStatus.STUB,
@@ -209,25 +207,25 @@ void main() {
           };
         ''';
 
-      final service = LNReaderExtensionService(source);
-      service.getHeaders();
-      final res = service.runtime
-          .evaluate('JSON.stringify(extension)')
-          .stringResult;
-      expect(res, contains('"stub":"STUB"'));
-      expect(res, contains('"inactive":"Inactive"'));
-      expect(res, contains('"finished":"Publishing Finished"'));
+        final service = LNReaderExtensionService(source);
+        service.getHeaders();
+        final res = service.runtime
+            .evaluate('JSON.stringify(extension)')
+            .stringResult;
+        expect(res, contains('"stub":"STUB"'));
+        expect(res, contains('"inactive":"Inactive"'));
+        expect(res, contains('"finished":"Publishing Finished"'));
 
-      service.dispose();
-    });
+        service.dispose();
+      });
 
-    test('getDetail handles totalPages pagination and scanlator', () async {
-      final source = Source()
-        ..id = 555
-        ..name = 'PagedNovelSource'
-        ..baseUrl = 'https://pagednovel.com'
-        ..sourceCodeLanguage = SourceCodeLanguage.lnreader
-        ..sourceCode = '''
+      test('getDetail handles totalPages pagination and scanlator', () async {
+        final source = Source()
+          ..id = 555
+          ..name = 'PagedNovelSource'
+          ..baseUrl = 'https://pagednovel.com'
+          ..sourceCodeLanguage = SourceCodeLanguage.lnreader
+          ..sourceCode = '''
           exports.default = {
             parseNovel: async (url) => {
               return {
@@ -254,27 +252,27 @@ void main() {
           };
         ''';
 
-      final service = LNReaderExtensionService(source);
-      final manga = await service.getDetail('/novel/1');
-      expect(manga.name, 'Test Novel');
-      expect(manga.chapters!.length, 2);
-      // reversed order: Chapter 2 first, Chapter 1 second
-      expect(manga.chapters![0].name, 'Chapter 2');
-      expect(manga.chapters![0].scanlator, 'Group B, Group C');
-      expect(manga.chapters![1].name, 'Chapter 1');
-      expect(manga.chapters![1].scanlator, 'Group A');
+        final service = LNReaderExtensionService(source);
+        final manga = await service.getDetail('/novel/1');
+        expect(manga.name, 'Test Novel');
+        expect(manga.chapters!.length, 2);
+        // reversed order: Chapter 2 first, Chapter 1 second
+        expect(manga.chapters![0].name, 'Chapter 2');
+        expect(manga.chapters![0].scanlator, 'Group B, Group C');
+        expect(manga.chapters![1].name, 'Chapter 1');
+        expect(manga.chapters![1].scanlator, 'Group A');
 
-      service.dispose();
-    });
+        service.dispose();
+      });
 
-    test(
-      'getSourcePreferences maps LNReader pluginSettings correctly',
-      () async {
-        final source = Source()
-          ..id = 444
-          ..name = 'SettingsNovelSource'
-          ..sourceCodeLanguage = SourceCodeLanguage.lnreader
-          ..sourceCode = '''
+      test(
+        'getSourcePreferences maps LNReader pluginSettings correctly',
+        () async {
+          final source = Source()
+            ..id = 444
+            ..name = 'SettingsNovelSource'
+            ..sourceCodeLanguage = SourceCodeLanguage.lnreader
+            ..sourceCode = '''
           exports.default = {
             pluginSettings: {
               enableRomance: {
@@ -309,55 +307,55 @@ void main() {
           };
         ''';
 
-        final service = LNReaderExtensionService(source);
-        final prefs = service.getSourcePreferences();
+          final service = LNReaderExtensionService(source);
+          final prefs = service.getSourcePreferences();
 
-        expect(prefs.length, 4);
+          expect(prefs.length, 4);
 
-        final switchPref = prefs.firstWhere((p) => p.key == 'enableRomance');
-        expect(switchPref.switchPreferenceCompat, isNotNull);
-        expect(
-          switchPref.switchPreferenceCompat!.title,
-          'Enable Romance Filter',
-        );
-        expect(switchPref.switchPreferenceCompat!.value, true);
+          final switchPref = prefs.firstWhere((p) => p.key == 'enableRomance');
+          expect(switchPref.switchPreferenceCompat, isNotNull);
+          expect(
+            switchPref.switchPreferenceCompat!.title,
+            'Enable Romance Filter',
+          );
+          expect(switchPref.switchPreferenceCompat!.value, true);
 
-        final selectPref = prefs.firstWhere((p) => p.key == 'theme');
-        expect(selectPref.listPreference, isNotNull);
-        expect(selectPref.listPreference!.title, 'Reader Theme');
-        expect(selectPref.listPreference!.entries, [
-          'Light Theme',
-          'Dark Theme',
-        ]);
-        expect(selectPref.listPreference!.entryValues, ['light', 'dark']);
-        expect(selectPref.listPreference!.valueIndex, 1);
+          final selectPref = prefs.firstWhere((p) => p.key == 'theme');
+          expect(selectPref.listPreference, isNotNull);
+          expect(selectPref.listPreference!.title, 'Reader Theme');
+          expect(selectPref.listPreference!.entries, [
+            'Light Theme',
+            'Dark Theme',
+          ]);
+          expect(selectPref.listPreference!.entryValues, ['light', 'dark']);
+          expect(selectPref.listPreference!.valueIndex, 1);
 
-        final checkPref = prefs.firstWhere((p) => p.key == 'tags');
-        expect(checkPref.multiSelectListPreference, isNotNull);
-        expect(checkPref.multiSelectListPreference!.title, 'Select Tags');
-        expect(checkPref.multiSelectListPreference!.entries, [
-          'Isekai',
-          'Fantasy',
-        ]);
-        expect(checkPref.multiSelectListPreference!.values, ['isekai']);
+          final checkPref = prefs.firstWhere((p) => p.key == 'tags');
+          expect(checkPref.multiSelectListPreference, isNotNull);
+          expect(checkPref.multiSelectListPreference!.title, 'Select Tags');
+          expect(checkPref.multiSelectListPreference!.entries, [
+            'Isekai',
+            'Fantasy',
+          ]);
+          expect(checkPref.multiSelectListPreference!.values, ['isekai']);
 
-        final textPref = prefs.firstWhere((p) => p.key == 'apiKey');
-        expect(textPref.editTextPreference, isNotNull);
-        expect(textPref.editTextPreference!.title, 'Custom API Key');
-        expect(textPref.editTextPreference!.value, 'abc-123');
+          final textPref = prefs.firstWhere((p) => p.key == 'apiKey');
+          expect(textPref.editTextPreference, isNotNull);
+          expect(textPref.editTextPreference!.title, 'Custom API Key');
+          expect(textPref.editTextPreference!.value, 'abc-123');
 
-        service.dispose();
-      },
-    );
+          service.dispose();
+        },
+      );
 
-    test(
-      'storage.get falls back to pluginSettings default if not overridden',
-      () async {
-        final source = Source()
-          ..id = 333
-          ..name = 'FallbackSource'
-          ..sourceCodeLanguage = SourceCodeLanguage.lnreader
-          ..sourceCode = '''
+      test(
+        'storage.get falls back to pluginSettings default if not overridden',
+        () async {
+          final source = Source()
+            ..id = 333
+            ..name = 'FallbackSource'
+            ..sourceCodeLanguage = SourceCodeLanguage.lnreader
+            ..sourceCode = '''
           const storage = require("@libs/storage").storage;
           exports.default = {
             pluginSettings: {
@@ -371,23 +369,28 @@ void main() {
           };
         ''';
 
-        final service = LNReaderExtensionService(source);
-        service.getHeaders(); // triggers _init
-        final res = service.runtime
-            .evaluate('extension.getServerUrl()')
-            .stringResult;
-        expect(res, 'https://fallback.domain.com');
+          final service = LNReaderExtensionService(source);
+          service.getHeaders(); // triggers _init
+          final res = service.runtime
+              .evaluate('extension.getServerUrl()')
+              .stringResult;
+          expect(res, 'https://fallback.domain.com');
 
-        service.dispose();
-      },
-    );
-  });
+          service.dispose();
+        },
+      );
+    },
+  );
 }
 
 /// flutter_qjs resolves QuickJS from the running process on desktop, so the
 /// engine exists in the app but not in a plain `flutter test` host.
 String? _quickJsUnavailable() {
   if (Platform.isWindows || Platform.isAndroid) return null;
+  if (Platform.isLinux &&
+      File('build/native_assets/linux/libqjs.so').existsSync()) {
+    return null;
+  }
   return DynamicLibrary.process().providesSymbol('jsNewRuntime')
       ? null
       : 'QuickJS is not linked into the test process';

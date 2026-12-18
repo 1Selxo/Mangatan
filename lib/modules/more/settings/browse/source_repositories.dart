@@ -16,6 +16,29 @@ import 'package:mangayomi/services/fetch_item_sources.dart';
 import 'package:mangayomi/utils/error_toast.dart';
 import 'package:mangayomi/services/external_browser.dart';
 
+// Choosing a repository fills the URL. Only Add subscribes to it.
+const _rawGitHub = 'https://raw.githubusercontent.com';
+const _repositoryPresets = {
+  ItemType.manga: {
+    'Keiyoushi': '$_rawGitHub/keiyoushi/extensions/repo/index.pb',
+    'Cursed Manga': '$_rawGitHub/mojuru/cursed-manga-repo/repo/index.pb',
+    'FelipeGFA': '$_rawGitHub/FelipeGFA/extensoes/refs/heads/repo/index.pb',
+    'CopyManga':
+        '$_rawGitHub/LittleSurvival/copymanga-copy20/repo/index.min.json',
+    'Kavita': '$_rawGitHub/Kareadita/tach-extension/repo/index.min.json',
+    'Suwayomi': '$_rawGitHub/Suwayomi/tachiyomi-extension/repo/index.pb',
+  },
+  ItemType.anime: {
+    'Secozzi':
+        '$_rawGitHub/Secozzi/aniyomi-extensions/refs/heads/repo/index.pb',
+    'Yuzono': '$_rawGitHub/yuzono/anime-repo/repo/index.min.json',
+  },
+  ItemType.novel: {
+    'LNReader v3':
+        '$_rawGitHub/LNReader/lnreader-plugins/plugins/v3.0.0/.dist/plugins.min.json',
+  },
+};
+
 /// How many sources each repository offers, by its index URL; follows the
 /// sources as a refresh adds or drops some.
 final repoSourceCountsProvider =
@@ -270,6 +293,7 @@ class _SourceRepositoriesState extends ConsumerState<SourceRepositories> {
   Future<void> _showAddRepoDialog(BuildContext context) async {
     bool isLoading = false;
     final controller = TextEditingController();
+    final presets = _repositoryPresets[widget.itemType]!;
     await showDialog(
       context: context,
       builder: (context) {
@@ -292,6 +316,22 @@ class _SourceRepositoriesState extends ConsumerState<SourceRepositories> {
                   validator: (value) => _repoUrlError(value ?? '', l10n),
                   autovalidateMode: AutovalidateMode.onUserInteraction,
                   decoration: InputDecoration(
+                    suffixIcon: PopupMenuButton<String>(
+                      tooltip: l10n.add_extensions_repo,
+                      icon: const Icon(Symbols.arrow_drop_down_rounded),
+                      itemBuilder: (_) => [
+                        for (final entry in presets.entries)
+                          PopupMenuItem(
+                            value: entry.value,
+                            enabled: !_entries.any(
+                              (r) => _sameRepoUrl(r.jsonUrl, entry.value),
+                            ),
+                            child: Text(entry.key),
+                          ),
+                      ],
+                      onSelected: (url) =>
+                          setState(() => controller.text = url),
+                    ),
                     labelText: l10n.url,
                     hintText: l10n.url_must_end_with_dot_json_or_dot_pb,
                   ),
@@ -361,6 +401,10 @@ class _SourceRepositoriesState extends ConsumerState<SourceRepositories> {
                                     botToast(l10n.repo_already_exists);
                                     return;
                                   }
+                                  final preset = presets.entries
+                                      .where((e) => _sameRepoUrl(e.value, text))
+                                      .firstOrNull;
+                                  if (preset != null) repo.name = preset.key;
                                   await repoNotifier.set([
                                     ...currentRepos,
                                     repo,

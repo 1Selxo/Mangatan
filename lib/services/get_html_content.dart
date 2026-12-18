@@ -161,17 +161,10 @@ Future<(String, EpubNovel?)> getHtmlContent(
       }
 
       if (localFile != null) {
-        // Downloaded: render straight from disk, so it works fully offline with
-        // no extension service or network. The file holds the raw getHtmlContent
-        // output (quote-wrapped, like the network path); routing it back through
-        // cleanHtmlContent renders a blank page, so strip the outer quotes and
-        // hand it to buildReaderHtml directly.
-        final raw = await localFile.readAsString();
-        final stripped =
-            raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')
-            ? raw.substring(1, raw.length - 1)
-            : raw;
-        result = (buildReaderHtml(stripped), null);
+        result = (
+          buildExtensionReaderHtml(await localFile.readAsString()),
+          null,
+        );
       } else {
         // Not downloaded: fetch from the source (needs network).
         final source = getSource(
@@ -189,7 +182,7 @@ Future<(String, EpubNovel?)> getHtmlContent(
             chapter.url!,
           ),
         );
-        result = (buildReaderHtml(html.substring(1, html.length - 1)), null);
+        result = (buildExtensionReaderHtml(html), null);
       }
     }
 
@@ -493,21 +486,43 @@ bool readerHtmlHasRenderableContent(String input) {
       document.querySelector('img, svg, image, video, audio') != null;
 }
 
-String buildReaderHtml(String input) {
-  // Decode basic escapes
-  String cleaned = input
-      .replaceAll("\\n", "")
-      .replaceAll("\\t", "")
-      .replaceAll("\\\"", "\"")
-      .replaceAll("\\'", "'")
-      .replaceAll("\\&quot;", "\"")
-      .replaceAll("&quot;", "\"");
+/// LNReader returns a JSON string. Older downloads can contain plain HTML
+/// or a quoted fragment with unescaped quotes inside the markup.
+String buildExtensionReaderHtml(String input) {
+  final value = input.trim();
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    try {
+      return buildReaderHtml(jsonDecode(value) as String);
+    } on FormatException {
+      return buildReaderHtml(
+        value
+            .substring(1, value.length - 1)
+            .replaceAll(r'\"', '"')
+            .replaceAll(r'\n', '\n'),
+      );
+    }
+  }
+  return buildReaderHtml(input);
+}
 
-  // Parse HTML to clean it
-  final document = parse(cleaned);
+String buildReaderHtml(String input) {
+  final document = parse(input);
+  final body = document.body;
+  // Bare text has no HTML line-break semantics. Preserve the lines without
+  // treating decoded entities such as &lt;script&gt; as markup.
+  if (body != null && body.children.isEmpty && body.text.contains('\n')) {
+    final lines = body.text.split('\n');
+    body.nodes.clear();
+    for (var i = 0; i < lines.length; i++) {
+      if (i != 0) body.append(dom.Element.tag('br'));
+      body.append(dom.Text(lines[i]));
+    }
+  }
 
   // Remove unwanted elements (ads, tracking, etc.)
-  document.querySelectorAll('iframe').forEach((el) => el.remove());
+  document
+      .querySelectorAll('iframe, novel-position')
+      .forEach((el) => el.remove());
   document.querySelectorAll('script').forEach((el) => el.remove());
   document.querySelectorAll('[data-aa]').forEach((el) => el.remove());
 
@@ -531,7 +546,7 @@ String buildReaderHtml(String input) {
   // Keep entities encoded here. flutter_html parses this fragment again and
   // performs the correct entity decode; decoding `<` at this point would turn
   // literal book text into markup and make it disappear.
-  final htmlContent = document.body?.innerHtml ?? cleaned;
+  final htmlContent = document.body?.innerHtml ?? input;
 
   return '''<div id="readerViewContent">$htmlContent</div>''';
 }

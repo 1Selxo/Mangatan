@@ -28,6 +28,16 @@ class MainActivity: FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(@NonNull flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mangatan/device_metrics")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "charge") {
+                    result.notImplemented()
+                } else {
+                    val battery = getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager
+                    val level = battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                    result.success(level.takeIf { it in 0..100 })
+                }
+            }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.kodjodevf.mangayomi.libmtorrentserver",

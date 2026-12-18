@@ -66,6 +66,11 @@ class MoreScreenState extends ConsumerState<MoreScreen> {
             ShioriSettingsGroup(
               title: l10n.library,
               children: [
+                ListTileWidget(
+                  onTap: () => context.push("/activity"),
+                  icon: Symbols.monitor_heart_rounded,
+                  title: "Activity and diagnostics",
+                ),
                 if (hiddenItems.contains("/history"))
                   ListTileWidget(
                     onTap: () => context.push('/history'),

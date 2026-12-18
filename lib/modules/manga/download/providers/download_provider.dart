@@ -1,3 +1,6 @@
+import 'package:mangayomi/services/download_manager/download_limits.dart';
+import 'package:mangayomi/services/download_manager/novel_images.dart';
+
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
@@ -28,7 +31,6 @@ import 'package:mangayomi/providers/storage_provider.dart';
 import 'package:mangayomi/router/router.dart';
 import 'package:mangayomi/services/download_manager/download_isolate_pool.dart';
 import 'package:mangayomi/services/download_manager/download_queue_order.dart';
-import 'package:mangayomi/services/download_manager/download_isolate_pool.dart';
 import 'package:mangayomi/services/download_manager/m_downloader.dart';
 import 'package:mangayomi/services/download_manager/downloaded_manga_artifact.dart';
 import 'package:mangayomi/services/get_video_list.dart';
@@ -97,6 +99,7 @@ Future<void> downloadChapter(
         : 1;
     final delaySeconds = ref.read(downloadDelaySecondsStateProvider);
     if (downloadRepository.getById(chapter.id!)?.isDownload == true) return;
+    if (!DownloadLimits.allowed) return;
     await DownloadGate.instance.acquire(
       id: chapter.id!,
       sourceKey: sourceKey,
@@ -104,6 +107,14 @@ Future<void> downloadChapter(
       delaySeconds: delaySeconds,
     );
     acquired = true;
+    if (!DownloadLimits.allowed) return;
+    if (await DownloadLimits.atCapacity()) {
+      botToast(
+        'Download limit reached. Free space or change the queue limit, then resume.',
+      );
+      pauseDownloads();
+      return;
+    }
     // Cancelled while it waited for a slot in the gate? Its record was deleted,
     // so don't resurrect it. Paused in the meantime? It stays queued.
     if (isDownloadCancelled(chapter) || downloadsPaused.value) {
@@ -629,7 +640,21 @@ Future<void> downloadChapter(
               service.getHtmlContent(chapter.manga.value!.name!, chapter.url!),
         );
         if (html.isNotEmpty) {
-          await file.writeAsString(html);
+          final cached = await offlineNovelImages(
+            html,
+            base: source.baseUrl ?? '',
+            chapter: chapter.url!,
+            headers: metadataHeaders ?? {},
+          );
+          if (downloadsPaused.value || isDownloadCancelled(chapter)) return;
+          final partial = File('${file.path}.part');
+          await partial.writeAsString(cached.html, flush: true);
+          await partial.rename(file.path);
+          if (cached.missing > 0) {
+            botToast(
+              '${cached.missing} illustrations still need a connection. The chapter text is saved.',
+            );
+          }
           await setProgress(
             DownloadProgress(1, 1, itemType, isCompleted: true),
           );

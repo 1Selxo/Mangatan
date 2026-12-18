@@ -65,6 +65,60 @@ void main() {
     ]);
   });
 
+  test('reads Aniyomi sources with and without the torrent flag', () async {
+    List<int> extension(String name, List<int> ids, {bool torrent = false}) =>
+        _messageField(
+          1,
+          _message([
+            _stringField(1, name),
+            _stringField(2, 'eu.kanade.tachiyomi.animeextension.all.$name'),
+            _messageField(3, _stringField(1, 'https://example.test/$name.apk')),
+            _varintField(5, 17002),
+            _stringField(6, '17.2'),
+            _varintField(7, torrent ? 2 : 1),
+            if (torrent) _varintField(8, 1),
+            for (final id in ids)
+              _messageField(
+                9,
+                _message([
+                  _varintField(1, id),
+                  _stringField(2, name),
+                  _stringField(3, 'all'),
+                ]),
+              ),
+          ]),
+        );
+    final index = _message([
+      _stringField(1, 'Anime'),
+      _messageField(
+        101,
+        _message([
+          extension('jellyfin', [8925551562887732093, 7946973714091475038]),
+          extension('stremio', [8425771932667600381], torrent: true),
+          extension('torbox', [8698648801670924388]),
+        ]),
+      ),
+    ]);
+    final catalog = await loadExtensionRepositoryCatalog(
+      Uri.parse('https://example.test/repo/index.pb'),
+      (_) async => Uint8List.fromList(gzip.encode(index)),
+    );
+
+    expect(catalog.entries.map((entry) => entry['nsfw']), [0, 1, 0]);
+    expect(
+      catalog.entries
+          .expand((entry) => entry['sources'] as List)
+          .map((source) => source['id']),
+      [
+        '8925551562887732093',
+        '7946973714091475038',
+        '8425771932667600381',
+        '8698648801670924388',
+      ],
+    );
+    expect(catalog.entries[1]['_apkUrl'], 'https://example.test/stremio.apk');
+  });
+
   test('follows a Mihon repo.json pointer to a protobuf index', () async {
     final extensionList = _message([]);
     final index = _message([

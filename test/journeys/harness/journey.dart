@@ -14,10 +14,9 @@ import 'dart:async';
 import 'dart:ffi' show Abi;
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:bot_toast/bot_toast.dart';
-import 'package:mangayomi/modules/widgets/end_selection.dart';
+import 'package:mangayomi/modules/main_view/end_selection.dart';
 import 'package:mangayomi/core/app_layers.dart';
 import 'package:mangayomi/modules/mining/widgets/dictionary_lookup_popup.dart';
 import 'package:mangayomi/modules/more/settings/appearance/providers/app_ui_scale_state_provider.dart';

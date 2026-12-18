@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:isar_community/isar.dart';
 import 'package:mangayomi/eval/mihon/bridge_protocol.dart';
 import 'package:mangayomi/main.dart';
+import 'package:mangayomi/services/mihon_source_ids.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupPreference.pb.dart';
@@ -398,10 +399,12 @@ Future<MihonFactoryReconcileResult> reconcileMihonFactorySources(
   // catalog write moved it) is still this extension's: update it rather
   // than replace it with a new row of the same id, which lost its
   // preferences and pinned state.
+  final ids = descriptors.every((d) => byNativeId.containsKey(d.id))
+      ? null
+      : await MihonSourceIds.load(isar, template.itemType);
   final strayIds = [
     for (final descriptor in descriptors)
-      if (!byNativeId.containsKey(descriptor.id))
-        mihonLocalSourceId(descriptor.id),
+      if (!byNativeId.containsKey(descriptor.id)) ids!.resolve(descriptor.id),
   ];
   if (strayIds.isNotEmpty) {
     final strays = await isar.sources.getAll(strayIds);
@@ -468,7 +471,7 @@ Future<MihonFactoryReconcileResult> reconcileMihonFactorySources(
     }
 
     final child = Source()
-      ..id = mihonLocalSourceId(descriptor.id)
+      ..id = ids!.resolve(descriptor.id)
       ..name = descriptor.name
       ..baseUrl = descriptor.baseUrl
       ..lang = descriptor.lang

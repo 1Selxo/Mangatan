@@ -409,7 +409,7 @@ class MihonExtensionService implements ExtensionService {
       },
     );
     final data = _checkedJson(res) as List;
-    return data
+    final pages = data
         .map(
           (e) => PageUrl(
             resolveMihonImageUrl(
@@ -429,6 +429,54 @@ class MihonExtensionService implements ExtensionService {
           ),
         )
         .toList();
+    if (source.headers == null && source.isAdded == true) {
+      await _retryMissingImageHeaders(pages);
+    }
+    return pages;
+  }
+
+  // A few extensions fetch configuration from their website in headers().
+  // Installation may have happened offline. Only retry for direct images of
+  // that origin. The bridge supplies its own credentials for proxied pages.
+  Future<void> _retryMissingImageHeaders(List<PageUrl> pages) async {
+    final base = Uri.tryParse(source.baseUrl ?? '');
+    if (base == null ||
+        !base.hasAuthority ||
+        !{'http', 'https'}.contains(base.scheme)) {
+      return;
+    }
+    final direct = pages.where((page) {
+      if (page.headers != null || isTransientMihonImageUrl(page.url)) {
+        return false;
+      }
+      final image = Uri.tryParse(page.url);
+      return image != null &&
+          image.hasAuthority &&
+          image.scheme == base.scheme &&
+          image.userInfo.isEmpty &&
+          image.origin == base.origin;
+    }).toList();
+    if (direct.isEmpty) return;
+    try {
+      final result = await _postDalvik(
+        body: {
+          'method': 'headersManga',
+          'data': source.sourceCode,
+          'preferences': mihonPreferencePayload(source, getSourcePreferences()),
+        },
+      ).timeout(const Duration(seconds: 8));
+      final data = _checkedJson(result);
+      if (data is! List || data.isEmpty || data.length.isOdd) return;
+      final headers = <String, String>{
+        for (var i = 0; i < data.length; i += 2)
+          data[i].toString(): data[i + 1].toString(),
+      };
+      for (final page in direct) {
+        page.headers = headers;
+      }
+    } catch (_) {
+      // Keep working URLs from the page list on a second failure.
+    }
   }
 
   @override

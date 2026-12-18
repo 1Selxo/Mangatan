@@ -1,3 +1,8 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:charset/charset.dart' show gbk;
+import 'package:encrypt/encrypt.dart';
 import 'package:flutter_qjs/flutter_qjs.dart';
 
 class JsPolyfills {
@@ -5,14 +10,66 @@ class JsPolyfills {
   JsPolyfills(this.runtime);
 
   void init() {
+    Uint8List bytes(dynamic list) =>
+        Uint8List.fromList((list as List).cast<int>());
+    runtime.onMessage('ln_base64', (dynamic args) => base64Encode(bytes(args)));
+    runtime.onMessage(
+      'ln_atob',
+      (dynamic args) => latin1.decode(base64Decode(args)),
+    );
+    runtime.onMessage('ln_encode', (dynamic args) => utf8.encode(args));
+    runtime.onMessage('ln_decode', (dynamic args) {
+      final data = bytes(args[1]);
+      return switch (args[0]) {
+        'gbk' || 'gb2312' => gbk.decode(data),
+        _ => utf8.decode(data, allowMalformed: true),
+      };
+    });
+    runtime.onMessage('ln_gcm', (dynamic args) {
+      final aes = AES(Key(bytes(args[0])), mode: AESMode.gcm);
+      return aes.decrypt(Encrypted(bytes(args[2])), iv: IV(bytes(args[1])));
+    });
+
     runtime.evaluate('''
+// QuickJS has no Intl. Keep timeZone unset when the platform only
+// provides an abbreviation, so the plugin can use its own default.
+void (globalThis.Intl ??= {
+  DateTimeFormat: function () {
+    const zone = ${jsonEncode(DateTime.now().timeZoneName)};
+    return {resolvedOptions: () => ({timeZone: zone === 'UTC' || zone.includes('/') ? zone : undefined})};
+  }
+});
+class TextEncoder {
+  encode(value) {
+    return new Uint8Array(sendMessage("ln_encode", JSON.stringify(String(value))));
+  }
+}
+class TextDecoder {
+  constructor(encoding = "utf-8") { this.encoding = encoding.toLowerCase(); }
+  decode(bytes) {
+    return sendMessage("ln_decode", JSON.stringify([this.encoding, Array.from(new Uint8Array(bytes))]));
+  }
+}
+function atob(value) { return sendMessage("ln_atob", JSON.stringify(value)); }
+function btoa(value) {
+  return sendMessage("ln_base64", JSON.stringify(Array.from(value, c => c.charCodeAt(0))));
+}
+function gcm(key, nonce) {
+  return {
+    decrypt(data) {
+      return new Uint8Array(sendMessage("ln_gcm", JSON.stringify([
+        Array.from(key), Array.from(nonce), Array.from(data)
+      ])));
+    }
+  };
+}
 class FormData {
   constructor() {
-    this.params = {};
+    this.params = [];
   }
 
   append(key, value) {
-    this.params[key] = value;
+    this.params.push([String(key), String(value)]);
   }
 
   toJSON() {

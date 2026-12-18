@@ -1,3 +1,5 @@
+import 'package:mangayomi/services/reading_profiles.dart';
+
 import 'dart:async';
 import 'dart:ffi' hide Size;
 import 'dart:ui' as ui;
@@ -469,7 +471,13 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
       fit: widget.fit,
       color: widget.color,
       colorBlendMode: widget.colorBlendMode,
-      filterQuality: FilterQuality.medium,
+      filterQuality:
+          ReadingProfile.series(
+            'manga',
+            widget.data.chapter?.mangaId,
+          ).get('upscale', false)
+          ? FilterQuality.high
+          : FilterQuality.medium,
     );
 
     if (widget.rotation != 0) {

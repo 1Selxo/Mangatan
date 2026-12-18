@@ -13,6 +13,7 @@ import 'package:mangayomi/providers/reader_state_provider.dart';
 /// the caller still owns the flash/overlay-visibility state.
 class ReaderOverlays extends ConsumerWidget {
   final bool isReverseHorizontal;
+  final String? zones;
   final bool hasCurrentPageImageError;
   final bool isContinuousMode;
   final VoidCallback onToggleUI;
@@ -28,6 +29,7 @@ class ReaderOverlays extends ConsumerWidget {
   const ReaderOverlays({
     super.key,
     required this.isReverseHorizontal,
+    this.zones,
     required this.hasCurrentPageImageError,
     required this.isContinuousMode,
     required this.onToggleUI,
@@ -54,6 +56,7 @@ class ReaderOverlays extends ConsumerWidget {
               child: ReaderGestureHandler(
                 usePageTapZones: usePageTapZones,
                 navigationLayout: navigationLayout,
+                zones: zones,
                 tappingInversion: tappingInversion,
                 isRTL: isReverseHorizontal,
                 hasImageError: hasCurrentPageImageError,

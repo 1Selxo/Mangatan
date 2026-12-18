@@ -1,3 +1,7 @@
+import 'package:mangayomi/services/reading_profiles.dart';
+import 'package:mangayomi/services/reader/panel_detection_service.dart';
+import 'package:mangayomi/utils/extensions/others.dart';
+
 import 'dart:async';
 import 'dart:ffi';
 import 'dart:math';
@@ -23,6 +27,8 @@ import 'package:mangayomi/utils/error_toast.dart';
 import '../../utils/reader_motion.dart';
 
 export 'subsampling_types.dart';
+
+part 'panel_zoom.dart';
 
 part 'subsampling_pan.dart';
 
@@ -1064,6 +1070,8 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   void _handleScaleUpdate(ScaleUpdateDetails details) {
     if (!_isInitialized) return;
 
+    // A pan or pinch supersedes a delayed model result.
+    _tapRequest++;
     final ui.Offset currentGlobalFocal = details.focalPoint;
     final ui.Offset globalDelta = currentGlobalFocal - _lastGlobalFocalPoint;
     _lastGlobalFocalPoint = currentGlobalFocal;
@@ -1192,10 +1200,19 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     }
   }
 
+  int _tapRequest = 0;
   void _handleDoubleTapDown(TapDownDetails details) {
     if (!_isInitialized) return;
 
     final double minScale = _getMinScale();
+    final request = ++_tapRequest;
+    if (_scale <= minScale * 1.5 &&
+        ReadingProfile.series(
+          'manga',
+          widget.preloadData?.chapter?.mangaId,
+        ).get('panel', false)) {
+      unawaited(_focusTappedPanel(details.localPosition, request));
+    }
     final double dtScale = widget.doubleTapZoomScale ?? (minScale * 2.5);
     final double clampedDtScale = min(_getMaxScale(), dtScale);
     final double targetScale = (_scale > minScale * 1.5)

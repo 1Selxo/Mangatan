@@ -33,6 +33,8 @@ import '../test_utils/isar_library.dart';
 /// Mangayomi v0.9.95, where installing updates moved out of this step into
 /// applyExtensionUpdates (run after every repository is read), and an
 /// installed source without a version no longer stops the refresh.
+/// Refreshed after 12a12d77 and 7ad4277f preserved the installed Mihon
+/// source and APK addresses when a repository changes its listing.
 const _golden = 'test/services/goldens/fetch_sources_list_refresh.txt';
 
 List<Map<String, Object?>> catalog({int bump = 0, int moved = 0}) {

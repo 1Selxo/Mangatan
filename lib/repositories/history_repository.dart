@@ -10,6 +10,17 @@ import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/repositories/db_write_queue.dart';
 
 class HistoryRepository {
+  Stream<List<Chapter?>> watchRecentChapters({required int limit}) => isar
+      .historys
+      .filter()
+      .chapterIdIsNotNull()
+      .sortByDateDesc()
+      .limit(limit)
+      .watch(fireImmediately: true)
+      .asyncMap(
+        (rows) => isar.chapters.getAll(rows.map((r) => r.chapterId!).toList()),
+      );
+
   History? findByMangaId(int mangaId) =>
       isar.historys.where().mangaIdEqualTo(mangaId).findFirstSync();
 

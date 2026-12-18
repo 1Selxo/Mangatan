@@ -1,7 +1,9 @@
 import 'package:mangayomi/models/video.dart';
 
 Video preferredVideoStream(List<Video> videos, String preference) {
-  if (videos.isEmpty) throw StateError('Cannot select from an empty video list');
+  if (videos.isEmpty) {
+    throw StateError('Cannot select from an empty video list');
+  }
   final target = _StreamLabel.parse(preference);
   if (target.normalized.isEmpty) return videos.first;
   var best = videos.first;
@@ -66,3 +68,85 @@ class _StreamLabel {
     return score;
   }
 }
+
+/// Only compare advertised rates. A label without a rate carries no estimate.
+int? streamBitrateKbps(String label) {
+  final match = RegExp(
+    r'(\d+(?:\.\d+)?)\s*([mk])(?:bps|b/s|bit/s)',
+    caseSensitive: false,
+  ).firstMatch(label);
+  if (match == null) return null;
+  return (double.parse(match[1]!) * (match[2]!.toLowerCase() == 'm' ? 1000 : 1))
+      .round();
+}
+
+Video chooseStream(
+  List<Video> videos, {
+  String preference = '',
+  int height = 0,
+  int limit = 0,
+}) {
+  final available = videos.where((v) {
+    final rate = streamBitrateKbps(v.quality);
+    return limit <= 0 || rate == null || rate <= limit;
+  }).toList();
+  if (available.isEmpty) {
+    return videos.reduce(
+      (a, b) => streamBitrateKbps(a.quality)! <= streamBitrateKbps(b.quality)!
+          ? a
+          : b,
+    );
+  }
+  if (height <= 0) return preferredVideoStream(available, preference);
+  final sizes =
+      available
+          .map((v) => _StreamLabel.parse(v.quality).resolution)
+          .whereType<int>()
+          .toSet()
+          .toList()
+        ..sort();
+  if (sizes.isEmpty) return preferredVideoStream(available, preference);
+  final best = sizes.lastWhere(
+    (size) => size <= height,
+    orElse: () => sizes.first,
+  );
+  return preferredVideoStream(
+    available
+        .where((v) => _StreamLabel.parse(v.quality).resolution == best)
+        .toList(),
+    preference,
+  );
+}
+
+/// One attempt per distinct URL. A manual selection starts a new cycle.
+class StreamRecovery {
+  final Set<String> _failed = {};
+  void reset() => _failed.clear();
+  Video? next(List<Video> videos, Video failed, {int limit = 0}) {
+    _failed.add(failed.url);
+    final options = videos
+        .where((video) => video.url.isNotEmpty && !_failed.contains(video.url))
+        .toList();
+    if (options.isEmpty) return null;
+    final current = _StreamLabel.parse(failed.quality);
+    final alternatives = options
+        .where((v) => _StreamLabel.parse(v.quality).server != current.server)
+        .toList();
+    return chooseStream(
+      alternatives.isEmpty ? options : alternatives,
+      preference: failed.quality,
+      height: current.resolution ?? 0,
+      limit: limit,
+    );
+  }
+}
+
+bool recoverableStreamError(String text) =>
+    !RegExp(
+      'subtitle|sub-add|audio track|font|shader',
+      caseSensitive: false,
+    ).hasMatch(text) &&
+    RegExp(
+      'http|network|timed? ?out|connection|open|failed to load|demux|stream error|unsupported format|invalid data|read error|I/O error',
+      caseSensitive: false,
+    ).hasMatch(text);

@@ -481,43 +481,8 @@ class ExtensionStoreService {
           continue;
         }
 
-        if (e['id'] is String &&
-            e['name'] != null &&
-            e['site'] != null &&
-            e['lang'] != null &&
-            e['version'] != null &&
-            e['url'] != null &&
-            e['iconUrl'] != null) {
-          final lang = convertLnreaderLang(e['lang']);
-          final src = Source()
-            ..apiUrl = ''
-            ..appMinVerReq = ''
-            ..dateFormat = ''
-            ..dateFormatLocale = ''
-            ..hasCloudflare = false
-            ..headers = ''
-            ..isActive = true
-            ..isAdded = false
-            ..isFullData = false
-            ..isNsfw = false
-            ..isPinned = false
-            ..lastUsed = false
-            ..sourceCode = ''
-            ..typeSource = ''
-            ..version = (e['version'] as String?) ?? '0.0.1'
-            ..versionLast = (e['version'] as String?) ?? '0.0.1'
-            ..isObsolete = false
-            ..isLocal = false
-            ..name = e['name'] as String?
-            ..lang = lang
-            ..baseUrl = (e['site'] as String?) ?? ''
-            ..sourceCodeUrl = (e['url'] as String?) ?? ''
-            ..sourceCodeLanguage = SourceCodeLanguage.lnreader
-            ..itemType = ItemType.novel
-            ..iconUrl = (e['iconUrl'] as String?) ?? ''
-            ..notes = "Performance might be poor due to limited engine";
-          src.id = 'lnreader-plugin-"${src.name}"."$lang"'.hashCode;
-          sources.add(src);
+        if (lnReaderSource(e) case final plugin?) {
+          sources.add(plugin);
           continue;
         }
 
@@ -856,6 +821,37 @@ class ExtensionStoreService {
     );
   }
 
+  /// Use the same identity and installed version when previewing a store
+  /// and when refreshing it from the repository list.
+  static Source? lnReaderSource(Map<String, dynamic> entry) {
+    if (entry case {
+      'id': String _,
+      'name': String name,
+      'site': String site,
+      'lang': String language,
+      'version': String version,
+      'url': String url,
+      'iconUrl': String icon,
+    }) {
+      final lang = convertLnreaderLang(language);
+      // Existing Bengali installations were cataloged under the fallback
+      // language. Their library and preferences reference this key.
+      final idLang = lang == 'bn' ? 'all' : lang;
+      return Source(
+        id: 'lnreader-plugin-"$name"."$idLang"'.hashCode,
+        name: name,
+        lang: lang,
+        baseUrl: site,
+        sourceCodeUrl: url,
+        version: version,
+        versionLast: version,
+        iconUrl: icon,
+        itemType: ItemType.novel,
+      )..sourceCodeLanguage = SourceCodeLanguage.lnreader;
+    }
+    return null;
+  }
+
   static String convertLnreaderLang(dynamic langOrMap) {
     final lang = langOrMap is Map ? langOrMap['lang'] : langOrMap;
     if (lang is String) {
@@ -863,6 +859,8 @@ class ExtensionStoreService {
       switch (clean) {
         case "العربية":
           return "ar";
+        case "বাংলা":
+          return "bn";
         case "中文, 汉语, 漢語":
           return "zh";
         case "English":

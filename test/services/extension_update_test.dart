@@ -2,7 +2,9 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:isar_community/isar.dart';
+import 'package:mangayomi/eval/mihon/bridge_protocol.dart';
 import 'package:mangayomi/main.dart';
+import 'package:mangayomi/services/mihon_source_ids.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/models/source.dart';
@@ -179,6 +181,52 @@ void main() {
     tearDown(() async {
       await isar.close(deleteFromDisk: true);
       if (directory.existsSync()) directory.deleteSync(recursive: true);
+    });
+
+    Source listing(Repo repo, ItemType type, String id) => Source(
+      id: mihonLocalSourceId(id),
+      name: 'Example',
+      lang: 'all',
+      itemType: type,
+      repo: repo,
+      additionalParams: encodeMihonSourceMetadata(
+        sourceId: id,
+        packageName: 'example.${type.name}',
+      ),
+      sourceCodeUrl: '${repo.jsonUrl}.apk',
+    )..sourceCodeLanguage = SourceCodeLanguage.mihon;
+
+    test('a shared native id keeps separate anime and manga rows', () async {
+      final manga = listing(_origin, ItemType.manga, '101');
+      final anime = listing(_other, ItemType.anime, '101');
+      await Future.wait([
+        recordRepoSources([manga], _origin, ItemType.manga),
+        recordRepoSources([anime], _other, ItemType.anime),
+      ]);
+      expect(manga.id, mihonLocalSourceId('101'));
+      expect(anime.id, isNot(manga.id));
+      expect(isar.sources.getSync(manga.id!)!.itemType, ItemType.manga);
+      expect(isar.sources.getSync(anime.id!)!.itemType, ItemType.anime);
+      await isar.writeTxn(() => isar.sources.delete(manga.id!));
+      final ids = await MihonSourceIds.load(isar, ItemType.anime);
+      expect(ids.resolve('101'), anime.id);
+    });
+
+    test('a fork cannot take over an installed source through refresh or sibling discovery', () async {
+      final installed = listing(_origin, ItemType.manga, '101')
+        ..isAdded = true
+        ..sourceCode = 'original';
+      await isar.writeTxn(() => isar.sources.put(installed));
+      final listed = [
+        listing(_fork, ItemType.manga, '101'),
+        listing(_fork, ItemType.manga, '102'),
+      ];
+      await recordRepoSources(listed, _fork, ItemType.manga);
+      await installMissingMihonSiblings(listed, '', _fork, ItemType.manga);
+      final saved = isar.sources.getSync(installed.id!)!;
+      expect(saved.repo?.jsonUrl, _origin.jsonUrl);
+      expect(saved.sourceCode, 'original');
+      expect(isar.sources.getSync(listed.last.id!)!.isAdded, isFalse);
     });
 
     Source stored() => isar.sources.getSync(1)!;

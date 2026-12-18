@@ -1,3 +1,8 @@
+import 'package:mangayomi/services/perf/device_samples.dart';
+import 'package:mangayomi/services/download_manager/download_limits.dart';
+import 'package:mangayomi/modules/manga/download/providers/download_provider.dart';
+import 'package:mangayomi/services/download_manager/download_gate.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -17,6 +22,15 @@ import 'package:mangayomi/utils/platform_utils.dart';
 mixin MainScreenLifecycleMixin<T extends ConsumerStatefulWidget>
     on ConsumerState<T> {
   Timer? _backupTimer;
+  Timer? _queueTimer;
+  bool _windowOpen = false;
+  void _checkWindow() {
+    if (!mounted) return;
+    final open = DownloadLimits.scheduled && DownloadLimits.allowed;
+    if (open && !_windowOpen && !downloadsPaused.value) resumeDownloads(ref);
+    _windowOpen = open;
+  }
+
   // One periodic timer for automatic sync, its ticks serialized so a slow
   // sync never overlaps the next one.
   late final AutoSyncTimerController _autoSync = AutoSyncTimerController(
@@ -28,13 +42,21 @@ mixin MainScreenLifecycleMixin<T extends ConsumerStatefulWidget>
   );
 
   void initLifecycleServices() {
+    DeviceSamples.start();
     _initializeTimers();
+    _checkWindow();
+    _queueTimer = Timer.periodic(
+      const Duration(minutes: 1),
+      (_) => _checkWindow(),
+    );
     _initializeProviders();
     discordRpc?.connect(ref);
   }
 
   void disposeLifecycleServices() {
     _backupTimer?.cancel();
+    _queueTimer?.cancel();
+    DeviceSamples.stop();
     _autoSync.dispose();
     discordRpc?.disconnect();
   }

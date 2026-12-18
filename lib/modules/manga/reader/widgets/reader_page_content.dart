@@ -253,6 +253,7 @@ class ReaderPageContent extends ConsumerWidget {
                     onFailedToLoadImage(index, val);
                   },
                   onImageLoaded: (pIdx, width, height) {
+                    onPageImageLoaded(pIdx);
                     if (ref.read(splitWidePagesStateProvider) &&
                         width > height * 1.2) {
                       onWidePage(pIdx, width, height);
@@ -300,6 +301,7 @@ class ReaderPageContent extends ConsumerWidget {
                   backgroundColor: backgroundColor,
                   onFailedToLoadImage: onFailedToLoadImage,
                   onWidePage: onWidePage,
+                  onPageImageLoaded: onPageImageLoaded,
                   onWideSinglePageLoaded: onWideSinglePageLoaded,
                 );
               },
@@ -323,6 +325,7 @@ class ReaderPagedItem extends ConsumerWidget {
   final void Function(int index, bool failed) onFailedToLoadImage;
   final void Function(int index, double width, double height) onWidePage;
   final void Function(int index) onWideSinglePageLoaded;
+  final void Function(int index) onPageImageLoaded;
 
   const ReaderPagedItem({
     super.key,
@@ -335,6 +338,7 @@ class ReaderPagedItem extends ConsumerWidget {
     required this.backgroundColor,
     required this.onFailedToLoadImage,
     required this.onWidePage,
+    required this.onPageImageLoaded,
     required this.onWideSinglePageLoaded,
   });
 
@@ -348,6 +352,9 @@ class ReaderPagedItem extends ConsumerWidget {
       controller: controller,
       isVisible: isVisible,
       onImageLoaded: (width, height) {
+        page.loadedWidth ??= width.toDouble();
+        page.loadedHeight ??= height.toDouble();
+        onPageImageLoaded(index);
         if (ref.read(splitWidePagesStateProvider) && width > height * 1.2) {
           onWidePage(index, width.toDouble(), height.toDouble());
         }

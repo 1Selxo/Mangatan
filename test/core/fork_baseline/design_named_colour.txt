@@ -7,5 +7,5 @@
 1 lib/modules/mining/widgets/dictionary_lookup_popup.dart
 1 lib/modules/more/settings/browse/extension_server/extension_server_tiles.dart
 5 lib/modules/more/settings/sync/sync.dart
-10 lib/modules/novel/novel_reader_view.dart
+6 lib/modules/novel/novel_reader_view.dart
 12 lib/modules/novel/widgets/novel_reader_settings_sheet.dart

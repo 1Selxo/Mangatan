@@ -25,11 +25,51 @@ import '../models/source.dart';
 import 'package:mangayomi/utils/error_toast.dart';
 part 'get_video_list.g.dart';
 
+typedef ResolvedStreams = (List<Video>, bool, List<String>, Directory?);
+({String key, ResolvedStreams data, DateTime expires})? _prepared;
+
+Timer? _expiration;
+
+String _episodeKey(Chapter episode) =>
+    '${episode.mangaId}/${episode.id}/${episode.url}';
+
+/// Keep only one successful remote resolution, briefly, across route
+/// replacement. A freshly loaded Chapter object has different identity.
+Future<void> prepareNextStream(
+  Chapter episode,
+  Future<ResolvedStreams> request,
+) async {
+  try {
+    final data = await request;
+    if (!data.$2 && data.$3.isEmpty && data.$1.isNotEmpty) {
+      _expiration?.cancel();
+      _expiration = Timer(const Duration(seconds: 90), () {
+        _prepared = null;
+      });
+      _prepared = (
+        key: _episodeKey(episode),
+        data: data,
+        expires: DateTime.now().add(const Duration(seconds: 90)),
+      );
+    }
+  } catch (_) {
+    /* The normal episode open retries and handles errors. */
+  }
+}
+
 @riverpod
 Future<(List<Video>, bool, List<String>, Directory?)> getVideoList(
   Ref ref, {
   required Chapter episode,
 }) => PerfMetrics.trace(PerfFlow.openEpisode, () async {
+  final prepared = _prepared;
+  if (prepared != null &&
+      (prepared.key == _episodeKey(episode) ||
+          prepared.expires.isBefore(DateTime.now()))) {
+    _expiration?.cancel();
+    _prepared = null;
+    if (prepared.expires.isAfter(DateTime.now())) return prepared.data;
+  }
   (List<Video>, bool, List<String>, Directory?) result;
   final keepAlive = ref.keepAlive();
   try {

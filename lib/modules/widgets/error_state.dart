@@ -86,7 +86,7 @@ class ErrorState extends StatelessWidget {
             ),
             SizedBox(height: compact ? ShioriSpace.s12 : ShioriSpace.s16),
             Text(
-              message ?? l10n.something_went_wrong,
+              message ?? recoveryHint(detailText) ?? l10n.something_went_wrong,
               textAlign: TextAlign.center,
               style: tokens.text.section.copyWith(color: c.fg),
             ),
@@ -133,4 +133,36 @@ class ErrorState extends StatelessWidget {
       ),
     );
   }
+}
+
+String? recoveryHint(String? detail) {
+  final value = detail?.toLowerCase() ?? '';
+  if (value.contains('opds url')) {
+    return 'Set your OPDS address in the Kavita extension settings.';
+  }
+  if (value.contains('tachidesk')) {
+    return 'Set your Suwayomi server address in extension settings.';
+  }
+  if (value.contains('429') || value.contains('too many requests')) {
+    return 'The source is rate limiting requests. Wait a few minutes before retrying.';
+  }
+  if (value.contains('401') ||
+      value.contains('403') ||
+      value.contains('cloudflare')) {
+    return 'Open the source in WebView, sign in if needed, then retry.';
+  }
+  if (value.contains('no space left') || value.contains('disk full')) {
+    return 'Free storage space before retrying.';
+  }
+  if (value.contains('timeout') ||
+      value.contains('timed out') ||
+      value.contains('socketexception') ||
+      value.contains('unknownhost')) {
+    return 'Check your network and the source address, then retry.';
+  }
+  if (value.contains('nosuchmethoderror') ||
+      value.contains('noclassdeffounderror')) {
+    return 'Update the extension server. This source may require Android features.';
+  }
+  return null;
 }

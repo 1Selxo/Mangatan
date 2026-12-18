@@ -15,8 +15,23 @@ class JsLibs {
     });
 
     runtime.evaluate('''
-async function jsonStringify(fn) {
-    return JSON.stringify(await fn());
+async function lnCall(fn) {
+  try { return JSON.stringify({value: await fn()}); }
+  catch (e) { return JSON.stringify({error: String(e)}); }
+}
+
+function lnFilters(values) {
+  const result = {...extension.filters};
+  for (const [key, value] of Object.entries(values)) {
+    if (!Object.prototype.hasOwnProperty.call(result, key)) continue;
+    const spec = result[key];
+    const option = spec.options?.find(o => String(o.value) === value);
+    const selected = spec.type === 'MultiText' && typeof value === 'string'
+      ? value.split(',').map(s => s.trim()).filter(Boolean)
+      : option ? option.value : value;
+    result[key] = {...spec, value: selected};
+  }
+  return result;
 }
 
 const isUrlAbsolute = url => {
@@ -57,6 +72,7 @@ const NovelStatus = {
 
 const FilterTypes = {
   "TextInput": "Text",
+  "MultiText": "MultiText",
   "Picker": "Picker",
   "CheckboxGroup": "Checkbox",
   "Switch": "Switch",

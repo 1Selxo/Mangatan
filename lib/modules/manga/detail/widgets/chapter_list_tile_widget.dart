@@ -565,6 +565,7 @@ class _ScrollPausedTitleState extends State<_ScrollPausedTitle> {
   Widget build(BuildContext context) => _isScrolling
       ? Text(
           widget.text,
+          // shiori: Keep the same line metrics as the marquee when scrolling.
           style: const TextStyle(fontSize: 13),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,

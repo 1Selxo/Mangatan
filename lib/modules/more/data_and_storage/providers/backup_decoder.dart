@@ -74,7 +74,9 @@ Future<Map<String, dynamic>> decodeMangayomiBackup(
 /// wrong, as opposed to the file being unreadable: a corrupt or empty file
 /// is reported as it is instead of asking for a password over and over.
 bool isBackupPasswordError(Object error, {required bool triedPassword}) {
-  if (error is FileSystemException) return false;
+  if (error is FileSystemException || error is BackupIntegrityError) {
+    return false;
+  }
   if (error is ArchiveException && error.message.contains('password')) {
     return true;
   }
@@ -106,8 +108,63 @@ Map<String, dynamic> _readBackupJson(String path, String? password) {
       throw const FormatException('Empty backup archive');
     }
     final bytes = jsonFile.content as List<int>;
-    return jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+    final checksum = jsonFile.crc32;
+    // AE-2 archives use an authenticated payload and store a zero CRC.
+    if (bytes.length != jsonFile.size ||
+        (checksum != null && checksum != 0 && getCrc32(bytes) != checksum)) {
+      throw const BackupIntegrityError(
+        'The archive is damaged. Try an earlier backup.',
+      );
+    }
+    final decoded = jsonDecode(utf8.decode(bytes));
+    if (decoded is! Map<String, dynamic>) {
+      throw const BackupIntegrityError('Missing backup object.');
+    }
+    verifyBackupSections(decoded);
+    return decoded;
   } finally {
     stream.close();
+  }
+}
+
+class BackupIntegrityError extends FormatException {
+  const BackupIntegrityError(super.message);
+}
+
+/// Partial exports are valid. Only validate sections that were selected.
+void verifyBackupSections(Map<String, dynamic> data) {
+  if (!const ['1', '2'].contains(data['version'])) {
+    throw const BackupIntegrityError(
+      'Unsupported backup version. Check the export format.',
+    );
+  }
+  var found = false;
+  for (final key in [
+    'manga',
+    'categories',
+    'chapters',
+    'downloads',
+    'tracks',
+    'history',
+    'updates',
+    'settings',
+    'extensions_preferences',
+    'trackPreferences',
+    'extensions',
+    'customButtons',
+  ]) {
+    if (!data.containsKey(key)) continue;
+    final rows = data[key];
+    if (rows is! List || rows.any((row) => row is! Map<String, dynamic>)) {
+      throw BackupIntegrityError(
+        'The $key section is incomplete. Try another backup.',
+      );
+    }
+    found = true;
+  }
+  if (!found) {
+    throw const BackupIntegrityError(
+      'There are no restorable sections in this file.',
+    );
   }
 }

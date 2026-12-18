@@ -1,3 +1,6 @@
+String? _text(dynamic value) =>
+    value is List ? value.join(', ') : value?.toString();
+
 class ChapterItem {
   String name;
   String path;
@@ -17,14 +20,13 @@ class ChapterItem {
 
   factory ChapterItem.fromJson(Map<String, dynamic> json) {
     return ChapterItem(
-      name: json['name'],
-      path: json['path'],
-      releaseTime: json['releaseTime'],
-      chapterNumber: json['chapterNumber'] != null
-          ? (json['chapterNumber'] as num?)?.toInt() ??
-                int.tryParse(json['chapterNumber'].toString())
-          : null,
-      page: json['page'],
+      name: json['name']?.toString() ?? '',
+      path:
+          (json['path'] ?? (throw const FormatException('Missing plugin path')))
+              .toString(),
+      releaseTime: json['releaseTime']?.toString(),
+      chapterNumber: num.tryParse(json['chapterNumber'].toString())?.toInt(),
+      page: json['page']?.toString(),
       scanlator: json['scanlator'] is List
           ? (json['scanlator'] as List).join(', ')
           : json['scanlator']?.toString(),
@@ -52,9 +54,11 @@ class NovelItem {
 
   factory NovelItem.fromJson(Map<String, dynamic> json) {
     return NovelItem(
-      name: json['name'],
-      path: json['path'],
-      cover: json['cover'],
+      name: json['name']?.toString() ?? '',
+      path:
+          (json['path'] ?? (throw const FormatException('Missing plugin path')))
+              .toString(),
+      cover: _text(json['cover']),
     );
   }
 
@@ -100,17 +104,17 @@ class SourceNovel extends NovelItem {
       );
     }
     return SourceNovel(
-      name: json['name'] ?? '',
-      path: json['path'],
-      cover: json['cover'],
-      genres: json['genres'],
-      summary: json['summary'],
-      author: json['author'],
-      artist: json['artist'],
-      status: json['status'],
-      rating: json['rating'] is double
-          ? json['rating']
-          : json['rating']?.toDouble(),
+      name: json['name']?.toString() ?? '',
+      path:
+          (json['path'] ?? (throw const FormatException('Missing plugin path')))
+              .toString(),
+      cover: _text(json['cover']),
+      genres: _text(json['genres']),
+      summary: _text(json['summary']),
+      author: _text(json['author']),
+      artist: _text(json['artist']),
+      status: _text(json['status']),
+      rating: double.tryParse(json['rating'].toString()),
       chapters: (json['chapters'] as List<dynamic>?)
           ?.map((item) => ChapterItem.fromJson(item))
           .toList(),

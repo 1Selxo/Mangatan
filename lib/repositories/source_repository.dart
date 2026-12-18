@@ -11,6 +11,17 @@ import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/repositories/db_write_queue.dart';
 
 class SourceRepository {
+  // Project only the IDs. Loading all source rows would also fetch every APK.
+  Future<List<int>> installedIdsByName() => isar.sources
+      .filter()
+      .isAddedEqualTo(true)
+      .sortByName()
+      .idProperty()
+      .findAll();
+
+  Future<List<int>> obsoleteIds() =>
+      isar.sources.filter().isObsoleteEqualTo(true).idProperty().findAll();
+
   Source? getById(int id) => isar.sources.getSync(id);
 
   List<Source> getAll() => isar.sources.filter().idIsNotNull().findAllSync();

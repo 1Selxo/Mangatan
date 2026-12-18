@@ -41,6 +41,17 @@ import UniformTypeIdentifiers
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     let messenger = engineBridge.applicationRegistrar.messenger()
 
+    let metrics = FlutterMethodChannel(name: "mangatan/device_metrics", binaryMessenger: messenger)
+    metrics.setMethodCallHandler { call, result in
+      guard call.method == "charge" else { result(FlutterMethodNotImplemented); return }
+      let device = UIDevice.current
+      let wasMonitoring = device.isBatteryMonitoringEnabled
+      device.isBatteryMonitoringEnabled = true
+      defer { device.isBatteryMonitoringEnabled = wasMonitoring }
+      let level = device.batteryLevel
+      if level < 0 { result(nil) } else { result(Int((100 * level).rounded())) }
+    }
+
     let mChannel = FlutterMethodChannel(
       name: "com.kodjodevf.mangayomi.libmtorrentserver",
       binaryMessenger: messenger

@@ -212,6 +212,9 @@ class MangaRepository {
       .limit(limit)
       .findAll();
 
+  Future<List<Manga>> getFavoritesAsync() =>
+      isar.mangas.where().favoriteEqualToAnyItemType(true).findAll();
+
   List<Manga> getFavorites() =>
       isar.mangas.where().favoriteEqualToAnyItemType(true).findAllSync();
 

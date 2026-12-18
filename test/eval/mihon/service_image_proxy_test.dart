@@ -8,6 +8,56 @@ import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/source.dart';
 
 void main() {
+  test(
+    'headers unavailable at installation are retried for direct images only',
+    () async {
+      final methods = <String>[];
+      final client = MockClient((request) async {
+        final method = jsonDecode(request.body)['method'] as String;
+        methods.add(method);
+        return http.Response(
+          jsonEncode(
+            method == 'headersManga'
+                ? ['Cookie', 'private']
+                : [
+                    {'imageUrl': 'https://reader.test/001.jpg'},
+                    {'imageUrl': 'https://cdn.test/002.jpg'},
+                    {
+                      'imageUrl': 'https://reader.test/003.jpg',
+                      'headers': {'Referer': 'page'},
+                    },
+                    {'imageUrl': 'http://127.0.0.1:8080/image/a'},
+                  ],
+          ),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+      final source = Source(
+        itemType: ItemType.manga,
+        sourceCode: 'test',
+        baseUrl: 'https://reader.test',
+        isAdded: true,
+        headers: null,
+      );
+      final service = MihonExtensionService(
+        source,
+        'https://bridge.test',
+        client: client,
+        requestHeaders: const {},
+      );
+      final pages = await service.getPageList('/a');
+      expect(methods, ['getPageList', 'headersManga']);
+      expect(pages.first.headers, {'Cookie': 'private'});
+      expect(pages[1].headers, isNull);
+      expect(pages[2].headers, {'Referer': 'page'});
+      expect(pages.last.headers, isNull);
+      source.headers = '{}';
+      await service.getPageList('/b');
+      expect(methods.last, 'getPageList');
+    },
+  );
+
   test('resolves bridge image proxies against the configured server', () async {
     final client = MockClient(
       (request) async => http.Response(

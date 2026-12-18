@@ -1,6 +1,9 @@
+import 'package:mangayomi/services/reading_profiles.dart';
+import 'package:mangayomi/modules/anime/widgets/stream_tools.dart';
+
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ffi';
+import 'dart:ffi' hide Size;
 import 'dart:io';
 import 'dart:math';
 
@@ -156,7 +159,7 @@ class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
       data: (data) {
         final (videos, isLocal, infoHashList, mpvDirectory) = data;
         _infoHashList = infoHashList;
-        if (videos.isEmpty && !(episode.manga.value!.isLocalArchive ?? false)) {
+        if (videos.isEmpty) {
           return Scaffold(
             backgroundColor: Theme.of(context).scaffoldBackgroundColor,
             appBar: AppBar(
@@ -167,7 +170,12 @@ class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
                 },
               ),
             ),
-            body: const Center(child: Text("Video list is empty")),
+            body: ErrorState(
+              autofocusRetry: false,
+              detail: 'No playable streams. Retry, check the source login or try a different source.',
+              onRetry: () =>
+                  ref.invalidate(getVideoListProvider(episode: episode)),
+            ),
           );
         }
 
@@ -266,7 +274,105 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   late final useGpuNext = ref.read(useGpuNextStateProvider);
   late final debandingType = ref.read(debandingStateProvider);
   late final useYUV420P = ref.read(useYUV420PStateProvider);
-  late final audioPreferredLang = ref.read(audioPreferredLangStateProvider);
+  late final _profile = ReadingProfile.series('player', widget.episode.mangaId);
+  String get audioPreferredLang => _profile.get('remember', true)
+      ? _profile.get('audio', ref.read(audioPreferredLangStateProvider))
+      : ref.read(audioPreferredLangStateProvider);
+  String get _subtitlePreference => _profile.get('remember', true)
+      ? _profile.get('sub', widget.defaultSubtitle)
+      : widget.defaultSubtitle;
+  final _recovery = StreamRecovery();
+  int _mediaGeneration = 0;
+  bool _switching = false;
+  bool _mediaFailed = false;
+  String? _openError;
+  bool _prepared = false;
+  bool _pip = false;
+  bool _leavePaused = false;
+  Duration _lastStablePosition = Duration.zero;
+  Timer? _stall;
+  late final StreamSubscription<bool> _bufferListener;
+
+  void _watchBuffer(bool waiting) {
+    _stall?.cancel();
+    if (!waiting || widget.isTorrent || widget.isLocal) return;
+    _stall = Timer(const Duration(seconds: 20), () {
+      if (!mounted ||
+          _routeExitInProgress ||
+          !_player.state.playing ||
+          !_player.state.buffering) {
+        return;
+      }
+      _reportPlaybackError(
+        'Stream timed out. Try a lower quality or another server.',
+      );
+    });
+  }
+
+  Future<void> _switchServer(vid.Video next) async {
+    final position = _lastStablePosition;
+    _switching = true;
+    _stall?.cancel();
+    final choice = VideoPrefs(
+      videoTrack: videoTrackFromVideo(next),
+      headers: next.headers,
+      isLocal: false,
+    );
+    _firstVid = next;
+    _video.value = choice;
+    _initSubtitleAndAudio = true;
+    BotToast.showText(text: 'Trying ${next.quality}…', onlyOne: true);
+    await _openMedia(choice, position);
+  }
+
+  Future<void> _playerTool(String action) async {
+    try {
+      if (action == 'pip') {
+        final pip = _controller.pictureInPicture;
+        if (!await pip.isSupported()) {
+          BotToast.showText(
+            text: 'Picture in picture is unavailable on this device.',
+          );
+          return;
+        }
+        if (!mounted) return;
+        setState(() => _pip = true);
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return;
+        final state = _player.state;
+        await _player.play();
+        await pip.start(
+          handle: await _player.handle,
+          videoSize: Size(
+            (state.width ?? 1280).toDouble(),
+            (state.height ?? 720).toDouble(),
+          ),
+          autoEnter: false,
+          startImmediately: true,
+        );
+      } else {
+        await _player.pause();
+        await (_player.platform as NativePlayer).command([action]);
+      }
+    } catch (_) {
+      if (mounted) setState(() => _pip = false);
+      BotToast.showText(
+        text: 'This playback control is unavailable for this stream.',
+      );
+    }
+  }
+
+  void _pipEvent(PipEvent event) {
+    if (!mounted) return;
+    if (event is PipDidStop ||
+        event is PipClosed ||
+        event is PipFailed ||
+        event is PipRestore) {
+      setState(() => _pip = false);
+      if (event is PipClosed) _setCurrentPosition(true);
+    }
+  }
+
   late final enableAudioPitchCorrection = ref.read(
     enableAudioPitchCorrectionStateProvider,
   );
@@ -339,9 +445,12 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
     animeStreamControllerProvider(episode: widget.episode).notifier,
   );
   final Stopwatch _watchStopwatch = Stopwatch();
-  late vid.Video _firstVid = preferredVideoStream(
+  late vid.Video _firstVid = chooseStream(
     widget.videos,
-    _sessionVideoStreamPreferences[widget.episode.manga.value?.id] ?? '',
+    preference:
+        _sessionVideoStreamPreferences[widget.episode.manga.value?.id] ?? '',
+    height: _profile.get('height', 0),
+    limit: _profile.get('limit', 0),
   );
   late final ValueNotifier<VideoPrefs?> _video = ValueNotifier(
     VideoPrefs(
@@ -419,21 +528,18 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   bool _audioFallbackInProgress = false;
   bool _audioFallbackErrorQueued = false;
 
-  late final StreamSubscription<Duration> _currentTotalDurationSub = _player
-      .stream
-      .duration
-      .listen((duration) {
-        _currentTotalDuration.value = duration;
-        discordRpc?.updateChapterTimestamp(_currentPosition.value, duration);
-      });
-
+  late final StreamSubscription<Duration> _currentTotalDurationSub;
+  late final StreamSubscription<bool> _completed;
   bool get hasNextEpisode => _streamController.hasNextEpisode;
 
-  late final StreamSubscription<bool> _completed = _player.stream.completed
-      .listen(_handlePlaybackCompleted);
-
   Future<void> _handlePlaybackCompleted(bool completed) async {
-    if (!completed || !mounted) return;
+    if (!completed ||
+        !mounted ||
+        _switching ||
+        _mediaFailed ||
+        _routeExitInProgress) {
+      return;
+    }
 
     _watchStopwatch.stop();
     final reportedDuration = _currentTotalDuration.value;
@@ -900,6 +1006,27 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   }
 
   void _unifiedPositionHandler(Duration position) {
+    if (!mounted || _routeExitInProgress) return;
+    if (position > Duration.zero) _lastStablePosition = position;
+    final remaining = _player.state.duration - position;
+    if (!_prepared &&
+        !widget.isLocal &&
+        !widget.isTorrent &&
+        position.inSeconds > 10 &&
+        remaining.inSeconds > 0 &&
+        remaining.inSeconds <= 60 &&
+        _profile.get('prepare', true) &&
+        ref.read(autoPlayNextEpisodeProvider) &&
+        hasNextEpisode) {
+      _prepared = true;
+      final episode = _streamController.getNextEpisode();
+      unawaited(
+        prepareNextStream(
+          episode,
+          ref.read(getVideoListProvider(episode: episode).future),
+        ),
+      );
+    }
     final currentSecs = position.inSeconds;
     _setCurrentAudSub(position, currentSecs);
     _setSkipPhase(currentSecs);
@@ -1198,10 +1325,23 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
 
   Future<void> _initializeSubtitleAndAudio() async {
     final restoredJimaku = await _restoreJimakuSubtitles();
-    if (!restoredJimaku && (_firstVid.subtitles?.isNotEmpty ?? false)) {
+    if (!mounted) return;
+    if (_subtitlePreference == 'off') {
+      await _setSubtitleTrack(SubtitleTrack.no());
+    } else if (!restoredJimaku && (_firstVid.subtitles?.isEmpty ?? true)) {
+      for (final t in _player.state.tracks.subtitle) {
+        if (t.language == _subtitlePreference ||
+            t.title == _subtitlePreference) {
+          await _setSubtitleTrack(t);
+          break;
+        }
+      }
+    } else if (!restoredJimaku && (_firstVid.subtitles?.isNotEmpty ?? false)) {
       try {
         final defaultTrack = _firstVid.subtitles!.firstWhere(
-          (sub) => (sub.label ?? sub.language) == widget.defaultSubtitle,
+          (sub) =>
+              sub.label == _subtitlePreference ||
+              sub.language == _subtitlePreference,
           orElse: () => _firstVid.subtitles!.first,
         );
         final file = defaultTrack.file ?? "";
@@ -1721,7 +1861,12 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         : _sessionVideoStreamPreferences[mediaId] ??
               await MiningPreferences.getVideoStreamPreference(mediaId);
     if (!mounted || preference.isEmpty) return;
-    final selected = preferredVideoStream(widget.videos, preference);
+    final selected = chooseStream(
+      widget.videos,
+      preference: preference,
+      height: _profile.get('height', 0),
+      limit: _profile.get('limit', 0),
+    );
     _sessionVideoStreamPreferences[mediaId!] = preference;
     _firstVid = selected;
     _video.value = VideoPrefs(
@@ -1853,6 +1998,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     _selectedTrackSub = _player.stream.track.listen((_) {
       _syncNativeSubtitlePaintSoon();
     });
+    _bufferListener = _player.stream.buffering.listen(_watchBuffer);
     _playerErrorSub = _player.stream.error.listen(_reportPlaybackError);
     _mpvLogSub = _player.stream.log.listen(_logMpvVideoMessage);
     _videoWidthSub = _player.stream.width.listen(
@@ -1862,8 +2008,11 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       (_) => _scheduleVideoOutputResize(),
     );
     _fit.addListener(_scheduleVideoOutputResize);
-    _completed;
-    _currentTotalDurationSub;
+    _completed = _player.stream.completed.listen(_handlePlaybackCompleted);
+    _currentTotalDurationSub = _player.stream.duration.listen((duration) {
+      _currentTotalDuration.value = duration;
+      discordRpc?.updateChapterTimestamp(_currentPosition.value, duration);
+    });
     unawaited(_initializePlayback());
     unawaited(_initCustomButton());
     discordRpc?.showChapterDetails(ref, widget.episode);
@@ -1903,7 +2052,13 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
           }),
         );
       }
-      await _setPlaybackSpeed(ref.read(defaultPlayBackSpeedStateProvider));
+      final defaultSpeed = ref.read(defaultPlayBackSpeedStateProvider);
+      await _setPlaybackSpeed(
+        _profile.get('remember', true)
+            ? _profile.get('speed', defaultSpeed)
+            : defaultSpeed,
+        remember: false,
+      );
       if (!mounted) return;
       if (ref.read(enableAniSkipStateProvider)) await _initAniSkip();
     } catch (error, stackTrace) {
@@ -1948,7 +2103,13 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   }
 
   Future<void> _openMedia(VideoPrefs prefs, [Duration? position]) async {
+    final generation = ++_mediaGeneration;
+    _switching = true;
+    _mediaFailed = false;
+    _openError = null;
+    _stall?.cancel();
     final start = position ?? _currentPosition.value;
+    _lastStablePosition = start;
     _resetAudioFallbackState(resetRequestedLanguage: true);
     try {
       await _player.open(
@@ -1959,6 +2120,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
           start: start,
         ),
       );
+      if (!mounted || generation != _mediaGeneration) return;
       _scheduleVideoOutputResize();
       if (start > Duration.zero) {
         // Media(start:) is unreliable for some sources. Seek again once the
@@ -1967,12 +2129,34 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
           _player.stream.duration
               .firstWhere((duration) => duration > Duration.zero)
               .timeout(const Duration(seconds: 8))
-              .then((_) => mounted ? _player.seek(start) : null)
+              .then(
+                (_) =>
+                    mounted &&
+                        _mediaGeneration == generation &&
+                        _player.state.position < start
+                    ? _player.seek(start)
+                    : null,
+              )
               .catchError((_) {}),
         );
       }
-    } catch (error, stackTrace) {
-      _reportPlaybackError(error.toString(), stackTrace: stackTrace);
+    } catch (error) {
+      if (mounted && generation == _mediaGeneration) {
+        _openError = 'Open failed: $error';
+      }
+    } finally {
+      // An error can arrive from mpv before open() resolves. Handle only one
+      // failure for this generation and never clear a newer open's state.
+      if (mounted && generation == _mediaGeneration && !_routeExitInProgress) {
+        _switching = false;
+        final error = _openError;
+        _openError = null;
+        if (error != null) {
+          _reportPlaybackError(error);
+        } else {
+          _watchBuffer(_player.state.buffering);
+        }
+      }
     }
   }
 
@@ -2015,7 +2199,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
 
   void _reportPlaybackError(String error, {StackTrace? stackTrace}) {
     final message = error.trim();
-    if (message.isEmpty) return;
+    if (message.isEmpty || !mounted || _routeExitInProgress) return;
 
     if (isAudioDecoderInitializationError(message)) {
       if (_audioFallbackInProgress) {
@@ -2026,6 +2210,27 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       return;
     }
 
+    if (recoverableStreamError(message)) {
+      if (_switching) {
+        _openError ??= message;
+        return;
+      }
+      _mediaFailed = true;
+    }
+    if (!widget.isLocal &&
+        !widget.isTorrent &&
+        _profile.get('fallback', true) &&
+        recoverableStreamError(message)) {
+      final next = _recovery.next(
+        widget.videos,
+        _firstVid,
+        limit: _profile.get('limit', 0),
+      );
+      if (next != null) {
+        unawaited(_switchServer(next));
+        return;
+      }
+    }
     _surfacePlaybackError(message, stackTrace: stackTrace);
   }
 
@@ -2168,6 +2373,8 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
 
   @override
   void dispose() {
+    _mediaGeneration++;
+    _stall?.cancel();
     _watchStopwatch.stop();
     _currentPosition.removeListener(_updateRpcTimestamp);
     _subDelayController.removeListener(_onSubDelayChanged);
@@ -2178,6 +2385,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     _setCurrentPosition(true, saveWatchTime: true);
     final playerCleanup = disposePlaybackSession(
       listenerCancellations: [
+        _bufferListener.cancel(),
         _completed.cancel(),
         _currentPositionSub.cancel(),
         _subtitleTextSub.cancel(),
@@ -2329,13 +2537,14 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
                   break;
                 }
               }
-              await _player.stop();
+              final resumeAt = _player.state.position;
+              _recovery.reset();
               if (quality.isLocal && widget.isLocal) {
                 await _player.setVideoTrack(quality.videoTrack!);
                 _initSubtitleAndAudio = true;
               } else {
                 _initSubtitleAndAudio = false;
-                await _openMedia(quality);
+                await _openMedia(quality, resumeAt);
                 await _initializeSubtitleAndAudio();
               }
               if (!context.mounted) return;
@@ -2352,6 +2561,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     int initialIndex = 0,
   }) async {
     final l10n = l10nLocalizations(context)!;
+    _leavePaused = false;
     bool hasSubtitleTrack = false;
     var openJimaku = false;
     final resumePlayback = _player.state.playing;
@@ -2363,6 +2573,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         Tab(text: l10n.video_quality),
         Tab(text: l10n.video_subtitle),
         Tab(text: l10n.video_audio),
+        const Tab(text: "Playback"),
       ],
       children: [
         _videoQualityWidget(context),
@@ -2373,6 +2584,16 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
           onSearchJimaku: () => openJimaku = true,
         ),
         _videoAudios(context),
+        StreamTools(
+          player: _player,
+          profile: _profile,
+          showPip: Platform.isAndroid || Platform.isIOS,
+          onAction: (action) {
+            _leavePaused = true;
+            Navigator.pop(context);
+            unawaited(_playerTool(action));
+          },
+        ),
       ],
       context: context,
       vsync: this,
@@ -2417,7 +2638,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     setState(() {});
     if (openJimaku) {
       await _showJimakuSubtitleDialog(resumePlayback: resumePlayback);
-    } else if (resumePlayback) {
+    } else if (resumePlayback && !_leavePaused) {
       await _player.play();
     }
   }
@@ -2623,6 +2844,16 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
               onTap: () {
                 Navigator.pop(context);
                 try {
+                  if (_profile.get('remember', true)) {
+                    unawaited(
+                      _profile.set(
+                        'sub',
+                        sub.subtitle!.id == 'no'
+                            ? 'off'
+                            : sub.subtitle!.language ?? sub.subtitle!.title,
+                      ),
+                    );
+                  }
                   unawaited(_setSubtitleTrack(sub.subtitle!));
                 } catch (_) {}
               },
@@ -2736,6 +2967,9 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
               Navigator.pop(context);
               try {
                 await _setAudioTrack(aud.audio!);
+                if (_profile.get('remember', true)) {
+                  await _profile.set('audio', aud.audio!.language);
+                }
               } catch (_) {}
             },
             child: textWidget(title, selected),
@@ -2745,9 +2979,13 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     );
   }
 
-  Future<void> _setPlaybackSpeed(double speed) async {
+  Future<void> _setPlaybackSpeed(double speed, {bool remember = true}) async {
     await _player.setRate(speed);
+    if (!mounted) return;
     _playbackSpeed.value = speed;
+    if (remember && _profile.get('remember', true)) {
+      await _profile.set('speed', speed);
+    }
   }
 
   Future<void> _changeFitLabel(WidgetRef ref) async {
@@ -3448,7 +3686,12 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
                   controller: _controller,
                   width: context.width(1),
                   height: context.height(1),
-                  resumeUponEnteringForegroundMode: true,
+                  pip: (Platform.isAndroid || Platform.isIOS)
+                      ? const PipConfig(autoEnter: false)
+                      : null,
+                  onPipEvent: _pipEvent,
+                  pauseUponEnteringBackgroundMode: !_pip,
+                  resumeUponEnteringForegroundMode: !_pip,
                 )
               else
                 const SizedBox.expand(),

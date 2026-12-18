@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui';
@@ -21,6 +20,7 @@ import 'package:mangayomi/services/extension_store_service.dart';
 import 'package:mangayomi/services/extension_update.dart';
 import 'package:mangayomi/services/http/m_client.dart';
 import 'package:mangayomi/services/isolate_service.dart';
+import 'package:mangayomi/services/mihon_source_ids.dart';
 import 'package:mangayomi/services/mihon_source_preferences.dart';
 import 'package:mangayomi/utils/error_toast.dart';
 import 'package:mangayomi/utils/extension_language_defaults.dart';
@@ -73,6 +73,7 @@ Future<List<Source>> fetchRepoSources({
   }
   final info = await PackageInfo.fromPlatform();
 
+  final ids = await MihonSourceIds.load(isar, itemType);
   final allSources = (catalog?.entries ?? const <Map<String, dynamic>>[])
       .expand((e) sync* {
         if (e['name'] != null &&
@@ -134,42 +135,11 @@ Future<List<Source>> fetchRepoSources({
               ..notes = Platform.isAndroid
                   ? null
                   : "Requires Android Proxy Server (ApkBridge) for installing and using the extensions!";
-            src.id = mihonLocalSourceId(source['id']);
+            src.id = ids.resolve(source['id']);
             yield src;
           }
-        } else if (e['id'] is String &&
-            e['name'] != null &&
-            e['site'] != null &&
-            e['lang'] != null &&
-            e['version'] != null &&
-            e['url'] != null &&
-            e['iconUrl'] != null) {
-          final src = Source.fromJson(e)
-            ..apiUrl = ''
-            ..appMinVerReq = ''
-            ..dateFormat = ''
-            ..dateFormatLocale = ''
-            ..hasCloudflare = false
-            ..headers = ''
-            ..isActive = true
-            ..isAdded = false
-            ..isFullData = false
-            ..isNsfw = false
-            ..isPinned = false
-            ..lastUsed = false
-            ..sourceCode = ''
-            ..typeSource = ''
-            ..versionLast = '0.0.1'
-            ..isObsolete = false
-            ..isLocal = false
-            ..lang = _convertLang(e)
-            ..baseUrl = e['site']
-            ..sourceCodeUrl = e['url']
-            ..sourceCodeLanguage = SourceCodeLanguage.lnreader
-            ..itemType = ItemType.novel
-            ..notes = "Performance might be poor due to limited engine";
-          src.id = 'lnreader-plugin-"${src.name}"."${src.lang}"'.hashCode;
-          yield src;
+        } else if (ExtensionStoreService.lnReaderSource(e) case final plugin?) {
+          yield plugin;
         } else {
           yield Source.fromJson(e);
         }
@@ -208,6 +178,23 @@ Future<void> recordRepoSources(
   Repo repo,
   ItemType itemType,
 ) async {
+  await dbWriteQueue.run(() => _recordListings(sourceList, repo, itemType));
+  await checkIfSourceIsObsolete(sourceList, repo, itemType).catchError((
+    Object error,
+    StackTrace stack,
+  ) {
+    AppLogger.log(
+      'Could not check for obsolete sources: $error\n$stack',
+      logLevel: LogLevel.warning,
+    );
+  });
+}
+
+Future<void> _recordListings(
+  List<Source> sourceList,
+  Repo repo,
+  ItemType itemType,
+) async {
   final languageStates = await _savedExtensionLanguageStates(itemType);
   final deviceLocales = PlatformDispatcher.instance.locales;
   // Read every stored source in one query and save this refresh's changes
@@ -224,6 +211,21 @@ Future<void> recordRepoSources(
   for (var i = 0; i < knownIds.length; i++) {
     storedById[knownIds[i]] = stored[i];
   }
+  // Manga and anime can finish fetching before either has been recorded.
+  // Recheck collisions under the write queue before saving either listing.
+  if (stored.any((row) => row != null && row.itemType != itemType)) {
+    final ids = await MihonSourceIds.load(isar, itemType);
+    for (final source in sourceList) {
+      final metadata = mihonSourceMetadata(source);
+      if (metadata == null || storedById[source.id]?.itemType == itemType) {
+        continue;
+      }
+      final id = ids.resolve(metadata.sourceId);
+      if (id == source.id) continue;
+      source.id = id;
+      storedById[id] = await isar.sources.get(id);
+    }
+  }
   final pending = <int, Source>{};
   try {
     for (var source in sourceList) {
@@ -237,6 +239,14 @@ Future<void> recordRepoSources(
         );
         pending[id] = _newSource(source, repo, itemType, isActive: isActive)
           ..updatedAt = DateTime.now().millisecondsSinceEpoch;
+        continue;
+      }
+      if (existingSource.isAdded == true &&
+          existingSource.sourceCodeLanguage == SourceCodeLanguage.mihon &&
+          (isLocallyImportedMihonExtension(existingSource) ||
+              (existingSource.repo != null &&
+                  !isSameRepo(existingSource.repo, repo)))) {
+        // A fork remains an update offer, never the installed APK's origin.
         continue;
       }
       final metadataChanged = applyExtensionCatalogMetadata(
@@ -260,23 +270,9 @@ Future<void> recordRepoSources(
   } finally {
     if (pending.isNotEmpty) {
       final writes = pending.values.toList();
-      await dbWriteQueue.run(
-        () => isar.writeTxn(() => isar.sources.putAll(writes)),
-      );
+      await isar.writeTxn(() => isar.sources.putAll(writes));
     }
   }
-
-  unawaited(
-    checkIfSourceIsObsolete(sourceList, repo, itemType).catchError((
-      Object error,
-      StackTrace stack,
-    ) {
-      AppLogger.log(
-        'Could not check for obsolete sources: $error\n$stack',
-        logLevel: LogLevel.warning,
-      );
-    }),
-  );
 }
 
 /// Installs the sources of an installed Mihon APK that [sourceList] lists
@@ -311,6 +307,17 @@ Future<void> installMissingMihonSiblings(
     final installedStates = prefetched.isEmpty
         ? await Future.wait(group.map((source) => isar.sources.get(source.id!)))
         : [for (final source in group) prefetched[source.id!]];
+    // A shared native id does not authorize replacing a different APK.
+    if (installedStates.any(
+      (source) =>
+          source != null &&
+          source.isAdded == true &&
+          (!isSameRepo(source.repo, repo) ||
+              mihonSourceMetadata(source)?.packageName !=
+                  mihonSourceMetadata(group.first)?.packageName),
+    )) {
+      continue;
+    }
     final hasInstalledSource = installedStates.any(
       (source) => source?.isAdded ?? false,
     );
@@ -570,12 +577,22 @@ Future<void> _updateSources(
   if (sourceCodeOverride != null) {
     sourceCode = sourceCodeOverride;
   } else {
-    final req = await http.get(Uri.parse(sources.first.sourceCodeUrl!));
-    sourceCode =
-        sources.first.sourceCodeLanguage == SourceCodeLanguage.mihon ||
-            sources.first.sourceCodeLanguage == SourceCodeLanguage.aidoku
-        ? base64.encode(req.bodyBytes)
-        : req.body;
+    final uri = Uri.parse(sources.first.sourceCodeUrl!);
+    final req = await http.get(uri);
+    if (req.statusCode < 200 ||
+        req.statusCode >= 300 ||
+        req.bodyBytes.isEmpty) {
+      throw HttpException(
+        'Extension download failed (HTTP ${req.statusCode})',
+        uri: uri,
+      );
+    }
+    sourceCode = switch (sources.first.sourceCodeLanguage) {
+      SourceCodeLanguage.mihon ||
+      SourceCodeLanguage.aidoku => base64.encode(req.bodyBytes),
+      SourceCodeLanguage.lnreader => utf8.decode(req.bodyBytes),
+      _ => req.body,
+    };
   }
 
   final updatedSources = <Source>[];
@@ -602,6 +619,7 @@ Future<void> _updateSources(
     );
 
     Map<String, String> headers = {};
+    var headersPending = false;
     bool? supportLatest;
     FilterList? filterList;
     List<SourcePreference>? preferenceList;
@@ -612,6 +630,7 @@ Future<void> _updateSources(
         source,
         androidProxyServer,
         preferences: existingPreferences,
+        onUnavailable: () => headersPending = true,
       );
       supportLatest = await fetchSupportLatestDalvik(
         http,
@@ -652,7 +671,9 @@ Future<void> _updateSources(
 
     updatedSources.add(
       Source()
-        ..headers = jsonEncode(headers)
+        // Null means the extension needed a connection or configuration.
+        // An empty JSON object is a successful response with no headers.
+        ..headers = headersPending ? null : jsonEncode(headers)
         ..supportLatest = supportLatest
         ..filterList = filterList != null
             ? asciiJson(jsonEncode(filterList.toJson()))
@@ -819,13 +840,12 @@ Future<void> checkIfSourceIsObsolete(
   final toUpdate = <Source>[];
   final toDelete = <int>[];
   for (var source in sources) {
+    if (!isSameRepo(source.repo, repo)) continue;
     final belongsToKnownMihonPackage =
         source.sourceCodeLanguage == SourceCodeLanguage.mihon &&
         mihonExtensionGroups.contains(mihonExtensionGroupKey(source));
     final isNowObsolete =
-        !sourceIds.contains(source.id) &&
-        !belongsToKnownMihonPackage &&
-        source.repo?.jsonUrl == repo.jsonUrl;
+        !sourceIds.contains(source.id) && !belongsToKnownMihonPackage;
 
     if (!(source.isAdded ?? false) && isNowObsolete) {
       // Not installed and gone from the repo: nothing to install, so
@@ -929,6 +949,7 @@ Future<Map<String, String>> fetchHeadersDalvik(
   Source source,
   String androidProxyServer, {
   List<SourcePreference> preferences = const [],
+  void Function()? onUnavailable,
 }) async {
   try {
     final name = source.itemType == ItemType.anime ? "Anime" : "Manga";
@@ -940,15 +961,19 @@ Future<Map<String, String>> fetchHeadersDalvik(
         "data": source.sourceCode,
         "preferences": mihonPreferencePayload(source, preferences),
       },
-    );
+    ).timeout(const Duration(seconds: 12));
     final data = jsonDecode(res.body);
-    if (data is! List) return {};
+    if (data is! List) {
+      onUnavailable?.call();
+      return {};
+    }
     final Map<String, String> headers = {};
     for (var i = 0; i + 1 < data.length; i += 2) {
       headers[data[i].toString()] = data[i + 1].toString();
     }
     return headers;
   } catch (error, stackTrace) {
+    onUnavailable?.call();
     recordError(
       error,
       stack: stackTrace,
@@ -1223,8 +1248,4 @@ Future<MihonExtensionDescriptor> fetchMihonExtensionDescriptor(
   return MihonExtensionDescriptor.fromJson(
     data.map((key, value) => MapEntry(key.toString(), value)),
   );
-}
-
-String _convertLang(dynamic e) {
-  return ExtensionStoreService.convertLnreaderLang(e);
 }

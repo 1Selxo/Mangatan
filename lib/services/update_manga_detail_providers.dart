@@ -2,6 +2,7 @@ import 'package:mangayomi/utils/chapter_recognition.dart';
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/update.dart';
 import 'package:mangayomi/models/manga.dart';
+import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/repositories/chapter_repository.dart';
 import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/repositories/update_repository.dart';
@@ -36,8 +37,9 @@ Future<dynamic> updateMangaDetail(
 
     manga.chapters.loadSync();
 
+    final hasCache = manga.chapters.isNotEmpty && isInit;
     if ((manga.isLocalArchive ?? false) ||
-        (manga.chapters.isNotEmpty && isInit)) {
+        (hasCache && manga.itemType != ItemType.novel)) {
       return;
     }
     final source = getSource(
@@ -47,6 +49,14 @@ Future<dynamic> updateMangaDetail(
       installedOnly: true,
     );
     if (source == null) return;
+    final isLnReader = source.sourceCodeLanguage == SourceCodeLanguage.lnreader;
+    // Older LNReader imports have no source order and may be missing most of
+    // a volume. Reconcile their links once, preserving the existing IDs.
+    final restoreOrder =
+        isLnReader &&
+        manga.chapters.isNotEmpty &&
+        manga.chapters.every((c) => c.chapterNumber == null);
+    if (hasCache && !restoreOrder) return;
     final requestedLink = manga.link;
     final requestedSourceId = manga.sourceId;
     final requestedSource = manga.source;
@@ -160,6 +170,7 @@ Future<dynamic> updateMangaDetail(
       final consolidated = await chapterRepository.consolidateDuplicatesAsync(
         originalChapters,
         mangaName: current.name ?? '',
+        matchByNumber: !isLnReader,
         now: now,
         isScheduled: isDownloadScheduled,
         resolveDirectories: downloadedMangaDirectories,
@@ -188,6 +199,20 @@ Future<dynamic> updateMangaDetail(
 
       final existingChapters = consolidated.chapters;
       final recognition = ChapterRecognition();
+      // LNReader titles can repeat the same volume prefix on every episode
+      // (e.g. 第一章 - 第1話 and 第一章 - 第2話). Use the episode URL for
+      // identity and the table of contents for sequential reading.
+      final sourceOrder = <String, double>{};
+      if (isLnReader) {
+        for (final chapter in chaps.reversed) {
+          final url = chapter.url?.trim();
+          if (url == null || url.isEmpty) continue;
+          sourceOrder.putIfAbsent(
+            url.getUrlWithoutDomain,
+            () => (sourceOrder.length + 1).toDouble(),
+          );
+        }
+      }
 
       // Season and episode together, never the episode alone. The episode
       // alone makes season 2 episode 1 the same chapter as season 1 episode 1,
@@ -197,7 +222,7 @@ Future<dynamic> updateMangaDetail(
       // Not parseChapterNumber either: that truncates, so 12, 12.1 and 12.5
       // all answer 12 and two of the three are dropped the same way.
       String? identityOf(Chapter c, {bool withScanlator = true}) {
-        if (c.name == null) return null;
+        if (isLnReader || c.name == null) return null;
         return recognition.chapterIdentityKey(
           manga.name ?? '',
           c.name!,
@@ -251,14 +276,17 @@ Future<dynamic> updateMangaDetail(
         if (url == null || url.isEmpty) continue;
         final key = url.getUrlWithoutDomain;
 
-        final compositeKey = chap.name == null
+        final chapterNumber =
+            sourceOrder[key] ??
+            normalizeSourceChapterNumber(chap.chapterNumber);
+        final compositeKey = isLnReader || chap.name == null
             ? null
             : recognition.chapterIdentityKey(
                 manga.name!,
                 chap.name!,
                 chap.scanlator ?? '',
               );
-        final episodeKey = chap.name == null
+        final episodeKey = isLnReader || chap.name == null
             ? null
             : recognition.chapterIdentityKey(manga.name!, chap.name!);
 
@@ -282,7 +310,7 @@ Future<dynamic> updateMangaDetail(
                 ? now.toString()
                 : chap.dateUpload.toString(),
             scanlator: chap.scanlator ?? '',
-            chapterNumber: normalizeSourceChapterNumber(chap.chapterNumber),
+            chapterNumber: chapterNumber,
             mangaId: savedMangaId,
             updatedAt: now,
             isFiller: chap.isFiller,
@@ -317,7 +345,7 @@ Future<dynamic> updateMangaDetail(
             ..url = active ? existing.url : url
             ..scanlator = stored ? existing.scanlator : chap.scanlator
             ..chapterNumber =
-                normalizeSourceChapterNumber(chap.chapterNumber) ??
+                chapterNumber ??
                 normalizeSourceChapterNumber(existing.chapterNumber)
             ..updatedAt = now
             ..isFiller = chap.isFiller
@@ -357,7 +385,7 @@ Future<dynamic> updateMangaDetail(
 
         final updatesToInsert = <Update>[];
         for (final chap in orderedNew) {
-          if (hasExisting && !(chap.isRead ?? false)) {
+          if (hasExisting && !restoreOrder && !(chap.isRead ?? false)) {
             updatesToInsert.add(
               Update(
                 mangaId: savedMangaId,

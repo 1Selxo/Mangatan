@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:mangayomi/eval/interface.dart';
 import 'package:mangayomi/eval/lib.dart';
+import 'package:mangayomi/eval/lnreader/http.dart';
 import 'package:mangayomi/eval/lnreader/service.dart';
 import 'package:mangayomi/repositories/db.dart';
 import 'package:mangayomi/models/source.dart';
@@ -188,7 +189,10 @@ class GetIsolateService {
                   service.dispose();
                 }
               } catch (e) {
-                responsePort.send({'success': false, 'error': e.toString()});
+                responsePort.send({
+                  'success': false,
+                  'error': e is LNReaderHttpException ? e : e.toString(),
+                });
               } finally {
                 useLogger = false;
               }
@@ -279,7 +283,11 @@ class GetIsolateService {
         const Duration(seconds: 40),
       );
       if (response is! Map) throw StateError('Invalid LNReader response');
-      if (response['success'] != true) throw Exception(response['error']);
+      if (response['success'] != true) {
+        final error = response['error'];
+        if (error is LNReaderHttpException) throw error;
+        throw Exception(error);
+      }
       return response['data'] as T;
     } finally {
       responsePort.close();

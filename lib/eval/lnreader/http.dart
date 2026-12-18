@@ -5,10 +5,34 @@ import 'package:http/http.dart' as http;
 import 'package:mangayomi/eval/http_response_extensions.dart';
 import 'package:mangayomi/services/http/m_client.dart';
 
+/// Some plugins parse an HTTP error page as an empty list or chapter.
+/// Keep the failed request for an explicit user-initiated WebView retry.
+class LNReaderHttpException implements Exception {
+  const LNReaderHttpException(this.url, this.status, {this.challenge = false});
+
+  final Uri url;
+  final int status;
+  final bool challenge;
+
+  Uri? get verificationUrl =>
+      (challenge || status == 401 || status == 403) &&
+          url.scheme == 'https' &&
+          url.host.isNotEmpty &&
+          url.userInfo.isEmpty
+      ? url
+      : null;
+
+  @override
+  String toString() => challenge
+      ? 'Cloudflare verification required on ${url.host} (HTTP $status).'
+      : '${url.host} returned HTTP $status.';
+}
+
 class JsHttpClient {
   final JavascriptRuntime runtime;
   final http.Client? client;
   final void Function(Uri, String)? onPage;
+  LNReaderHttpException? lastFailure;
   JsHttpClient(this.runtime, {this.client, this.onPage});
 
   void init() {
@@ -38,8 +62,18 @@ class JsHttpClient {
           request.bodyBytes = (body as List).cast<int>();
         }
       }
-      final stream = await (client ?? MClient.init()).send(request);
+      // LNReader's WebView supplies a user agent even on a first visit.
+      // Keep any User-Agent explicitly set by the plugin.
+      final stream = await (client ?? MClient.init(useDefaultUserAgent: true))
+          .send(request);
       final response = await http.Response.fromStream(stream);
+      lastFailure = response.statusCode >= 400 || isCloudflare(response)
+          ? LNReaderHttpException(
+              request.url,
+              response.statusCode,
+              challenge: isCloudflare(response),
+            )
+          : null;
       final text =
           response.headers['content-type']?.contains('charset=') == true
           ? response.body

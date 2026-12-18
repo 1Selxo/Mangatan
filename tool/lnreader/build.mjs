@@ -4,10 +4,13 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const result = await build({
   stdin: {
-    contents: "export { load } from 'cheerio/slim'; export { Parser } from 'htmlparser2';",
+    // Plugins such as Asura Scans call $('body').html() on chapter fragments.
+    // Cheerio's browser build supplies the document wrapper by default and
+    // still honors explicit fragment and XML modes.
+    contents: "export { load } from 'cheerio'; export { Parser } from 'htmlparser2';",
     resolveDir: process.cwd(),
   },
-  bundle: true, globalName: 'lnHtml', minify: true,
+  platform: 'browser', bundle: true, globalName: 'lnHtml', minify: true,
   metafile: true, write: false,
 });
 

@@ -8,6 +8,9 @@ class CoverViewWidget extends StatefulWidget {
   final List<Widget> children;
   final bool? isLongPressed;
   final ImageProvider? image;
+  final BoxFit imageFit;
+  final Color? imageBackground;
+  final Widget? placeholder;
   final bool isComfortableGrid;
   final Widget? bottomTextWidget;
   final VoidCallback onTap;
@@ -32,6 +35,9 @@ class CoverViewWidget extends StatefulWidget {
     this.bottomTextWidget,
     required this.onTap,
     this.image,
+    this.imageFit = BoxFit.cover,
+    this.imageBackground,
+    this.placeholder,
     this.onLongPress,
     this.isLongPressed,
     this.onSecondaryTap,
@@ -162,7 +168,9 @@ class _CoverViewWidgetState extends State<CoverViewWidget> {
               child: _hero(
                 Material(
                   borderRadius: BorderRadius.circular(ShioriShape.cover),
-                  color: widget.image == null ? Colors.transparent : c.ink2,
+                  color: widget.image == null
+                      ? Colors.transparent
+                      : widget.imageBackground ?? c.ink2,
                   clipBehavior: Clip.antiAlias,
                   child: InkWell(
                     autofocus: widget.autofocus,
@@ -173,14 +181,18 @@ class _CoverViewWidgetState extends State<CoverViewWidget> {
                     child: widget.image == null
                         ? Stack(
                             children: [
-                              widget.isComfortableGrid
-                                  ? Column(children: widget.children)
-                                  : Stack(children: widget.children),
+                              if (widget.placeholder != null) ...[
+                                Positioned.fill(child: widget.placeholder!),
+                                ...widget.children,
+                              ] else if (widget.isComfortableGrid)
+                                Column(children: widget.children)
+                              else
+                                Stack(children: widget.children),
                               ?selection,
                             ],
                           )
                         : Ink.image(
-                            fit: BoxFit.cover,
+                            fit: widget.imageFit,
                             image: widget.image!,
                             // A cover that fails to load (dead link, source
                             // down, offline) leaves the plain tile; reported,

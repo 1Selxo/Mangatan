@@ -16,6 +16,7 @@ import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/models/update.dart';
 import 'package:mangayomi/modules/manga/detail/providers/update_manga_detail_providers.dart';
 import 'package:mangayomi/services/get_detail.dart';
+import 'package:mangayomi/utils/extensions/manga_extensions.dart';
 
 import '../../test_utils/isar_library.dart';
 
@@ -98,6 +99,7 @@ void main() {
       status: Status.unknown,
       description: '',
       sourceId: source.id,
+      itemType: source.itemType,
     );
     isar.writeTxnSync(() => isar.mangas.putSync(manga));
     return manga;
@@ -134,6 +136,71 @@ void main() {
     expectLinked(manga, 5);
     expect(isar.updates.countSync(), 0);
   });
+
+  test(
+    'LNReader keeps episodes with the same volume in source order',
+    () async {
+      source
+        ..itemType = ItemType.novel
+        ..sourceCodeLanguage = SourceCodeLanguage.lnreader;
+      isar.writeTxnSync(() => isar.sources.putSync(source));
+      final manga = addManga();
+      remote = [
+        MChapter(name: '第二章 - 第1話', url: '/episodes/99'),
+        MChapter(name: '第一章 - エピローグ', url: '/episodes/42'),
+        MChapter(name: '第一章 - 第2話', url: '/episodes/21'),
+        MChapter(name: '第一章 - 第1話', url: '/episodes/18'),
+      ];
+
+      Future<void> refresh({bool init = false}) => container().read(
+        updateMangaDetailProvider(
+          mangaId: manga.id,
+          isInit: init,
+          showToast: false,
+        ).future,
+      );
+
+      // A previous release retained just the last episode of each volume.
+      final old = Chapter(
+        name: remote[1].name,
+        url: remote[1].url,
+        mangaId: manga.id,
+        isRead: true,
+        isBookmarked: true,
+        lastPageRead: '25',
+      )..manga.value = manga;
+      isar.writeTxnSync(() => isar.chapters.putSync(old));
+      await refresh(init: true);
+      expectLinked(manga, 4);
+      expect(isar.updates.countSync(), 0);
+      final restored = isar.chapters.getSync(old.id!)!;
+      expect(restored.url, '/episodes/42');
+      expect(restored.isRead, isTrue);
+      expect(restored.isBookmarked, isTrue);
+      expect(restored.lastPageRead, '25');
+      expect(restored.chapterNumber, 3);
+
+      remote = [
+        MChapter(name: '第二章 - 第2話', url: '/episodes/110'),
+        ...remote,
+        remote.last,
+      ];
+      await refresh();
+      expectLinked(manga, 5);
+      expect(isar.updates.countSync(), 1);
+      final stored = isar.mangas.getSync(manga.id!)!..chapters.loadSync();
+      final reading = stored.getChapterListForReading();
+      expect(reading.map((c) => c.url), [
+        '/episodes/18',
+        '/episodes/21',
+        '/episodes/42',
+        '/episodes/99',
+        '/episodes/110',
+      ]);
+      expect(reading.where((c) => c.isRead == true).single.id, old.id);
+      expect(reading.where((c) => c.isBookmarked == true).single.id, old.id);
+    },
+  );
 
   test('links chapters added by a refresh and their updates', () async {
     final manga = addManga();

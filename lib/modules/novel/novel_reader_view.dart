@@ -47,7 +47,7 @@ import 'package:mangayomi/modules/more/settings/appearance/providers/app_font_fa
 import 'package:mangayomi/modules/novel/utils/novel_reader_fonts.dart';
 import 'package:mangayomi/modules/widgets/custom_draggable_tabbar.dart';
 import 'package:mangayomi/modules/widgets/desktop_back_navigation_handler.dart';
-import 'package:mangayomi/modules/widgets/error_state.dart';
+import 'package:mangayomi/modules/widgets/extension_error_state.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/services/epub_chapter_metadata.dart';
 import 'package:mangayomi/services/get_html_content.dart';
@@ -2074,8 +2074,8 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
                   }
                   return scaffoldWith(
                     context,
-                    ErrorState(
-                      detail: err.toString(),
+                    ExtensionErrorState(
+                      error: err,
                       onRetry: () => ref.invalidate(
                         getHtmlContentProvider(chapter: widget.chapter),
                       ),

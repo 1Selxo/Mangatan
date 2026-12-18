@@ -147,7 +147,26 @@ class MClient {
   // domain "example.com" a source actually scrapes, leaving Cloudflare
   // looking "unresolved" even right after a successful manual bypass.
   static bool _hostsMatch(String a, String b) {
-    return a == b || a.endsWith('.$b') || b.endsWith('.$a') || a.contains(b);
+    return a.isNotEmpty &&
+        b.isNotEmpty &&
+        (a == b || a.endsWith('.$b') || b.endsWith('.$a'));
+  }
+
+  /// A verification window can redirect to a different host. Only retain
+  /// cookies from a source page, under the address it actually loaded.
+  static Uri? sourceCookieLocation(String source, String? location) {
+    if (location == null) return null;
+    final initial = Uri.tryParse(source);
+    final current = Uri.tryParse(location);
+    if (initial == null ||
+        current == null ||
+        !{'http', 'https'}.contains(current.scheme) ||
+        (initial.scheme == 'https' && current.scheme != 'https') ||
+        current.userInfo.isNotEmpty ||
+        !_hostsMatch(initial.host, current.host)) {
+      return null;
+    }
+    return current;
   }
 
   static Map<String, String> getCookiesPref(

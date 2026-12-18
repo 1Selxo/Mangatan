@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:collection';
 import 'dart:io';
@@ -161,11 +162,12 @@ Future<(String, EpubNovel?)> getHtmlContent(
       }
 
       if (localFile != null) {
-        result = (
-          buildExtensionReaderHtml(await localFile.readAsString()),
-          null,
-        );
-      } else {
+        final saved = buildExtensionReaderHtml(await localFile.readAsString());
+        // Earlier versions could save empty markup after an HTTP error.
+        // Leave that file untouched and retry the source for this read.
+        if (readerHtmlHasRenderableContent(saved)) result = (saved, null);
+      }
+      if (result == null) {
         // Not downloaded: fetch from the source (needs network).
         final source = getSource(
           chapter.manga.value!.lang!,
@@ -174,15 +176,28 @@ Future<(String, EpubNovel?)> getHtmlContent(
           installedOnly: true,
         );
         final proxyServer = ref.read(androidProxyServerStateProvider);
-        final html = await withExtensionService(
-          source!,
-          proxyServer,
-          (service) async => await service.getHtmlContent(
-            chapter.manga.value!.name!,
-            chapter.url!,
-          ),
-        );
-        result = (buildExtensionReaderHtml(html), null);
+        if (source == null) {
+          throw StateError('The novel source is not installed.');
+        }
+        final html =
+            await withExtensionService(
+              source,
+              proxyServer,
+              (service) async => await service.getHtmlContent(
+                chapter.manga.value!.name!,
+                chapter.url!,
+              ),
+            ).timeout(
+              const Duration(seconds: 40),
+              onTimeout: () => throw TimeoutException(
+                'The chapter request timed out. Please retry.',
+              ),
+            );
+        final content = buildExtensionReaderHtml(html);
+        if (!readerHtmlHasRenderableContent(content)) {
+          throw const FormatException('The source returned an empty chapter.');
+        }
+        result = (content, null);
       }
     }
 

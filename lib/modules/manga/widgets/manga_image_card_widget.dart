@@ -13,6 +13,7 @@ import 'package:mangayomi/modules/manga/detail/manga_detail_main.dart';
 import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/repositories/settings_repository.dart';
 import 'package:mangayomi/utils/cached_network.dart';
+import 'package:mangayomi/services/kakuyomu_cover.dart';
 import 'package:mangayomi/router/router.dart';
 import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 import 'package:mangayomi/utils/constant.dart';
@@ -22,6 +23,117 @@ import 'package:mangayomi/modules/widgets/cover_view_widget.dart';
 import 'package:isar_community/isar.dart';
 import 'package:mangayomi/main.dart';
 import 'package:mangayomi/repositories/db_write_queue.dart';
+
+(ImageProvider?, bool) _browseCover(
+  WidgetRef ref,
+  Source source,
+  Manga? saved,
+  MManga? result, {
+  Duration? maxAge,
+}) {
+  final bytes = saved?.customCoverImage;
+  if (bytes != null) return (MemoryImage(bytes as Uint8List), false);
+
+  String? cover =
+      [saved?.customCoverFromTracker, saved?.imageUrl, result?.imageUrl]
+          .whereType<String>()
+          .map((url) => url.trim())
+          .where((url) => url.isNotEmpty)
+          .firstOrNull;
+  if (cover == null) {
+    final id = kakuyomuCoverId(source, result?.link);
+    if (id != null) cover = ref.watch(kakuyomuCoverProvider(id)).value;
+    if (cover == null &&
+        source.sourceCodeLanguage == SourceCodeLanguage.lnreader) {
+      return (null, false);
+    }
+  }
+  // Kakuyomu's fallback is a wide white title card. Cropping the card like
+  // a printed cover cuts both ends off the text.
+  final url = cover ?? '';
+  final preview =
+      url.startsWith('https://cdn-static.kakuyomu.jp/works/') &&
+      url.contains('/ogimage.png');
+  return (
+    coverProvider(
+      toImgUrl(url),
+      headers: ref.watch(
+        headersProvider(
+          source: source.name!,
+          lang: source.lang!,
+          sourceId: source.id,
+        ),
+      ),
+      cacheMaxAge: maxAge,
+    ),
+    preview,
+  );
+}
+
+/// Some text-only catalogs, including Syosetu, publish no cover artwork.
+/// Use the title while an optional cover is loading or unavailable.
+class _NovelTitleCover extends StatelessWidget {
+  const _NovelTitleCover(this.title);
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final hue = (title.hashCode % 360).toDouble();
+    Color tone(double lightness) =>
+        HSLColor.fromAHSL(1, hue, 0.33, lightness).toColor();
+    return LayoutBuilder(
+      builder: (context, size) {
+        final width = size.biggest.shortestSide;
+        return Ink(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: [tone(0.34), tone(0.21)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            border: BorderDirectional(
+              start: BorderSide(color: Colors.black26, width: width * 0.045),
+            ),
+          ),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Align(
+                alignment: title.isEmpty
+                    ? Alignment.center
+                    : const Alignment(0, -0.68),
+                child: Icon(
+                  Icons.menu_book_outlined,
+                  color: Colors.white70,
+                  size: width * (title.isEmpty ? 0.5 : 0.16),
+                ),
+              ),
+              if (title.isNotEmpty)
+                FractionallySizedBox(
+                  widthFactor: 0.82,
+                  heightFactor: 0.49,
+                  child: Center(
+                    child: Text(
+                      title,
+                      textAlign: TextAlign.center,
+                      maxLines: 5,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: (width * 0.1).clamp(11, 24),
+                        fontWeight: FontWeight.w600,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
 
 class MangaImageCardWidget extends ConsumerWidget {
   final Source source;
@@ -44,34 +156,27 @@ class MangaImageCardWidget extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final hasData = libraryManga != null;
+    final (image, preview) = _browseCover(
+      ref,
+      source,
+      libraryManga,
+      getMangaDetail,
+      maxAge: const Duration(days: 7),
+    );
     return CoverViewWidget(
       autofocus: autofocus,
+      placeholder: image == null
+          ? _NovelTitleCover(getMangaDetail!.name!)
+          : null,
+      imageFit: preview ? BoxFit.contain : BoxFit.cover,
+      imageBackground: preview ? Colors.white : null,
       bottomTextWidget: BottomTextWidget(
         maxLines: 1,
         text: getMangaDetail!.name!,
         isComfortableGrid: isComfortableGrid,
       ),
       isComfortableGrid: isComfortableGrid,
-      image: hasData && libraryManga!.customCoverImage != null
-          ? MemoryImage(libraryManga!.customCoverImage as Uint8List)
-                as ImageProvider
-          : coverProvider(
-              toImgUrl(
-                hasData
-                    ? libraryManga!.customCoverFromTracker ??
-                          libraryManga!.imageUrl ??
-                          ""
-                    : getMangaDetail!.imageUrl ?? "",
-              ),
-              headers: ref.watch(
-                headersProvider(
-                  source: source.name!,
-                  lang: source.lang!,
-                  sourceId: source.id,
-                ),
-              ),
-              cacheMaxAge: const Duration(days: 7),
-            ),
+      image: image,
       onTap: () => _toMangaRdD(ref, context, false),
       onLongPress: () => _toMangaRdD(ref, context, true),
       onSecondaryTap: () => _toMangaRdD(ref, context, true),
@@ -85,7 +190,7 @@ class MangaImageCardWidget extends ConsumerWidget {
             start: ShioriSpace.s4,
             child: InLibraryBadge(),
           ),
-        if (!isComfortableGrid)
+        if (!isComfortableGrid && image != null)
           BottomTextWidget(
             isTorrent: source.isTorrent,
             text: getMangaDetail!.name!,
@@ -125,25 +230,12 @@ class MangaImageCardListTileWidget extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final hasData = libraryManga != null;
-    final image = hasData && libraryManga!.customCoverImage != null
-        ? MemoryImage(libraryManga!.customCoverImage as Uint8List)
-              as ImageProvider
-        : coverProvider(
-            toImgUrl(
-              hasData
-                  ? libraryManga!.customCoverFromTracker ??
-                        libraryManga!.imageUrl ??
-                        ""
-                  : getMangaDetail!.imageUrl ?? "",
-            ),
-            headers: ref.watch(
-              headersProvider(
-                source: source.name!,
-                lang: source.lang!,
-                sourceId: source.id,
-              ),
-            ),
-          );
+    final (image, preview) = _browseCover(
+      ref,
+      source,
+      libraryManga,
+      getMangaDetail,
+    );
     return Padding(
       padding: const EdgeInsets.all(ShioriSpace.s8),
       child: Material(
@@ -190,14 +282,20 @@ class MangaImageCardListTileWidget extends ConsumerWidget {
                   children: [
                     Material(
                       borderRadius: BorderRadius.circular(ShioriShape.cover),
-                      color: Colors.transparent,
+                      color: preview ? Colors.white : Colors.transparent,
                       clipBehavior: Clip.antiAlias,
-                      child: Image(
-                        height: 55,
-                        width: 40,
-                        fit: BoxFit.cover,
-                        image: image,
-                      ),
+                      child: image == null
+                          ? const SizedBox(
+                              height: 55,
+                              width: 40,
+                              child: _NovelTitleCover(''),
+                            )
+                          : Image(
+                              height: 55,
+                              width: 40,
+                              fit: preview ? BoxFit.contain : BoxFit.cover,
+                              image: image,
+                            ),
                     ),
                     Container(
                       height: 55,

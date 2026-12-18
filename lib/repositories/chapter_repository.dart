@@ -178,6 +178,7 @@ class ChapterRepository {
   Future<ChapterConsolidation> consolidateDuplicatesAsync(
     List<Chapter> chapters, {
     required String mangaName,
+    bool matchByNumber = true,
     required int now,
     required bool Function(int) isScheduled,
     Future<List<Directory>> Function(Chapter, {Settings? settings})?
@@ -186,6 +187,7 @@ class ChapterRepository {
     isar,
     chapters,
     mangaName: mangaName,
+    matchByNumber: matchByNumber,
     now: now,
     isScheduled: isScheduled,
     resolveDirectories: resolveDirectories,

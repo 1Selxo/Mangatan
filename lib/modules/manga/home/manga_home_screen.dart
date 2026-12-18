@@ -29,6 +29,7 @@ import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 import 'package:mangayomi/modules/library/widgets/search_text_form_field.dart';
 import 'package:mangayomi/modules/manga/home/widget/mangas_card_selector.dart';
 import 'package:mangayomi/modules/widgets/cover_grid_skeleton.dart';
+import 'package:mangayomi/modules/widgets/extension_error_state.dart';
 import 'package:mangayomi/modules/widgets/gridview_widget.dart';
 import 'package:mangayomi/modules/manga/widgets/manga_image_card_widget.dart';
 import 'package:mangayomi/utils/global_style.dart';
@@ -92,6 +93,25 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
 
   bool get _isPopularBrowse =>
       _selectedIndex == 0 && !_isSearch && _query.isEmpty;
+
+  void _retryFirstPage() {
+    _resetPagination();
+    if (_selectedIndex == 2 &&
+        (_isFiltering || (_isSearch && _query.isNotEmpty))) {
+      ref.invalidate(
+        searchProvider(
+          source: source,
+          query: _query,
+          page: 1,
+          filterList: filters,
+        ),
+      );
+    } else if (_selectedIndex == 1) {
+      ref.invalidate(getLatestUpdatesProvider(source: source, page: 1));
+    } else {
+      ref.invalidate(getPopularProvider(source: source, page: 1));
+    }
+  }
 
   Future<MPages?> _fetchPage(int page) {
     if (_isPopularBrowse) {
@@ -988,98 +1008,12 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
                   ),
                 );
               },
-              error: (error, stackTrace) => Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.all(15),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Column(
-                          children: [
-                            IconButton(
-                              onPressed: () {
-                                _resetPagination();
-                                if (_selectedIndex == 2 &&
-                                    (_isSearch && _query.isNotEmpty ||
-                                        _isFiltering)) {
-                                  ref.invalidate(
-                                    searchProvider(
-                                      source: source,
-                                      query: _query,
-                                      page: 1,
-                                      filterList: filters,
-                                    ),
-                                  );
-                                } else if (_selectedIndex == 1 &&
-                                    !_isSearch &&
-                                    _query.isEmpty) {
-                                  ref.invalidate(
-                                    getLatestUpdatesProvider(
-                                      source: source,
-                                      page: 1,
-                                    ),
-                                  );
-                                } else if (_selectedIndex == 0 &&
-                                    !_isSearch &&
-                                    _query.isEmpty) {
-                                  ref.invalidate(
-                                    getPopularProvider(source: source, page: 1),
-                                  );
-                                }
-                              },
-                              icon: const Icon(Icons.refresh),
-                            ),
-                            Text(l10n.refresh),
-                          ],
-                        ),
-                        const SizedBox(width: 20),
-                        Column(
-                          children: [
-                            IconButton(
-                              onPressed: () async {
-                                final baseUrl = ref.watch(
-                                  sourceBaseUrlProvider(source: source),
-                                );
-                                Map<String, dynamic> data = {
-                                  'url': baseUrl,
-                                  'sourceId': source.id.toString(),
-                                  'title': '',
-                                  "hasCloudFlare":
-                                      source.hasCloudflare ?? false,
-                                };
-                                context.push("/mangawebview", extra: data);
-                              },
-                              icon: Icon(
-                                Icons.public,
-                                size: 22,
-                                color: context.secondaryColor,
-                              ),
-                            ),
-                            Text(context.l10n.webview),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  // This screen keeps its own recovery actions above (refresh
-                  // with the right provider, and a webview for Cloudflare), so
-                  // only the cause is demoted here to match ErrorState.
-                  Padding(
-                    padding: const EdgeInsets.all(8.0),
-                    child: Text(
-                      error.toString(),
-                      textAlign: TextAlign.center,
-                      maxLines: 4,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: context.textColor.withValues(alpha: 0.7),
-                      ),
-                    ),
-                  ),
-                ],
+              error: (error, _) => ExtensionErrorState(
+                error: error,
+                onRetry: _retryFirstPage,
+                sourceUrl: isLocal
+                    ? null
+                    : () => ref.read(sourceBaseUrlProvider(source: source)),
               ),
               loading: () => const Center(child: CircularProgressIndicator()),
             ),

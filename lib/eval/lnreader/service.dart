@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_qjs/flutter_qjs.dart';
+import 'package:html/parser.dart' as html;
 import 'package:http/http.dart' as http;
 import 'package:mangayomi/eval/lnreader/http.dart';
 import 'package:mangayomi/eval/lnreader/m_plugin.dart';
@@ -21,6 +22,7 @@ import 'filters.dart';
 import 'js_libs.dart';
 import 'js_polyfills.dart';
 import 'kakuyomu.dart';
+import 'syosetu.dart';
 
 // QuickJS returns owned references even for expressions that only install
 // a bridge function. Release them before tearing down the native runtime.
@@ -67,7 +69,8 @@ class LNReaderExtensionService implements ExtensionService {
   final http.Client? client;
   final String? htmlLibrary;
   Future<void>? _htmlReady;
-  String? _rankingPage;
+  late JsHttpClient _http;
+  (Uri, String)? _rankingPage;
 
   LNReaderExtensionService(this.source, {this.client, this.htmlLibrary});
 
@@ -90,15 +93,17 @@ class LNReaderExtensionService implements ExtensionService {
       'const module = {exports: {}}; const exports = module.exports;',
     );
     JsPolyfills(runtime).init();
-    JsHttpClient(
+    _http = JsHttpClient(
       runtime,
       client: client,
       onPage: (uri, body) {
-        if (uri.host == 'kakuyomu.jp' && uri.path.startsWith('/rankings/')) {
-          _rankingPage = body;
+        if ((uri.host == 'kakuyomu.jp' && uri.path.startsWith('/rankings/')) ||
+            (uri.host == 'yomou.syosetu.com' &&
+                uri.path.startsWith('/rank/'))) {
+          _rankingPage = (uri, body);
         }
       },
-    ).init();
+    )..init();
     JsLibs(runtime).init();
     runtime.onMessage('ln_storage_get', (dynamic args) {
       final key = args[0]?.toString();
@@ -282,10 +287,14 @@ if (!extension || typeof extension !== "object" || !Object.keys(extension).lengt
   Future<MPages> _list(String call) async {
     _rankingPage = null;
     final raw = await _extensionCallAsync<List>(call);
+    if (raw.isEmpty && _http.lastFailure != null) throw _http.lastFailure!;
     final rankingPage = _rankingPage;
     _rankingPage = null;
     if (raw.isEmpty && rankingPage != null) {
-      final fallback = kakuyomuRankings(rankingPage);
+      final (uri, body) = rankingPage;
+      final fallback = uri.host == 'kakuyomu.jp'
+          ? kakuyomuRankings(body)
+          : syosetuRankings(uri, body);
       if (fallback != null) return fallback;
     }
     final items = raw.map((e) {
@@ -329,6 +338,10 @@ if (!extension || typeof extension !== "object" || !Object.keys(extension).lengt
     final item = SourceNovel.fromJson(
       await _extensionCallAsync('parseNovel(${jsonEncode(url)})'),
     );
+    if (_http.lastFailure != null &&
+        (item.name.trim().isEmpty || (item.chapters?.isEmpty ?? true))) {
+      throw _http.lastFailure!;
+    }
     chapters = item.chapters ?? [];
     if ((chapters.isEmpty || (item.totalPages ?? 1) > 1) &&
         runtime.evaluate('typeof extension.parsePage').stringResult ==
@@ -406,9 +419,18 @@ if (!extension || typeof extension !== "object" || !Object.keys(extension).lengt
   @override
   Future<String> getHtmlContent(String name, String url) async {
     // Both the reader and the offline downloader expect a JSON string.
-    return jsonEncode(
-      await _extensionCallAsync<String>('parseChapter(${jsonEncode(url)})'),
+    final chapter = await _extensionCallAsync<String?>(
+      'parseChapter(${jsonEncode(url)})',
     );
+    if (_http.lastFailure?.challenge == true ||
+        chapter == null ||
+        !lnReaderChapterHasContent(chapter)) {
+      throw _http.lastFailure ??
+          FormatException(
+            '${source.name} returned an empty chapter. Please retry.',
+          );
+    }
+    return jsonEncode(chapter);
   }
 
   @override
@@ -686,14 +708,29 @@ if (!extension || typeof extension !== "object" || !Object.keys(extension).lengt
 
   Future<T> _extensionCallAsync<T>(String call) async {
     _init();
+    _http.lastFailure = null;
     await (_htmlReady ??= _prepareHtml());
     final result = runtime.evaluate('lnCall(() => extension.$call)');
     if (result.isError) throw Exception(result.stringResult);
     final promised = await runtime.handlePromise(result);
     final response = jsonDecode(promised.stringResult);
     if (response['error'] != null) {
+      if (_http.lastFailure != null) throw _http.lastFailure!;
       throw Exception('${source.name}: ${response['error']}');
     }
     return response['value'] as T;
   }
+}
+
+/// A failed parser may still return tags for an empty heading and line breaks.
+/// Do not store such responses as successfully downloaded chapters.
+bool lnReaderChapterHasContent(String chapter) {
+  final body = html.parseFragment(chapter);
+  for (final node in body.querySelectorAll(
+    'script, style, iframe, [data-aa]',
+  )) {
+    node.remove();
+  }
+  return (body.text ?? '').replaceAll('\u200b', '').trim().isNotEmpty ||
+      body.querySelector('img, svg, image, video, audio') != null;
 }

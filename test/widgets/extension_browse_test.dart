@@ -119,7 +119,7 @@ class DefaultExtension extends MProvider {
         expect(find.byType(CoverGridSkeleton), findsNothing);
         expect(find.textContaining('took too long'), findsOneWidget);
         source.sourceCode = working;
-        await tester.tap(find.byIcon(Icons.refresh));
+        await tester.tap(find.text("Retry"));
         await tester.pump();
       }
       await expectResult('First result');

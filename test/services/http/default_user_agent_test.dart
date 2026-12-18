@@ -2,9 +2,44 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/services/http/m_client.dart';
 
 void main() {
+  test('a desktop verification redirect only saves on a source host', () {
+    Uri? target(String? address) =>
+        MClient.sourceCookieLocation('https://reader.example/title', address);
+    expect(
+      target('https://www.reader.example/done')?.host,
+      'www.reader.example',
+    );
+    expect(target('https://login.other.example'), isNull);
+    expect(target('https://reader.example.other.example'), isNull);
+    expect(target('http://reader.example'), isNull);
+    expect(target('https://user@reader.example'), isNull);
+    expect(target('about:blank'), isNull);
+    expect(target(null), isNull);
+  });
+
+  test(
+    'WebView cookies match source subdomains and exclude unrelated hosts',
+    () {
+      final saved = [
+        MCookie()
+          ..host = 'reader.example'
+          ..cookie = 'session=example',
+      ];
+      Map<String, String> headers(String host) =>
+          MClient.getCookiesPref('https://$host/chapter', cookiesList: saved);
+
+      expect(headers('api.reader.example')['cookie'], 'session=example');
+      expect(headers('reader.example')['cookie'], 'session=example');
+      expect(headers('otherreader.example'), isEmpty);
+      expect(headers('reader.example.other.test'), isEmpty);
+      expect(MClient.removeCookiesForHost(saved, 'otherreader.example'), saved);
+    },
+  );
+
   group('default extension user agent', () {
     test('is added even when the site has no saved cookie', () {
       final request = http.Request(

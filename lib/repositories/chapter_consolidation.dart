@@ -82,6 +82,7 @@ Future<ChapterConsolidation> consolidateChapterDuplicates(
   Isar database,
   List<Chapter> chapters, {
   required String mangaName,
+  bool matchByNumber = true,
   required int now,
   required bool Function(int) isScheduled,
   Future<List<Directory>> Function(Chapter, {Settings? settings})?
@@ -180,7 +181,7 @@ Future<ChapterConsolidation> consolidateChapterDuplicates(
   final recognition = ChapterRecognition();
   for (final c in chapters) {
     final url = c.url?.trim();
-    final label = c.name == null
+    final label = !matchByNumber || c.name == null
         ? null
         : recognition.chapterIdentityKey(mangaName, c.name!, c.scanlator ?? '');
     for (final (key, map) in [

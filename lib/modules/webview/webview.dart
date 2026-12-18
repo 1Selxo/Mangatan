@@ -139,23 +139,42 @@ class _MangaWebViewState extends ConsumerState<MangaWebView> {
 
       _cookieTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
         try {
+          // The native cookie query is scoped to the current main frame,
+          // which can change during a login redirect.
+          final url = await _desktopWebview!.evaluateJavaScript(
+            "location.href",
+          ) as String?;
+          if (!mounted) return;
+          if (url != null && url != 'about:blank' && url != _url) {
+            setState(() => _url = url);
+          }
+          final location = MClient.sourceCookieLocation(widget.url, url);
+          if (location == null) return;
           final cookieList = await _desktopWebview!.getAllCookies();
           final ua =
               (await _desktopWebview!.evaluateJavaScript("navigator.userAgent"))
                   as String? ??
               "";
           final cookie = cookieList
+              .where((e) {
+                final domain = e.domain.toLowerCase().replaceFirst(
+                  RegExp(r'^\.'),
+                  '',
+                );
+                return domain.isNotEmpty &&
+                    (!e.secure || location.scheme == 'https') &&
+                    (location.host == domain ||
+                        location.host.endsWith('.$domain'));
+              })
               .map((e) => "${e.name}=${e.value}")
               .join(";");
-          await MClient.setCookie(widget.url, ua, null, cookie: cookie);
-          // location.href is the main frame's URL; the plugin's URL requests
-          // also include iframes (ads, captchas).
-          final url = await _desktopWebview!.evaluateJavaScript(
-            "location.href",
-          ) as String?;
-          if (mounted && url != null && url != 'about:blank' && url != _url) {
-            setState(() => _url = url);
-          }
+          if (!mounted || _url != url || cookie.isEmpty) return;
+          await MClient.setCookie(
+            location.toString(),
+            ua,
+            null,
+            cookie: cookie,
+          );
         } catch (e, stackTrace) {
           recordError(e, stack: stackTrace, source: 'webview cookie poll');
         }
@@ -182,8 +201,8 @@ class _MangaWebViewState extends ConsumerState<MangaWebView> {
           if (mounted) {
             setState(() {
               _progress = progress / 100;
-              _url = url.toString();
-              _title = title!;
+              if (url != null) _url = url.toString();
+              _title = title ?? '';
               _canGoback = canGoback ?? false;
               _canGoForward = canGoForward ?? false;
             });

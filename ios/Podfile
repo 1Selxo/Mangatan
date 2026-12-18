@@ -1,3 +1,5 @@
+require 'fileutils'
+
 # Uncomment this line to define a global platform for your project
 platform :ios, '15.0'
 
@@ -27,11 +29,40 @@ require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelpe
 
 flutter_ios_podfile_setup
 
+# Runner prepares a verified server JAR and lazy OpenJDK framework before pod
+# install. The plugin's own prepare command downloads a second, obsolete JAR.
+# Keep its native classes and privacy manifest in Flutter's regenerated pod
+# directory without changing the shared pub cache.
+def use_runner_mihon_runtime(ios_dir)
+  plugin = File.join(ios_dir, '.symlinks', 'plugins', 'm_extension_server')
+  return unless File.symlink?(plugin)
+
+  source = File.realpath(plugin)
+  spec = Pod::Specification.from_file(File.join(source, 'ios', 'm_extension_server.podspec'))
+  spec.attributes_hash.delete('prepare_command')
+  spec.attributes_hash.delete('vendored_frameworks')
+  spec.attributes_hash.delete('preserve_paths')
+  spec.attributes_hash.fetch('resource_bundles').delete('m_extension_server_runtime')
+  spec.attributes_hash.fetch('pod_target_xcconfig')['HEADER_SEARCH_PATHS[sdk=iphoneos*]'] =
+    '$(inherited) "$(PODS_ROOT)/../Frameworks/OpenJDK.xcframework/ios-arm64/Headers"'
+
+  File.unlink(plugin)
+  pod_dir = File.join(plugin, 'ios')
+  FileUtils.mkdir_p(pod_dir)
+  FileUtils.cp(File.join(source, 'LICENSE'), plugin)
+  %w[Classes Resources].each do |dir|
+    FileUtils.cp_r(File.join(source, 'ios', dir), pod_dir)
+  end
+  File.write(File.join(pod_dir, 'm_extension_server.podspec.json'), spec.to_json)
+end
+
 target 'Runner' do
   use_frameworks!
   use_modular_headers!
 
-  flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
+  ios_dir = File.dirname(File.realpath(__FILE__))
+  flutter_install_all_ios_pods ios_dir
+  use_runner_mihon_runtime(ios_dir)
   target 'RunnerTests' do
     inherit! :search_paths
   end
@@ -53,14 +84,6 @@ post_install do |installer|
           '$(inherited) i386 x86_64'
       end
     end
-
-    next unless target.name == 'm_extension_server'
-
-    # OpenJDK Zero has thousands of native initializers. Keep the pod target
-    # from linking it into the app launch image; Runner embeds its lazy copy.
-    target.frameworks_build_phase.files
-      .select { |file| file.display_name.include?('OpenJDKRuntime') }
-      .each(&:remove_from_project)
   end
 
   if media_kit_libs_target && media_kit_video_target
@@ -96,27 +119,6 @@ post_install do |installer|
 end
 
 post_integrate do |installer|
-  # The app embeds its own lazily loaded OpenJDK runtime. The current
-  # m_extension_server pod also vendors a framework with the same product
-  # name, so remove only that framework from CocoaPods' aggregate embed lists
-  # to avoid a duplicate output while keeping the plugin itself linked.
-  support_dir = File.join(
-    installer.sandbox.root.to_s,
-    'Target Support Files',
-    'Pods-Runner',
-  )
-  Dir.glob(File.join(support_dir, 'Pods-Runner-frameworks*')).each do |path|
-    next unless File.file?(path)
-
-    filtered = File.readlines(path).reject { |line| line.include?('OpenJDKRuntime') }
-    File.write(path, filtered.join)
-  end
-  Dir.glob(File.join(support_dir, 'Pods-Runner*.xcconfig')).each do |path|
-    contents = File.read(path)
-    contents.gsub!(/\s-framework\s+"OpenJDKRuntime"/, '')
-    File.write(path, contents)
-  end
-
   runner_project = installer.aggregate_targets
     .map(&:user_project)
     .compact

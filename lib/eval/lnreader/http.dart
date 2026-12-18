@@ -8,7 +8,8 @@ import 'package:mangayomi/services/http/m_client.dart';
 class JsHttpClient {
   final JavascriptRuntime runtime;
   final http.Client? client;
-  JsHttpClient(this.runtime, {this.client});
+  final void Function(Uri, String)? onPage;
+  JsHttpClient(this.runtime, {this.client, this.onPage});
 
   void init() {
     runtime.onMessage('ln_fetch', (dynamic args) async {
@@ -39,6 +40,11 @@ class JsHttpClient {
       }
       final stream = await (client ?? MClient.init()).send(request);
       final response = await http.Response.fromStream(stream);
+      final text =
+          response.headers['content-type']?.contains('charset=') == true
+          ? response.body
+          : utf8.decode(response.bodyBytes, allowMalformed: true);
+      if (response.statusCode == 200) onPage?.call(request.url, text);
       // Preserve raw bytes for chapter images and encrypted payloads. The
       // QuickJS binding transfers Uint8List to an ArrayBuffer directly.
       return {
@@ -48,9 +54,7 @@ class JsHttpClient {
         'redirected': response.isRedirect,
         'url': response.request?.url.toString() ?? args[0],
         'bytes': response.bodyBytes,
-        'body': response.headers['content-type']?.contains('charset=') == true
-            ? response.body
-            : utf8.decode(response.bodyBytes, allowMalformed: true),
+        'body': text,
       };
     });
     runtime.evaluate(r'''

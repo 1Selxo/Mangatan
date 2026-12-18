@@ -1,7 +1,6 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
-import 'package:flutter/services.dart' show BasicMessageChannel, BinaryCodec;
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_qjs/flutter_qjs.dart';
 import 'package:http/http.dart' as http;
 import 'package:mangayomi/eval/lnreader/http.dart';
@@ -21,6 +20,7 @@ import '../interface.dart';
 import 'filters.dart';
 import 'js_libs.dart';
 import 'js_polyfills.dart';
+import 'kakuyomu.dart';
 
 // QuickJS returns owned references even for expressions that only install
 // a bridge function. Release them before tearing down the native runtime.
@@ -65,29 +65,21 @@ class LNReaderExtensionService implements ExtensionService {
   late Source source;
   bool _isInitialized = false;
   final http.Client? client;
-  static final _htmlLibrary = _loadHtmlLibrary();
-
-  static Future<String> _loadHtmlLibrary() async {
-    // rootBundle uses ServicesBinding.instance, which is unavailable in the
-    // LNReader worker isolates. BasicMessageChannel selects their messenger.
-    const assets = BasicMessageChannel<ByteData>(
-      'flutter/assets',
-      BinaryCodec(),
-    );
-    final key = utf8.encode('assets/lnreader_html.js');
-    final bytes = await assets.send(ByteData.sublistView(key));
-    if (bytes == null) throw StateError('Missing LNReader HTML library');
-    return utf8.decode(Uint8List.sublistView(bytes));
-  }
-
+  final String? htmlLibrary;
   Future<void>? _htmlReady;
+  String? _rankingPage;
 
-  LNReaderExtensionService(this.source, {this.client});
+  LNReaderExtensionService(this.source, {this.client, this.htmlLibrary});
+
+  // Resolve the asset on the root isolate. Desktop engines can leave the
+  // flutter/assets response pending indefinitely on a background messenger.
+  static Future<String> loadHtmlLibrary() =>
+      rootBundle.loadString('assets/lnreader_html.js');
 
   // Synchronous metadata reads do not need the HTML parser. Only load it
   // once per runtime, before the first asynchronous plugin call.
   Future<void> _prepareHtml() async {
-    final result = runtime.evaluate(await _htmlLibrary);
+    final result = runtime.evaluate(htmlLibrary ?? await loadHtmlLibrary());
     if (result.isError) throw FormatException(result.stringResult);
   }
 
@@ -98,7 +90,15 @@ class LNReaderExtensionService implements ExtensionService {
       'const module = {exports: {}}; const exports = module.exports;',
     );
     JsPolyfills(runtime).init();
-    JsHttpClient(runtime, client: client).init();
+    JsHttpClient(
+      runtime,
+      client: client,
+      onPage: (uri, body) {
+        if (uri.host == 'kakuyomu.jp' && uri.path.startsWith('/rankings/')) {
+          _rankingPage = body;
+        }
+      },
+    ).init();
     JsLibs(runtime).init();
     runtime.onMessage('ln_storage_get', (dynamic args) {
       final key = args[0]?.toString();
@@ -280,7 +280,14 @@ if (!extension || typeof extension !== "object" || !Object.keys(extension).lengt
   }
 
   Future<MPages> _list(String call) async {
+    _rankingPage = null;
     final raw = await _extensionCallAsync<List>(call);
+    final rankingPage = _rankingPage;
+    _rankingPage = null;
+    if (raw.isEmpty && rankingPage != null) {
+      final fallback = kakuyomuRankings(rankingPage);
+      if (fallback != null) return fallback;
+    }
     final items = raw.map((e) {
       final novel = NovelItem.fromJson(e);
       return MManga(

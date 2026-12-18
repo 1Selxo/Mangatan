@@ -4,8 +4,7 @@ import 'dart:math';
 
 import 'package:mangayomi/eval/model/m_manga.dart';
 import 'package:mangayomi/models/source.dart';
-import 'package:mangayomi/services/m_extension_server.dart';
-import 'package:mangayomi/services/isolate_service.dart';
+import 'package:mangayomi/services/extension_page.dart';
 import 'package:mangayomi/services/perf/perf_metrics.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:isar_community/isar.dart';
@@ -44,11 +43,10 @@ Future<MPages?> getLatestUpdates(
             .toList();
     return MPages(list: result, hasNextPage: true);
   }
-  final proxyServer = await prepareMihonBridge(ref, source);
-  return getIsolateService.get<MPages?>(
+  return fetchExtensionPage(
+    ref,
     page: page,
     source: source,
     serviceType: 'getLatestUpdates',
-    proxyServer: proxyServer,
   );
 });

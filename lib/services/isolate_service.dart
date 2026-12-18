@@ -4,7 +4,9 @@ import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:mangayomi/eval/interface.dart';
 import 'package:mangayomi/eval/lib.dart';
+import 'package:mangayomi/eval/lnreader/service.dart';
 import 'package:mangayomi/repositories/db.dart';
 import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
@@ -76,19 +78,56 @@ class GetIsolateService {
   final List<Completer<_IsolateWorker>> _pendingWorkers = [];
   static const int _poolSize = 4;
 
-  Future<void> start() async {
-    if (!_isRunning) {
-      try {
-        final rootToken = RootIsolateToken.instance!;
-        for (int i = 0; i < _poolSize; i++) {
-          final worker = _IsolateWorker();
-          await worker.start(rootToken);
-          _workers.add(worker);
-        }
-        _isRunning = true;
-      } catch (_) {
-        await stop();
+  Future<void>? _starting;
+
+  Future<void> start() {
+    if (_isRunning) return Future.value();
+    return _starting ??= _startWorkers().whenComplete(() => _starting = null);
+  }
+
+  Future<void> _startWorkers() async {
+    try {
+      final rootToken = RootIsolateToken.instance!;
+      for (int i = 0; i < _poolSize; i++) {
+        final worker = _IsolateWorker();
+        _workers.add(worker);
+        await worker.start(rootToken);
       }
+      _isRunning = true;
+    } catch (_) {
+      // Startup is also requested speculatively after launch. Clean up a
+      // partial pool so a later browse can retry without leaking workers.
+      await stop();
+    }
+  }
+
+  static Future<dynamic> _invoke(
+    ExtensionService service,
+    String? method, {
+    String? url,
+    int? page,
+    String? query,
+    List<dynamic>? filters,
+  }) async {
+    switch (method) {
+      case 'getDetail':
+        return service.getDetail(url!);
+      case 'getPopular':
+        return service.getPopular(page!);
+      case 'getLatestUpdates':
+        return service.getLatestUpdates(page!);
+      case 'search':
+        return service.search(query!, page!, filters!);
+      case 'getVideoList':
+        return service.getVideoList(url!);
+      case 'getPageList':
+        return service.getPageList(url!);
+      case 'getHtmlContent':
+        return service.getHtmlContent(query ?? '', url!);
+      case 'getHeaders':
+        return service.getHeaders();
+      default:
+        throw ArgumentError('Unknown service type: $method');
     }
   }
 
@@ -123,7 +162,6 @@ class GetIsolateService {
                 final query = message['query'] as String?;
                 final filterList = message['filterList'] as List?;
                 final source = message['source'] as Source?;
-                final proxyServer = message['proxyServer'] as String?;
                 final serviceType = message['serviceType'] as String?;
                 final useLoggerValue = message['useLogger'] as bool?;
                 cfPort = message['cfPort'] as int;
@@ -132,33 +170,23 @@ class GetIsolateService {
                 if (useLoggerValue != null) {
                   useLogger = useLoggerValue;
                 }
-                final result = await withExtensionService(
+                final service = LNReaderExtensionService(
                   source!,
-                  proxyServer ?? '',
-                  (service) async {
-                    switch (serviceType) {
-                      case 'getDetail':
-                        return await service.getDetail(url!);
-                      case 'getPopular':
-                        return await service.getPopular(page!);
-                      case 'getLatestUpdates':
-                        return await service.getLatestUpdates(page!);
-                      case 'search':
-                        return await service.search(query!, page!, filterList!);
-                      case 'getVideoList':
-                        return await service.getVideoList(url!);
-                      case 'getPageList':
-                        return await service.getPageList(url!);
-                      case 'getHtmlContent':
-                        return await service.getHtmlContent(query ?? '', url!);
-                      case 'getHeaders':
-                        return Future.value(service.getHeaders());
-                      default:
-                        throw Exception('Unknown service type: $serviceType');
-                    }
-                  },
+                  htmlLibrary: message['htmlLibrary'] as String?,
                 );
-                responsePort.send({'success': true, 'data': result});
+                try {
+                  final result = await _invoke(
+                    service,
+                    serviceType,
+                    url: url,
+                    page: page,
+                    query: query,
+                    filters: filterList,
+                  );
+                  responsePort.send({'success': true, 'data': result});
+                } finally {
+                  service.dispose();
+                }
               } catch (e) {
                 responsePort.send({'success': false, 'error': e.toString()});
               } finally {
@@ -183,7 +211,13 @@ class GetIsolateService {
     }
     final completer = Completer<_IsolateWorker>();
     _pendingWorkers.add(completer);
-    return completer.future;
+    return completer.future.timeout(
+      const Duration(seconds: 40),
+      onTimeout: () {
+        _pendingWorkers.remove(completer);
+        throw TimeoutException('Timed out waiting for an LNReader worker');
+      },
+    );
   }
 
   void _releaseWorker(_IsolateWorker worker) {
@@ -209,62 +243,22 @@ class GetIsolateService {
   }) async {
     if (source?.sourceCodeLanguage != SourceCodeLanguage.lnreader) {
       return withExtensionService(source!, proxyServer ?? '', (service) async {
-        switch (serviceType) {
-          case 'getDetail':
-            return (await service.getDetail(url!)) as T;
-          case 'getPopular':
-            return (await service.getPopular(page!)) as T;
-          case 'getLatestUpdates':
-            return (await service.getLatestUpdates(page!)) as T;
-          case 'search':
-            return (await service.search(query!, page!, filterList!)) as T;
-          case 'getVideoList':
-            return (await service.getVideoList(url!)) as T;
-          case 'getPageList':
-            return (await service.getPageList(url!)) as T;
-          case 'getHtmlContent':
-            return (await service.getHtmlContent(query ?? '', url!)) as T;
-          case 'getHeaders':
-            return (service.getHeaders()) as T;
-          default:
-            throw Exception('Unknown service type: $serviceType');
-        }
+        return await _invoke(
+          service,
+          serviceType,
+          url: url,
+          page: page,
+          query: query,
+          filters: filterList,
+        ) as T;
       });
     }
-    if (!_isRunning) {
-      await start();
-    }
-
+    await start();
+    final html = serviceType == 'getHeaders'
+        ? null
+        : await LNReaderExtensionService.loadHtmlLibrary();
     final worker = await _getAvailableWorker();
     final responsePort = ReceivePort();
-    final completer = Completer<T>();
-    late final StreamSubscription sub;
-
-    final timer = Timer(const Duration(seconds: 40), () {
-      if (!completer.isCompleted) {
-        sub.cancel();
-        responsePort.close();
-        _releaseWorker(worker);
-        completer.completeError('Isolate response timeout');
-      }
-    });
-
-    sub = responsePort.listen((response) {
-      timer.cancel();
-      sub.cancel();
-      responsePort.close();
-      _releaseWorker(worker);
-      if (response is Map<String, dynamic>) {
-        if (response['success'] == true) {
-          completer.complete(response['data'] as T);
-        } else {
-          completer.completeError(response['error']);
-        }
-      } else {
-        completer.completeError('Invalid isolate response: $response');
-      }
-    });
-
     try {
       worker.sendPort!.send({
         'url': ?url,
@@ -272,29 +266,28 @@ class GetIsolateService {
         'query': ?query,
         'filterList': ?filterList,
         'serviceType': ?serviceType,
-        'source': ?source,
-        'proxyServer': ?proxyServer,
+        'source': source,
+        'htmlLibrary': ?html,
         'responsePort': responsePort.sendPort,
         'useLogger': ?useLogger,
         'cfPort': cfPort,
         'webviewBridgeToken': webviewBridgeToken,
       });
-    } catch (e) {
-      timer.cancel();
-      sub.cancel();
+      // Await and decode in the caller's future. A cast failure in a port
+      // listener used to cancel the timer and leave its completer pending.
+      final response = await responsePort.first.timeout(
+        const Duration(seconds: 40),
+      );
+      if (response is! Map) throw StateError('Invalid LNReader response');
+      if (response['success'] != true) throw Exception(response['error']);
+      return response['data'] as T;
+    } finally {
       responsePort.close();
       _releaseWorker(worker);
-      completer.completeError(e);
     }
-
-    return completer.future;
   }
 
   Future<void> stop() async {
-    if (!_isRunning) {
-      return;
-    }
-
     for (final worker in _workers) {
       await worker.stop();
     }

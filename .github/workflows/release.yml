@@ -152,6 +152,15 @@ jobs:
           ref: ${{ env.RELEASE_TAG }}
           submodules: recursive
 
+      # flutter-action extracts the Windows SDK with unzip in Git Bash.
+      - name: Ensure unzip is available for Flutter
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null 2>&1; then
+            choco install unzip --yes --no-progress
+          fi
+          unzip -v
+
       - name: setup flutter
         uses: subosito/flutter-action@v2.23.0
         with:

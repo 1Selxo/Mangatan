@@ -14,21 +14,28 @@
       "bundleIdentifier": "com.selxo.mangatan",
       "developerName": "Mangatan contributors",
       "subtitle": "Read manga, novels, and watch anime",
-      "version": "1.3.0",
-      "versionDate": "2026-12-18T06:41:49Z",
-      "versionDescription": "Mangatan 1.3.0 (build 222)\n\nReading and watching\n\n\u2022 In the manga reader, open **Series controls** to customize the tap grid, detect a reading layout, fit a panel on double tap, or magnify a page while holding it. High\u2022quality scaling and optional sharpening are available on supported renderers.\n\u2022 Continuous reading remembers progress inside a page. The reader adjusts preloading to connection speed and memory pressure.\n\u2022 In video settings, open **Playback** to select a second subtitle track, step through frames, view stream statistics or use picture in picture on supported devices. Choose a preferred resolution and a limit for advertised bitrates.\n\u2022 The player remembers series preferences, tries alternate streams after failures or long stalls, and prepares the next episode when autoplay is on.\n\u2022 Web novels now support colored highlights, notes, chapter and download search, ruby readings, illustrated chapters and a paragraph view. Pair local audio with a matching timed transcript to follow the text. Book preferences include a high\u2022contrast palette, text sizing, pronunciation rules and voices for narration and quoted dialogue. Notes and series preferences stay on this device and are outside library backups.\n\nLibrary and extensions\n\n\u2022 Open **More \u2192 Activity and diagnostics** to continue unfinished titles, check sources, see migration suggestions and review performance. Source checks run on request. You choose any replacement source.\n\u2022 The download queue can start work within a daily window and pause at a storage limit. Mangatan must be running. Active transfers can finish and existing files are kept.\n\u2022 Restore checks the archive and selected sections before writing a Mangatan backup. Error messages now suggest recovery steps for common connection and storage issues.\n\u2022 Add LNReader v3, manga or anime repositories under **Settings \u2192 Browse**. New compatibility work covers repository indexes, source identities, image headers, extension loading and Android compatibility.\n\nDesktop users can install [M\u2022Extension\u2022Server v1.0.10.0](https://github.com/1Selxo/M\u2022Extension\u2022Server/releases/tag/v1.0.10.0). The iOS sideload build includes the matching [embedded runtime v19](https://github.com/1Selxo/M\u2022Extension\u2022Server/releases/tag/ios\u2022runtime\u2022v19). Some extensions need a server address, sign\u2022in, or Android\u2022specific functionality.\n\nInstallation notes\n\n\u2022 The Windows installer and portable ZIP are for x64. The macOS disk image is for Apple silicon.\n\u2022 Linux x86_64 requires a working audio mixer. In a virtual desktop with no sound card, configure an ALSA\u2022compatible audio service such as PulseAudio before starting the app.\n\u2022 The iOS IPA requires sideloading and signing. It was built from [4b36f4f](https://github.com/1Selxo/Mangatan/commit/4b36f4fbe3998efe51430f2154f87d644a5275ce), which includes the CocoaPods fix to use the bundled runtime. The app code matches the [desktop tag](https://github.com/1Selxo/Mangatan/compare/v1.3.0...4b36f4fbe3998efe51430f2154f87d644a5275ce).\n",
-      "downloadURL": "https://github.com/1Selxo/Mangatan/releases/download/v1.3.0/Mangatan-v1.3.0-build.222-4b36f4f-ios.ipa",
+      "version": "1.3.1",
+      "versionDate": "2026-12-18T07:57:27Z",
+      "versionDescription": "Mangatan 1.3.1 (build 223)\n\nExtension browsing\n\n\u2022 Fixed a startup hang that could leave LNReader sources showing an empty loading grid. Multiple requests now share the same startup process.\n\u2022 Fixed relative links and search URLs in LNReader plugins. Kakuyomu's Popular tab now reads rankings from the site's current page data.\n\u2022 Manga, anime and novel sources now report stalled Popular, Latest, search and filter requests so you can retry. The timeout is 40 seconds, or 60 seconds for Mihon sources to allow for server startup.\n\u2022 Only Mihon sources start the extension server when browsing.\n\nNo server update is required for this patch. Desktop users can keep [M\u2022Extension\u2022Server v1.0.10.0](https://github.com/1Selxo/M\u2022Extension\u2022Server/releases/tag/v1.0.10.0). The iOS sideload build includes [runtime v19](https://github.com/1Selxo/M\u2022Extension\u2022Server/releases/tag/ios\u2022runtime\u2022v19).\n",
+      "downloadURL": "https://github.com/1Selxo/Mangatan/releases/download/v1.3.1/Mangatan-v1.3.1-build.223-dd3071a-ios.ipa",
       "localizedDescription": "Mangatan is an open-source Flutter app for reading manga and novels, watching anime, and language learning.",
       "iconURL": "https://raw.githubusercontent.com/1Selxo/Mangatan/refs/heads/main/repo/images/icons/icon_default.webp",
       "tintColor": "EF4444",
       "category": "entertainment",
-      "size": 139534044,
+      "size": 139519578,
       "screenshotURLs": [
         "https://raw.githubusercontent.com/1Selxo/Mangatan/refs/heads/main/repo/images/screenshots/image_0_default.webp",
         "https://raw.githubusercontent.com/1Selxo/Mangatan/refs/heads/main/repo/images/screenshots/image_1_default.webp",
         "https://raw.githubusercontent.com/1Selxo/Mangatan/refs/heads/main/repo/images/screenshots/image_2_default.webp"
       ],
       "versions": [
+        {
+          "version": "1.3.1",
+          "date": "2026-12-18T07:57:27Z",
+          "localizedDescription": "Mangatan 1.3.1 (build 223)\n\nExtension browsing\n\n\u2022 Fixed a startup hang that could leave LNReader sources showing an empty loading grid. Multiple requests now share the same startup process.\n\u2022 Fixed relative links and search URLs in LNReader plugins. Kakuyomu's Popular tab now reads rankings from the site's current page data.\n\u2022 Manga, anime and novel sources now report stalled Popular, Latest, search and filter requests so you can retry. The timeout is 40 seconds, or 60 seconds for Mihon sources to allow for server startup.\n\u2022 Only Mihon sources start the extension server when browsing.\n\nNo server update is required for this patch. Desktop users can keep [M\u2022Extension\u2022Server v1.0.10.0](https://github.com/1Selxo/M\u2022Extension\u2022Server/releases/tag/v1.0.10.0). The iOS sideload build includes [runtime v19](https://github.com/1Selxo/M\u2022Extension\u2022Server/releases/tag/ios\u2022runtime\u2022v19).\n",
+          "downloadURL": "https://github.com/1Selxo/Mangatan/releases/download/v1.3.1/Mangatan-v1.3.1-build.223-dd3071a-ios.ipa",
+          "size": 139519578
+        },
         {
           "version": "1.3.0",
           "date": "2026-12-18T06:41:49Z",
@@ -175,13 +182,6 @@
           "localizedDescription": "What's new\n\n\u2022 Added local Mihon extension APK import and reconciled factory sources with synced repositories.\n\u2022 Made Chimahon downloads authoritative while preserving audio and subtitle track languages, with an audio fallback for decoder failures.\n\u2022 Improved reader playback and page\u2022position persistence, subtitle OCR timing, rendered\u2022bitmap OCR, Apple Vision OCR, and OCR box opacity alignment.\n\nDownloads\n\n\u2022 **iOS:** unsigned sideload IPA, build 173\n\u2022 **Windows:** installer and portable ZIP\n\u2022 **macOS:** Apple silicon DMG\n\u2022 **Linux:** x86_64 archive\n\u2022 SHA\u2022256 checksum files are attached for desktop packages.\n\nRelease commit: \"e4a8e92d\"\n",
           "downloadURL": "https://github.com/1Selxo/Mangatan/releases/download/v1.2.2/Mangatan-v1.2.2-build.173-e0890e0-ios.ipa",
           "size": 125789992
-        },
-        {
-          "version": "1.2.1",
-          "date": "2026-08-04T14:08:15Z",
-          "localizedDescription": "What's new\n\n\u2022 Added Mihon v2 extension repository support, including gzip\u2022compressed protobuf (\"index.pb\") catalogs, \"repo.json\" pointers, separate extension lists, and repository\u2022provided APK/icon URLs.\n\u2022 Existing legacy \"index.min.json\" repositories remain supported.\n\u2022 Rebased Mangatan on the latest Mangayomi 0.8.2 sources while preserving Mangatan's on\u2022device iOS Mihon bridge, OCR, mining, dictionary, reader, and sync features.\n\u2022 Included upstream player control scrolling improvements, the Google Fonts CPU\u2022usage fix, safer/faster MPV configuration extraction, the updated source catalog, and the official repository safety warning.\n\u2022 Added the manual reader OCR trigger: select **Manual** for **OCR trigger** to scan the current page only when the OCR button is pressed. Automatic mode remains the default.\n\nMihon repository setup\n\nYou can now add the current Keiyoushi protobuf catalog directly:\n\n\"https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb\"\n\nDownloads\n\n\u2022 **iOS:** unsigned sideload IPA, build 172\n\u2022 **Windows:** installer and portable ZIP\n\u2022 **macOS:** Apple silicon DMG\n\u2022 **Linux:** x86_64 archive\n\u2022 SHA\u2022256 checksum files are attached for desktop packages.\n\nRelease commit: \"6da05f6f7\"",
-          "downloadURL": "https://github.com/1Selxo/Mangatan/releases/download/v1.2.1/Mangatan-v1.2.1-build.172-6da05f6-ios.ipa",
-          "size": 123188666
         }
       ],
       "appPermissions": {
@@ -478,6 +478,17 @@
       "imageURL": "https://raw.githubusercontent.com/1Selxo/Mangatan/refs/heads/main/repo/images/news/update_default.webp",
       "notify": true,
       "url": "https://github.com/1Selxo/Mangatan/releases/tag/v1.3.0"
+    },
+    {
+      "appID": "com.selxo.mangatan",
+      "title": "1.3.1 - 18 Dec",
+      "identifier": "release-1.3.1",
+      "caption": "Update for Mangatan now available!",
+      "date": "2026-12-18T07:57:27Z",
+      "tintColor": "EF4444",
+      "imageURL": "https://raw.githubusercontent.com/1Selxo/Mangatan/refs/heads/main/repo/images/news/update_default.webp",
+      "notify": true,
+      "url": "https://github.com/1Selxo/Mangatan/releases/tag/v1.3.1"
     }
   ]
 }

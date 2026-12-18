@@ -51,7 +51,7 @@ Future<void> _loadFonts() async {
     'material_fonts',
   );
   await load('Roboto', [
-    for (final name in ['regular', 'medium', 'bold', 'light', 'italic'])
-      p.join(material, 'roboto-$name.ttf'),
+    for (final name in ['Regular', 'Medium', 'Bold', 'Light', 'Italic'])
+      p.join(material, 'Roboto-$name.ttf'),
   ]);
 }

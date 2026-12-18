@@ -55,6 +55,12 @@ void main() {
     }
   }
 
+  Future<void> unmountBrowse(WidgetTester tester) async {
+    // Let the source and extension watches unsubscribe before Isar closes.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await settle(tester);
+  }
+
   testWidgets('a swipe moves from the sources to the extensions', (
     tester,
   ) async {
@@ -96,6 +102,7 @@ void main() {
 
     expect(find.byType(ExtensionScreen), findsOneWidget);
     expect(find.byType(SourcesScreen), findsNothing);
+    await unmountBrowse(tester);
   });
 
   testWidgets('updates media segments live when types are hidden in settings', (
@@ -173,5 +180,6 @@ void main() {
       ItemType.anime,
       ItemType.novel,
     ]);
+    await unmountBrowse(tester);
   });
 }

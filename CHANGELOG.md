@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 1.3.4+226 - 2026-12-20
+
+- Jimaku now finds matching anime and live-action subtitle tracks for the
+  same episode during playback and offline downloads.
+- Fixed font weight, outline, shadow and subtitle positioning. Added
+  regular expression filters and improved desktop word lookup.
+- Added support for opening local videos from a file manager. Refreshed
+  navigation, library layouts and color themes across screen sizes.
+
+See the [full release notes and video player setup guide](docs/releases/v1.3.4.md).
+
 ## 1.3.3+225 - 2026-12-20
 
 - Unified the novel reader, refreshed the library and history views, and

@@ -178,8 +178,10 @@ def format_description(description: str) -> str:
         str: Cleaned description text
     """
     formatted = re.sub(r"<[^<]+?>", "", description)  # HTML tags
-    formatted = re.sub(r"#{1,6}\s?", "", formatted)  # Markdown header tags
-    formatted = formatted.replace(r"\*{2}", "").replace("-", "•").replace("`", '"')
+    # Keep hyphenated words, issue numbers and URL fragments intact.
+    formatted = re.sub(r"^[ \t]*#{1,6}[ \t]+", "", formatted, flags=re.MULTILINE)
+    formatted = re.sub(r"^([ \t]*)-[ \t]+", r"\1• ", formatted, flags=re.MULTILINE)
+    formatted = formatted.replace("**", "").replace("`", '"')
 
     return formatted
 

@@ -3,7 +3,17 @@ import json
 import unittest
 from pathlib import Path
 
-from repo.update_source import apply_source_identity, load_config
+from repo.update_source import apply_source_identity, format_description, load_config
+
+
+class ReleaseDescriptionTest(unittest.TestCase):
+    def test_release_notes_preserve_hyphens_and_url_fragments(self) -> None:
+        url = "https://github.com/1Selxo/Mangatan/blob/v1.3.4/docs/default-video-player.md#windows"
+        text = f"## Jimaku\n- **Live-action** tracks\n  - [Setup]({url})\nSee #106."
+        self.assertEqual(
+            format_description(text),
+            f"Jimaku\n• Live-action tracks\n  • [Setup]({url})\nSee #106.",
+        )
 
 
 class SourceIdentityTest(unittest.TestCase):

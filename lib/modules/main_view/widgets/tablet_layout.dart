@@ -144,6 +144,8 @@ class _TabletLayoutState extends State<MainTabletLayout> {
     Widget navRail = NavigationRail(
       labelType: NavigationRailLabelType.all,
       useIndicator: true,
+      scrollable: true,
+      minWidth: isTv ? 100 : 80,
       // Centre the tabs rather than bunching them under the logo with dead
       // space below. Off-TV keeps the default top alignment.
       groupAlignment: isTv ? 0.0 : null,
@@ -200,32 +202,16 @@ class _TabletLayoutState extends State<MainTabletLayout> {
           duration: Duration(milliseconds: isTv ? 220 : 0),
           curve: Curves.easeOutCubic,
           width: railWidth,
-          child: Stack(
-            children: [
-              NavigationRailTheme(
-                data: NavigationRailThemeData(
-                  indicatorShape: const StadiumBorder(),
-                  indicatorColor: Theme.of(context)
-                      .colorScheme
-                      .secondaryContainer,
-                  backgroundColor: Theme.of(context).colorScheme.surface,
-                ),
-                // On Android TV the rail destination's default d-pad focus
-                // overlay is too faint to see from across a room. The
-                // destination InkResponse draws its focus highlight from the
-                // ambient Theme.focusColor, so a bold primary-tinted focusColor
-                // makes the focused tab clearly visible. No-op off TV.
-                child: Theme(
+          child: isTv
+              ? Theme(
                   data: Theme.of(context).copyWith(
-                    focusColor: isTv
-                        ? context.shiori.color.accent.withValues(alpha: 0.45)
-                        : Theme.of(context).focusColor,
+                    focusColor: context.shiori.color.accent.withValues(
+                      alpha: 0.45,
+                    ),
                   ),
                   child: navRail,
-                ),
-              ),
-            ],
-          ),
+                )
+              : navRail,
         ),
         Expanded(child: content),
       ],
@@ -259,15 +245,12 @@ class _TabletLayoutState extends State<MainTabletLayout> {
       '/trackerLibrary',
     };
 
-    return (location == null || validLocations.contains(location)) ? 100 : 0;
+    if (location != null && !validLocations.contains(location)) return 0;
+    return isTv ? 100 : 80;
   }
 }
 
 /// The top of the TV nav rail: the app glyph over a beta flag.
-///
-/// Uses the bare glyph asset rather than the app icon, tinted with the theme
-/// accent, so it carries no white tile of its own into a dark rail and follows
-/// whatever accent the user picked.
 class _TvRailHeader extends StatelessWidget {
   const _TvRailHeader();
 
@@ -285,7 +268,7 @@ class _TvRailHeader extends StatelessWidget {
             appIconAssets[2],
             width: 30,
             height: 30,
-            color: accent,
+            cacheWidth: 90,
             filterQuality: FilterQuality.medium,
           ),
           const SizedBox(height: ShioriSpace.s8),

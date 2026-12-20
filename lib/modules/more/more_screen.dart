@@ -4,10 +4,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mangayomi/providers/reader_state_provider.dart';
 import 'package:mangayomi/modules/more/widgets/downloaded_only_widget.dart';
+import 'package:mangayomi/modules/updates/update_errors_screen.dart';
 import 'package:mangayomi/modules/more/widgets/incognito_mode_widget.dart';
 import 'package:mangayomi/modules/more/widgets/list_tile_widget.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
+import 'package:mangayomi/utils/constant.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/modules/main_view/providers/tv_mode_provider.dart';
 import 'package:mangayomi/repositories/chapter_repository.dart';
@@ -43,111 +45,107 @@ class MoreScreenState extends ConsumerState<MoreScreen> {
               header: true,
               label: l10n.more,
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 24),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(18),
-                  child: Image.asset(
-                    'assets/app_icons/icon-red.png',
-                    height: 72,
-                    width: 72,
-                    cacheWidth: 216,
-                    excludeFromSemantics: true,
-                  ),
+                padding: const EdgeInsets.symmetric(vertical: 56),
+                child: Image.asset(
+                  appIconAssets[2],
+                  height: 64,
+                  width: 64,
+                  cacheWidth: 192,
+                  excludeFromSemantics: true,
                 ),
               ),
             ),
-            const _ReadingSummary(),
-            // What the whole app does for now: only what is downloaded, or
-            // nothing kept in the history.
-            ShioriSettingsGroup(
-              title: l10n.group_modes,
-              children: const [DownloadedOnlyWidget(), IncognitoModeWidget()],
+            const Divider(height: 1),
+            const DownloadedOnlyWidget(),
+            const IncognitoModeWidget(),
+            const Divider(height: 1),
+            if (hiddenItems.contains('/updates'))
+              ListTileWidget(
+                onTap: () => context.push('/updates'),
+                icon: Symbols.new_releases_rounded,
+                title: l10n.updates,
+              ),
+            if (hiddenItems.contains('/dictionaryLookup'))
+              ListTileWidget(
+                onTap: () => context.push('/dictionaryLookup'),
+                icon: Symbols.menu_book_rounded,
+                title: l10n.dictionary_lookup,
+              ),
+            if (hiddenItems.contains("/history"))
+              ListTileWidget(
+                onTap: () => context.push('/history'),
+                icon: Symbols.history_rounded,
+                title: l10n.history,
+              ),
+            // Downloads are hidden on TV: no offline use case, and the
+            // download buttons are hidden there too, so a queue entry
+            // would just dangle.
+            if (!isTv)
+              ListTileWidget(
+                onTap: () => context.push('/downloadQueue'),
+                icon: Symbols.download_rounded,
+                title: l10n.download_queue,
+              ),
+            ListTileWidget(
+              onTap: () => context.push('/categories', extra: (false, 0)),
+              icon: Symbols.label_rounded,
+              title: l10n.categories,
             ),
-            ShioriSettingsGroup(
-              title: l10n.library,
-              children: [
-                ListTileWidget(
-                  onTap: () => context.push("/activity"),
-                  icon: Symbols.monitor_heart_rounded,
-                  title: "Activity and diagnostics",
-                ),
-                if (hiddenItems.contains('/dictionaryLookup'))
-                  ListTileWidget(
-                    onTap: () => context.push('/dictionaryLookup'),
-                    icon: Symbols.menu_book_rounded,
-                    title: l10n.dictionary_lookup,
-                  ),
-                if (hiddenItems.contains("/history"))
-                  ListTileWidget(
-                    onTap: () => context.push('/history'),
-                    icon: Symbols.history_rounded,
-                    title: l10n.history,
-                  ),
-                // Downloads are hidden on TV: no offline use case, and the
-                // download buttons are hidden there too, so a queue entry
-                // would just dangle.
-                if (!isTv)
-                  ListTileWidget(
-                    onTap: () => context.push('/downloadQueue'),
-                    icon: Symbols.download_rounded,
-                    title: l10n.download_queue,
-                  ),
-                ListTileWidget(
-                  onTap: () => context.push('/categories', extra: (false, 0)),
-                  icon: Symbols.label_rounded,
-                  title: l10n.categories,
-                ),
-                ListTileWidget(
-                  // Reading and listening time, by title and by day.
-                  onTap: () => context.push('/statistics/immersion'),
-                  icon: Symbols.query_stats_rounded,
-                  title: l10n.statistics,
-                ),
-                ListTileWidget(
-                  onTap: () => context.push('/statistics'),
-                  icon: Symbols.pie_chart_rounded,
-                  title: l10n.library_statistics,
-                ),
-                ListTileWidget(
-                  onTap: () => context.push('/calendarScreen'),
-                  icon: Symbols.calendar_month_rounded,
-                  title: l10n.calendar,
-                ),
-                // Mass migration is otherwise only reachable from a series'
-                // overflow menu, which the TV detail view lacks. It is a
-                // library-wide tool (it lists every source in the library),
-                // seeded with anime since the TV build is anime-first; the TV
-                // detail's per-source shortcut covers the other libraries.
-                if (isTv)
-                  ListTileWidget(
-                    onTap: () => context.push(
-                      '/massMigration',
-                      extra: (ItemType.anime, null),
-                    ),
-                    icon: Symbols.swap_horiz_rounded,
-                    title: l10n.mass_migration_title,
-                  ),
-              ],
+            ListTileWidget(
+              // Reading and listening time, by title and by day.
+              onTap: () => context.push('/statistics/immersion'),
+              icon: Symbols.query_stats_rounded,
+              title: l10n.statistics,
             ),
-            ShioriSettingsGroup(
-              title: l10n.group_app,
-              children: [
-                ListTileWidget(
-                  onTap: () => context.push('/dataAndStorage'),
-                  icon: Symbols.storage_rounded,
-                  title: l10n.data_and_storage,
+            const _LibraryStatisticsRow(),
+            ListTileWidget(
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const UpdateErrorsScreen(),
                 ),
-                ListTileWidget(
-                  onTap: () => context.push('/settings'),
-                  icon: Symbols.settings_rounded,
-                  title: l10n.settings,
+              ),
+              icon: Symbols.new_releases_rounded,
+              title: l10n.update_errors,
+            ),
+            ListTileWidget(
+              onTap: () => context.push("/activity"),
+              icon: Symbols.monitor_heart_rounded,
+              title: "Activity and diagnostics",
+            ),
+            ListTileWidget(
+              onTap: () => context.push('/calendarScreen'),
+              icon: Symbols.calendar_month_rounded,
+              title: l10n.calendar,
+            ),
+            // Mass migration is otherwise only reachable from a series'
+            // overflow menu, which the TV detail view lacks. It is a
+            // library-wide tool (it lists every source in the library),
+            // seeded with anime since the TV build is anime-first; the TV
+            // detail's per-source shortcut covers the other libraries.
+            if (isTv)
+              ListTileWidget(
+                onTap: () => context.push(
+                  '/massMigration',
+                  extra: (ItemType.anime, null),
                 ),
-                ListTileWidget(
-                  onTap: () => context.push('/about'),
-                  icon: Symbols.info_rounded,
-                  title: l10n.about,
-                ),
-              ],
+                icon: Symbols.swap_horiz_rounded,
+                title: l10n.mass_migration_title,
+              ),
+            ListTileWidget(
+              onTap: () => context.push('/dataAndStorage'),
+              icon: Symbols.storage_rounded,
+              title: l10n.data_and_storage,
+            ),
+            const Divider(height: 1),
+            ListTileWidget(
+              onTap: () => context.push('/settings'),
+              icon: Symbols.settings_rounded,
+              title: l10n.settings,
+            ),
+            ListTileWidget(
+              onTap: () => context.push('/about'),
+              icon: Symbols.info_rounded,
+              title: l10n.about,
             ),
           ],
         ),
@@ -175,66 +173,27 @@ final readingSummaryProvider = FutureProvider.autoDispose<(int, int, int)>((
   return (series, read, seconds);
 });
 
-class _ReadingSummary extends ConsumerWidget {
-  const _ReadingSummary();
+class _LibraryStatisticsRow extends ConsumerWidget {
+  const _LibraryStatisticsRow();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final summary = ref.watch(readingSummaryProvider).asData?.value;
-    if (summary == null) return const SizedBox.shrink();
-    final (series, read, seconds) = summary;
     final l10n = context.l10n;
-    final tokens = context.shiori;
-    final hours = seconds ~/ 3600;
-    final stats = [
-      ('$series', l10n.series),
-      ('$read', l10n.chapters_read),
-      (hours > 0 ? '$hours h' : '${seconds ~/ 60} min', l10n.reading_time),
-    ];
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        ShioriSpace.s16,
-        0,
-        ShioriSpace.s16,
-        ShioriSpace.s8,
-      ),
-      child: Row(
-        spacing: ShioriSpace.s8,
-        children: [
-          for (final (value, label) in stats)
-            Expanded(
-              child: Material(
-                color: tokens.color.ink2,
-                borderRadius: BorderRadius.circular(ShioriShape.card),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  onTap: () => context.push('/statistics'),
-                  child: Padding(
-                    padding: const EdgeInsets.all(ShioriSpace.s12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          value,
-                          style: tokens.text.seriesTitle.copyWith(
-                            color: tokens.color.fg,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                        Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: tokens.caption,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
+    String? subtitle;
+    if (summary != null) {
+      final (series, read, seconds) = summary;
+      final time = seconds >= 3600
+          ? '${seconds ~/ 3600} h'
+          : '${seconds ~/ 60} min';
+      subtitle =
+          '$series ${l10n.series} · $read ${l10n.chapters_read} · $time ${l10n.reading_time}';
+    }
+    return ListTileWidget(
+      onTap: () => context.push('/statistics'),
+      icon: Symbols.pie_chart_rounded,
+      title: l10n.library_statistics,
+      subtitle: subtitle,
     );
   }
 }

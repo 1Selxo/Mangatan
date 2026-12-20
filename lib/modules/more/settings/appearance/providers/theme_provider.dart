@@ -17,39 +17,7 @@ import 'package:mangayomi/utils/platform_utils.dart';
 /// built on an InkResponse legible with a remote: popup menu buttons and
 /// their items, list tiles, icon buttons.
 ThemeData _platformTheme(ThemeData theme) {
-  if (!isTv) {
-    final colors = theme.colorScheme;
-    final text = theme.textTheme;
-    return theme.copyWith(
-      appBarTheme: theme.appBarTheme.copyWith(
-        centerTitle: false,
-        titleSpacing: 16,
-        titleTextStyle: text.titleLarge?.copyWith(
-          color: colors.onSurface,
-          fontWeight: FontWeight.w400,
-        ),
-        elevation: 0,
-        scrolledUnderElevation: 2,
-      ),
-      tabBarTheme: TabBarThemeData(
-        labelColor: colors.primary,
-        unselectedLabelColor: colors.onSurfaceVariant,
-        labelStyle: text.titleSmall,
-        unselectedLabelStyle: text.titleSmall,
-        indicatorSize: TabBarIndicatorSize.label,
-        dividerColor: colors.outlineVariant,
-        indicator: UnderlineTabIndicator(
-          borderSide: BorderSide(width: 3, color: colors.primary),
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(3)),
-        ),
-      ),
-      floatingActionButtonTheme: theme.floatingActionButtonTheme.copyWith(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        extendedTextStyle: text.labelLarge,
-        elevation: 3,
-      ),
-    );
-  }
+  if (!isTv) return theme;
   // A focused button drew only a faint focusColor overlay, which is invisible on
   // a filled button (e.g. a dialog's Add/OK) — you can't tell it is focused.
   // Add a high-contrast ring on the focused state so any button reads clearly on
@@ -96,10 +64,12 @@ final lightThemeProvider = Provider<ThemeData>((ref) {
       buildShioriTheme(
         brightness: Brightness.light,
         colors: ThemeAA.schemes[schemeIndex].light,
+        palette: ThemeAA.paletteAt(schemeIndex)?.light,
         tintSurfaces: ref.watch(tintSurfacesStateProvider),
         blendLevel: ref.watch(blendLevelStateProvider).toInt(),
         density: _density,
         fontFamily: fontFamily,
+        fontFamilyFallback: appFontFamilyFallback,
       ),
     ),
   );
@@ -117,11 +87,13 @@ final darkThemeProvider = Provider<ThemeData>((ref) {
       buildShioriTheme(
         brightness: Brightness.dark,
         colors: ThemeAA.schemes[schemeIndex].dark,
+        palette: ThemeAA.paletteAt(schemeIndex)?.dark,
         tintSurfaces: ref.watch(tintSurfacesStateProvider),
         blendLevel: ref.watch(blendLevelStateProvider).toInt(),
         density: _density,
         pureBlack: ref.watch(pureBlackDarkModeStateProvider),
         fontFamily: fontFamily,
+        fontFamilyFallback: appFontFamilyFallback,
       ),
     ),
   );

@@ -83,6 +83,18 @@ Future<(List<Video>, bool, List<String>, Directory?)> getVideoList(
     final mpvDirectory = useMpvConfig
         ? await storageProvider.getMpvDirectory()
         : null;
+    if (episode.id == null && episode.archivePath?.isNotEmpty == true) {
+      // Open an OS-supplied document directly. It has no downloads folder,
+      // and an Android content URI must reach media_kit unchanged.
+      final resource = episode.archivePath!;
+      keepAlive.close();
+      return (
+        [Video(resource, episode.name!, resource)],
+        true,
+        const <String>[],
+        mpvDirectory,
+      );
+    }
     if (episode.manga.value?.source == youtubeSourceName) {
       final videos = await YouTubeService.resolveVideoStreams(episode.url!);
       keepAlive.close();

@@ -74,6 +74,15 @@ static void my_application_activate(GApplication* application) {
 // Implements GApplication::local_command_line.
 static gboolean my_application_local_command_line(GApplication* application, gchar*** arguments, int* exit_status) {
   MyApplication* self = MY_APPLICATION(application);
+  // A file manager may expand %u to a native path. Escape it before
+  // app_links sees it, including on subsequent launches via GApplication.
+  if ((*arguments)[1] && g_path_is_absolute((*arguments)[1])) {
+    gchar* uri = g_filename_to_uri((*arguments)[1], nullptr, nullptr);
+    if (uri) {
+      g_free((*arguments)[1]);
+      (*arguments)[1] = uri;
+    }
+  }
   // Strip out the first argument as it is the binary name.
   self->dart_entrypoint_arguments = g_strdupv(*arguments + 1);
 

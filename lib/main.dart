@@ -1,4 +1,5 @@
 import 'package:mangayomi/services/reading_profiles.dart';
+import 'package:mangayomi/services/external_video.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -72,6 +73,7 @@ import 'package:mangayomi/utils/log/logger.dart';
 import 'package:mangayomi/utils/client_id.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:mangayomi/utils/url_protocol/api.dart';
+import 'package:mangayomi/utils/url_protocol/windows_protocol.dart';
 import 'package:mangayomi/modules/more/settings/appearance/providers/theme_provider.dart';
 import 'package:mangayomi/modules/library/providers/file_scanner.dart';
 import 'package:mangayomi/utils/app_lock.dart';
@@ -103,13 +105,14 @@ export 'package:mangayomi/services/discord_rpc.dart' show discordRpc;
 import 'package:mangayomi/services/perf/startup_trace.dart';
 
 bool _didMountApplication = false;
+final _playerStorageReady = Completer<void>();
 
 /// Captures a supported cold-start URI supplied directly to a desktop runner.
 ///
 /// Linux depends on this because GTK's command-line signal can precede the
 /// Dart app-links listener. Windows can also supply the initial URI in argv;
-/// duplicate native delivery is harmless because [_MyAppState.lastUri]
-/// de-duplicates it. The normal stream handles links sent to a running app.
+/// the link and player handlers de-duplicate native deliveries. The normal
+/// stream handles links sent to a running app.
 @visibleForTesting
 Uri? initialDesktopAppLinkFromArguments(
   List<String> arguments, {
@@ -118,6 +121,8 @@ Uri? initialDesktopAppLinkFromArguments(
   if (!supportsGoogleDriveChimahonSync(platform)) return null;
   const supportedSchemes = {'mangayomi', 'app.chimahon.google.oauth'};
   for (final argument in arguments) {
+    final file = desktopVideoArgument(argument, platform);
+    if (file != null) return file;
     final uri = Uri.tryParse(argument);
     if (uri != null && supportedSchemes.contains(uri.scheme.toLowerCase())) {
       return uri;
@@ -350,6 +355,13 @@ Future<void> _postLaunchInit(StorageProvider storage) async {
   // each open the database. Warming them before runApp can consume the iOS
   // launch-watchdog window without presenting a frame.
   StartupTrace.mark('post_launch');
+  if (Platform.isWindows && kReleaseMode) {
+    try {
+      WindowsProtocolHandler().registerVideoPlayer();
+    } catch (error) {
+      debugPrint('Could not register Mangatan as a video player: $error');
+    }
+  }
   unawaited(getIsolateService.start());
   unawaited(ffiImageDecoder.start());
   await AppLogger.init();
@@ -374,6 +386,7 @@ Future<void> _postLaunchInit(StorageProvider storage) async {
   // The tracker library cache moved to Isar; its old Hive files go.
   unawaited(_deleteLegacyHiveCache());
   await ReadingProfile.initialize();
+  _playerStorageReady.complete();
   YouTubePreferences.markStorageReady();
   unawaited(PlayerOutputPreferences.load());
   unawaited(DictionaryUpdateService.instance.runAutomaticIfDue());
@@ -430,6 +443,8 @@ class _MyAppState extends ConsumerState<MyApp>
   late final StreamSubscription<String> _extensionToastSubscription;
   GoogleDriveDebugDiagnosticHandler? _googleDriveDiagnosticHandler;
   Uri? lastUri;
+  Uri? _pendingVideo;
+  bool _openingVideo = false;
   late final AnimationController _disabledProgressController;
   late final MExtensionServerPlatform _mExtensionServer;
 
@@ -682,6 +697,11 @@ class _MyAppState extends ConsumerState<MyApp>
             !Platform.isLinux &&
             ref.watch(appLockEnabledStateProvider) &&
             !ref.watch(appUnlockedStateProvider);
+        if (!locked && !onboarding && _pendingVideo != null) {
+          WidgetsBinding.instance.addPostFrameCallback(
+            (_) => _openPendingVideo(),
+          );
+        }
         content = AppLayers(
           app: content,
           covers: [
@@ -756,6 +776,7 @@ class _MyAppState extends ConsumerState<MyApp>
       unawaited(WindowGeometryStore.save());
     }
     unawaited(_mExtensionServer.stopServer());
+    if (Platform.isWindows) videoFileChannel.setMethodCallHandler(null);
     _linkSubscription?.cancel();
     _extensionToastSubscription.cancel();
     _googleDriveDiagnosticHandler?.close();
@@ -807,6 +828,16 @@ class _MyAppState extends ConsumerState<MyApp>
   }
 
   void _initDeepLinks() {
+    if (Platform.isWindows) {
+      videoFileChannel.setMethodCallHandler((call) async {
+        if (call.method != 'open' || call.arguments is! String) return;
+        final file = desktopVideoArgument(
+          call.arguments as String,
+          TargetPlatform.windows,
+        );
+        if (file != null) await _handleDeepLink(file);
+      });
+    }
     _appLinks = AppLinks();
     _linkSubscription = _appLinks.uriLinkStream.listen(_handleDeepLink);
     final initialAppLink = widget.initialAppLink;
@@ -815,7 +846,58 @@ class _MyAppState extends ConsumerState<MyApp>
     }
   }
 
+  bool get _videoBlocked =>
+      !ref.read(onboardingCompletedStateProvider) ||
+      (!Platform.isLinux &&
+          ref.read(appLockEnabledStateProvider) &&
+          !ref.read(appUnlockedStateProvider));
+
+  Future<void> _openPendingVideo() async {
+    if (!mounted || _openingVideo || _pendingVideo == null || _videoBlocked) {
+      return;
+    }
+    _openingVideo = true;
+    try {
+      // The first player reads Hive preferences. On cold start these are
+      // opened after the first frame, separately from the library database.
+      await _playerStorageReady.future;
+      if (!mounted || _videoBlocked) return;
+      final uri = _pendingVideo!;
+      _pendingVideo = null;
+      final video = await ExternalVideo.open(
+        uri,
+        platform: defaultTargetPlatform,
+      );
+      if (video == null) return;
+      // Preserve the acquired grant if another source reported this same file
+      // while the platform was checking it.
+      if (_pendingVideo == uri) _pendingVideo = null;
+      if (!mounted || _pendingVideo != null || _videoBlocked) {
+        _pendingVideo ??= uri;
+        await video.close();
+        return;
+      }
+      showExternalVideo(ref.read(routerProvider), video);
+    } catch (_) {
+      if (mounted) {
+        botToast('Could not open this video. Check file access and try again.');
+      }
+    } finally {
+      _openingVideo = false;
+      if (mounted && _pendingVideo != null && !_videoBlocked) {
+        unawaited(_openPendingVideo());
+      }
+    }
+  }
+
   Future<void> _handleDeepLink(Uri uri) async {
+    if (uri.scheme == 'file' || uri.scheme == 'content') {
+      if (!isVideoDocument(uri, defaultTargetPlatform) || !mounted) return;
+      _pendingVideo = uri;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _openPendingVideo());
+      WidgetsBinding.instance.ensureVisualUpdate();
+      return;
+    }
     if (uri == lastUri) return; // Debouncing Deep Links
     lastUri = uri;
     final ankiMobileCallback = AnkiMobileCallbackCoordinator.instance.handle(

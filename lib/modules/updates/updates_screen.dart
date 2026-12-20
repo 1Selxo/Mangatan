@@ -366,6 +366,7 @@ class _UpdateTabState extends ConsumerState<UpdateTab>
               );
             }
             return ShioriEmptyState(
+              kaomoji: '(˘･_･˘)',
               icon: Symbols.new_releases_rounded,
               title: l10n.no_recent_updates,
             );

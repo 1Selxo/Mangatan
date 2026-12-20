@@ -234,9 +234,7 @@ abstract class BaseLibraryTabScreenState<T extends ConsumerStatefulWidget>
                   grouped && !collapsed
                       ? navGroupTitle(context, navRoute!)
                       : title,
-                  style: context.shiori.text.screenTitle.copyWith(
-                    color: context.shiori.color.fg,
-                  ),
+                  style: Theme.of(context).appBarTheme.titleTextStyle!,
                 ),
               ),
         actions: [

@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
 import 'package:win32/win32.dart';
+import 'package:mangayomi/services/external_video.dart'
+    show videoFileExtensions;
 
 import 'protocol.dart';
 
@@ -166,6 +168,55 @@ class WindowsProtocolHandler extends ProtocolHandler {
     }
   }
 
+  // Match inno_bundle's ProgIDs and paths for portable ZIP installations.
+  // Only advertise an option. Explorer owns the user's choice of default.
+  static const _capability = r'Software\Mangatan\Capability';
+  static const _registeredApps = r'Software\RegisteredApplications';
+
+  @visibleForTesting
+  static Iterable<(String, String, String)> videoRegistration(
+    String executable,
+  ) sync* {
+    final command = buildCommand(executable, const ['%s']);
+    yield (_capability, 'ApplicationName', 'Mangatan');
+    yield (
+      _capability,
+      'ApplicationDescription',
+      'Play local videos with Mangatan',
+    );
+    for (final ext in videoFileExtensions) {
+      final id = 'Mangatan$ext';
+      final root = 'Software\\Classes\\$id';
+      yield (root, '', '${ext.substring(1).toUpperCase()} File');
+      yield ('$root\\DefaultIcon', '', '"$executable",0');
+      yield ('$root\\shell\\open\\command', '', command);
+      yield ('$_capability\\FileAssociations', ext, id);
+      yield ('Software\\Classes\\$ext\\OpenWithProgids', id, '');
+    }
+    yield (_registeredApps, 'Mangatan', _capability);
+  }
+
+  void registerVideoPlayer({bool explicit = false}) {
+    if (!Platform.isWindows) return;
+    final executable = Platform.resolvedExecutable;
+    final existing = _readRegistryString(_registeredApps, 'Mangatan');
+    if (existing != null &&
+        existing.toLowerCase() != _capability.toLowerCase()) {
+      throw StateError('Another application is registered as Mangatan.');
+    }
+    // Leave an installed copy alone when a portable build starts.
+    if (!explicit && existing != null) return;
+    for (final (key, name, value) in videoRegistration(executable)) {
+      _regCreateStringKeyOrThrow(_hive, key, name, value);
+    }
+    final notify = DynamicLibrary.open('shell32.dll')
+        .lookupFunction<
+          Void Function(Int32, Uint32, Pointer<Void>, Pointer<Void>),
+          void Function(int, int, Pointer<Void>, Pointer<Void>)
+        >('SHChangeNotify');
+    notify(0x08000000, 0, nullptr, nullptr); // SHCNE_ASSOCCHANGED
+  }
+
   String _regPrefix(String scheme) => 'SOFTWARE\\Classes\\$scheme';
 
   @visibleForTesting
@@ -292,7 +343,7 @@ class WindowsProtocolHandler extends ProtocolHandler {
       throw WindowsException(
         result.toHRESULT(),
         message:
-            'Could not register the URL protocol in the current-user '
+            'Could not register the handler in the current-user '
             'registry key $key',
       );
     }

@@ -6,7 +6,8 @@ class GridViewWidget extends StatelessWidget {
   final ScrollController? controller;
   final int? itemCount;
   final bool reverse;
-  final double? childAspectRatio;
+  final double childAspectRatio;
+  final bool titleBelowCover;
   final Widget? Function(BuildContext, int) itemBuilder;
   final int? gridSize;
   const GridViewWidget({
@@ -15,47 +16,50 @@ class GridViewWidget extends StatelessWidget {
     required this.itemCount,
     required this.itemBuilder,
     this.reverse = false,
-    this.childAspectRatio = 0.69,
+    this.childAspectRatio = coverAspect,
+    this.titleBelowCover = false,
     this.gridSize,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    // CoverViewWidget reserves two pixels per side for the focus ring.
+    // Together adjacent tiles have a 4 px gap and the outside inset is 8.
+    final insets = EdgeInsets.all(isTv ? ShioriSpace.s12 : 6)
+        .add(pageBottomInsets(context));
+    final gap = isTv ? 10.0 : 0.0;
+    return ColoredBox(
       color: context.shiori.color.ink0,
-      child: GridView.builder(
-        // Grid spacing defaults to zero, so covers sat flush against each other
-        // and the grid ran to the screen edges. On TV the focused cover scales
-        // up, and with no gap it had nowhere to grow: give it room, and keep
-        // the edge columns off the panel edge.
-        padding:
-            (isTv
-                    ? const EdgeInsets.fromLTRB(
-                        ShioriSpace.s12,
-                        ShioriSpace.s12,
-                        ShioriSpace.s12,
-                        ShioriSpace.s12,
-                      )
-                    : const EdgeInsets.only(top: ShioriSpace.s12))
-                .add(pageBottomInsets(context)),
-        controller: controller,
-        gridDelegate: (gridSize == null || gridSize == 0)
-            ? SliverGridDelegateWithMaxCrossAxisExtent(
-                childAspectRatio: childAspectRatio!,
-                // Denser default on TV: from across a room 220px covers show
-                // only ~4 huge tiles; 150 gives more, smaller covers.
-                maxCrossAxisExtent: isTv ? 150 : 220,
-                crossAxisSpacing: isTv ? 10 : 0,
-                mainAxisSpacing: isTv ? 10 : 0,
-              )
-            : SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: gridSize!,
-                childAspectRatio: childAspectRatio!,
-                crossAxisSpacing: isTv ? 10 : 0,
-                mainAxisSpacing: isTv ? 10 : 0,
-              ),
-        itemCount: itemCount,
-        itemBuilder: itemBuilder,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final available = constraints.maxWidth - insets.horizontal;
+          final fixed = gridSize ?? 0;
+          final columns = fixed > 0
+              ? fixed
+              : (isTv
+                        ? (available / (150 + gap)).ceil()
+                        : (available / (128 + ShioriSpace.s4)).floor())
+                    .clamp(1, 1000);
+          final width = (available - gap * (columns - 1)) / columns;
+          final labelSize = MediaQuery.textScalerOf(context)
+              .scale(context.shiori.text.card.fontSize!);
+          return GridView.builder(
+            padding: insets,
+            controller: controller,
+            reverse: reverse,
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: columns,
+              childAspectRatio: childAspectRatio,
+              mainAxisExtent: titleBelowCover
+                  ? width / childAspectRatio + 8 + labelSize * 2.5
+                  : null,
+              crossAxisSpacing: gap,
+              mainAxisSpacing: gap,
+            ),
+            itemCount: itemCount,
+            itemBuilder: itemBuilder,
+          );
+        },
       ),
     );
   }

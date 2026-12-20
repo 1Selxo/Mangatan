@@ -71,6 +71,35 @@ class ChapterListTileWidget extends ConsumerWidget {
             episodeLabel: l10n.episode,
           )
         : chapter.name!;
+    final scheme = Theme.of(context).colorScheme;
+    final read = chapter.isRead ?? false;
+    final lastPage = chapter.lastPageRead ?? '';
+    final progress = !read && lastPage.isNotEmpty && lastPage != '1';
+    final metadata = [
+      if (chapter.isFiller ?? false) 'Filler',
+      if (!isEpubShortcut &&
+          !(manga.isLocalArchive ?? false) &&
+          (chapter.dateUpload?.isNotEmpty ?? false))
+        dateFormat(chapter.dateUpload!, ref: ref, context: context),
+      if (progress)
+        isEpubShortcut
+            ? formatNovelProgressPercentage(double.tryParse(lastPage) ?? 0)
+            : manga.itemType == ItemType.anime
+            ? l10n.episode_progress(
+                Duration(milliseconds: int.tryParse(lastPage) ?? 0)
+                    .toString()
+                    .substringBefore('.'),
+              )
+            : l10n.page(
+                manga.itemType == ItemType.manga
+                    ? lastPage
+                    : formatNovelProgressPercentage(
+                        double.tryParse(lastPage) ?? 0,
+                      ),
+              ),
+      if (chapter.scanlator?.isNotEmpty ?? false) chapter.scanlator!,
+      if (chapter.downloadSize?.isNotEmpty ?? false) chapter.downloadSize!,
+    ].where((part) => part.isNotEmpty).join(' • ');
     return Dismissible(
       key: ValueKey('chapter_swipe_${chapter.id}'),
       direction: dismissDirection,
@@ -93,49 +122,46 @@ class ChapterListTileWidget extends ConsumerWidget {
       ),
       child: Material(
         color: chapterList.contains(chapter)
-            ? context.primaryColor.withValues(alpha: 0.4)
+            ? scheme.secondaryContainer
             : Colors.transparent,
         child: GestureDetector(
           onLongPress: () => _handleInteraction(ref),
           onSecondaryTap: () => _handleInteraction(ref),
           child: ListTile(
-            contentPadding: EdgeInsets.symmetric(horizontal: 15),
-            minLeadingWidth: 0,
-            horizontalTitleGap: 13,
-            leading: Container(
-              width: 2,
-              height: 40,
-              decoration: BoxDecoration(
-                color: chapter.isRead!
-                    ? Colors.grey.withValues(alpha: 0.3)
-                    : context.primaryColor,
-                borderRadius: BorderRadius.circular(10),
-              ),
-            ),
+            contentPadding: const EdgeInsetsDirectional.fromSTEB(16, 0, 8, 0),
+            minVerticalPadding: 12,
             tileColor: (chapter.isFiller ?? false)
-                ? context.primaryColor.withValues(alpha: 0.15)
+                ? scheme.primary.withValues(alpha: 0.08)
                 : null,
-            textColor: chapter.isRead!
-                ? context.isLight
-                      ? Colors.black.withValues(alpha: 0.4)
-                      : Colors.white.withValues(alpha: 0.3)
-                : null,
-            selectedColor: chapter.isRead!
-                ? Colors.white.withValues(alpha: 0.3)
-                : Colors.white,
+            titleTextStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: read
+                  ? scheme.onSurface.withValues(alpha: .5)
+                  : scheme.onSurface,
+            ),
+            subtitleTextStyle: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: read
+                  ? scheme.onSurface.withValues(alpha: .5)
+                  : scheme.onSurfaceVariant,
+            ),
             onTap: () async => _handleInteraction(ref, context),
             title: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (chapter.thumbnailUrl != null)
                   _thumbnailPreview(context, chapter.thumbnailUrl),
-                chapter.isBookmarked!
-                    ? Icon(
-                        Icons.bookmark,
-                        size: 16,
-                        color: context.primaryColor,
-                      )
-                    : SizedBox.shrink(),
+                if (!read)
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(end: 6),
+                    child: Icon(Icons.circle, size: 8, color: scheme.primary),
+                  ),
+                if (chapter.isBookmarked ?? false)
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(end: 2),
+                    child: Icon(
+                      Icons.bookmark,
+                      size: 16,
+                      color: scheme.primary,
+                    ),
+                  ),
                 chapter.description != null && !isManagedEpubChapter(chapter)
                     ? Flexible(
                         child: Column(
@@ -144,7 +170,8 @@ class ChapterListTileWidget extends ConsumerWidget {
                             _buildTitle(displayTitle, context),
                             Text(
                               chapter.description!,
-                              style: const TextStyle(fontSize: 11),
+                              style: Theme.of(context).textTheme.bodySmall,
+                              maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
                           ],
@@ -153,105 +180,16 @@ class ChapterListTileWidget extends ConsumerWidget {
                     : Flexible(child: _buildTitle(displayTitle, context)),
               ],
             ),
-            subtitle: Row(
-              children: [
-                if (chapter.isFiller ?? false)
-                  Row(
-                    children: [
-                      Icon(Icons.label, size: 16, color: context.primaryColor),
-                      Text(
-                        " Filler ",
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: context.primaryColor,
-                        ),
-                      ),
-                    ],
-                  ),
-                if (!isEpubNavigationChapter(chapter) &&
-                    (manga.isLocalArchive ?? false) == false)
-                  Text(
-                    chapter.dateUpload == null || chapter.dateUpload!.isEmpty
-                        ? ""
-                        : dateFormat(
-                            chapter.dateUpload!,
-                            ref: ref,
-                            context: context,
-                          ),
-                    style: const TextStyle(fontSize: 11),
-                  ),
-                if (!chapter.isRead!)
-                  if (chapter.lastPageRead!.isNotEmpty &&
-                      chapter.lastPageRead != "1")
-                    Row(
-                      children: [
-                        const Text(' • '),
-                        Text(
-                          isEpubNavigationChapter(chapter)
-                              ? formatNovelProgressPercentage(
-                                  double.tryParse(chapter.lastPageRead!) ?? 0,
-                                )
-                              : manga.itemType == ItemType.anime
-                              ? l10n.episode_progress(
-                                  Duration(
-                                    milliseconds: int.parse(
-                                      chapter.lastPageRead!,
-                                    ),
-                                  ).toString().substringBefore("."),
-                                )
-                              : l10n.page(
-                                  manga.itemType == ItemType.manga
-                                      ? chapter.lastPageRead!
-                                      : formatNovelProgressPercentage(
-                                          double.tryParse(
-                                                chapter.lastPageRead!,
-                                              ) ??
-                                              0,
-                                        ),
-                                ),
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: context.isLight
-                                ? Colors.black.withValues(alpha: 0.4)
-                                : Colors.white.withValues(alpha: 0.3),
-                          ),
-                        ),
-                      ],
+            subtitle: metadata.isEmpty
+                ? null
+                : Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      metadata,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                if (chapter.scanlator?.isNotEmpty ?? false)
-                  Row(
-                    children: [
-                      const Text(' • '),
-                      Text(
-                        chapter.scanlator!,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: chapter.isRead!
-                              ? context.isLight
-                                    ? Colors.black.withValues(alpha: 0.4)
-                                    : Colors.white.withValues(alpha: 0.3)
-                              : null,
-                        ),
-                      ),
-                    ],
                   ),
-                if (chapter.downloadSize != null)
-                  Row(
-                    children: [
-                      const Text(' • '),
-                      Text(
-                        chapter.downloadSize!,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: context.isLight
-                              ? Colors.black.withValues(alpha: 0.4)
-                              : Colors.white.withValues(alpha: 0.3),
-                        ),
-                      ),
-                    ],
-                  ),
-              ],
-            ),
             trailing: isEpubShortcut
                 ? Text(
                     epubCharacterStart?.toString() ?? '...',
@@ -329,28 +267,26 @@ class ChapterListTileWidget extends ConsumerWidget {
   Widget _buildMeasuredTitle(String text, BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        // Make sure that (constraints.maxWidth - (35 + 5)) is strictly positive.
-        final double availableWidth = constraints.maxWidth - (35 + 5);
+        // ListTile and Row already reserve the download and status icons.
+        final style = DefaultTextStyle.of(context).style;
         final textPainter = TextPainter(
-          text: TextSpan(text: text, style: const TextStyle(fontSize: 13)),
+          text: TextSpan(text: text, style: style),
+          textScaler: MediaQuery.textScalerOf(context),
           maxLines: 1,
-          textDirection: TextDirection.ltr,
-        )..layout(maxWidth: availableWidth > 0 ? availableWidth : 1.0); // - Download icon size (download_page_widget.dart, Widget Build SizedBox width: 35)
-
+          textDirection: Directionality.of(context),
+        )..layout(maxWidth: constraints.maxWidth);
         final isOverflowing = textPainter.didExceedMaxLines;
+        final height = textPainter.height;
+        textPainter.dispose();
 
         if (isOverflowing) {
           return SizedBox(
-            height: 20,
+            height: height,
             child: MediaQuery.disableAnimationsOf(context)
-                ? Text(
-                    text,
-                    style: const TextStyle(fontSize: 13),
-                    overflow: TextOverflow.ellipsis,
-                  )
+                ? Text(text, style: style, overflow: TextOverflow.ellipsis)
                 : Marquee(
                     text: text,
-                    style: const TextStyle(fontSize: 13),
+                    style: style,
                     blankSpace: 40.0,
                     velocity: 30.0,
                     pauseAfterRound: const Duration(seconds: 1),
@@ -358,11 +294,7 @@ class ChapterListTileWidget extends ConsumerWidget {
                   ),
           );
         } else {
-          return Text(
-            text,
-            style: const TextStyle(fontSize: 13),
-            overflow: TextOverflow.ellipsis,
-          );
+          return Text(text, style: style, overflow: TextOverflow.ellipsis);
         }
       },
     );
@@ -563,12 +495,6 @@ class _ScrollPausedTitleState extends State<_ScrollPausedTitle> {
 
   @override
   Widget build(BuildContext context) => _isScrolling
-      ? Text(
-          widget.text,
-          // shiori: Keep the same line metrics as the marquee when scrolling.
-          style: const TextStyle(fontSize: 13),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        )
+      ? Text(widget.text, maxLines: 1, overflow: TextOverflow.ellipsis)
       : widget.title(widget.text, context);
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import "package:mangayomi/modules/more/activity_screen.dart";
 import 'package:mangayomi/modules/more/settings/keyboard_shortcuts/keyboard_shortcuts_screen.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
@@ -16,6 +18,7 @@ import 'package:mangayomi/models/track_preference.dart';
 import 'package:mangayomi/models/track_search.dart';
 import 'package:mangayomi/services/discovery/media_lookup_context.dart';
 import 'package:mangayomi/modules/anime/anime_player_view.dart';
+import 'package:mangayomi/services/external_video.dart';
 import 'package:mangayomi/modules/browse/extension/edit_code.dart';
 import 'package:mangayomi/modules/browse/extension/extension_detail.dart';
 import 'package:mangayomi/modules/browse/extension/widgets/create_extension.dart';
@@ -124,6 +127,22 @@ GoRouter router(Ref ref) {
     navigatorKey: navigatorKey,
     onException: (context, state, router) => router.go(initLocation),
   );
+}
+
+/// The desktop runner and app_links may deliver the same file at launch.
+/// Reopen it after leaving the player, and keep only one player on the stack.
+void showExternalVideo(GoRouter router, ExternalVideo video) {
+  final current = router.state;
+  if (current.extra case final ExternalVideo playing
+      when playing.resource == video.resource) {
+    unawaited(video.close());
+    return;
+  }
+  if (current.name == 'openVideo' || current.name == 'animePlayerView') {
+    unawaited(router.pushReplacement<void>('/openVideo', extra: video));
+  } else {
+    unawaited(router.push<void>('/openVideo', extra: video));
+  }
 }
 
 /// Where the app opens: the first destination of the navigation bar that is
@@ -267,6 +286,11 @@ class RouterNotifier extends ChangeNotifier {
       // remounts instead of reusing the Element and going stale.
       builder: (id) =>
           MangaReaderView(key: ValueKey('mangaReader-$id'), chapterId: id),
+    ),
+    _genericRoute<ExternalVideo>(
+      name: "openVideo",
+      builder: (video) =>
+          AnimePlayerView.file(key: ObjectKey(video), video: video),
     ),
     _genericRoute<int>(
       name: "animePlayerView",

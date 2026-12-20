@@ -67,8 +67,22 @@ void main() {
 
     expect(1440 - largeInset, lessThan(1300));
     expect(360 - compactInset, lessThan(220));
-    expect(subtitleOffsetForPosition(0), Offset.zero);
-    expect(subtitleOffsetForPosition(-40), const Offset(0, 40));
+    expect(
+      subtitleBottomInset(seekBarInset: largeInset, position: 0),
+      largeInset,
+    );
+    expect(subtitleBottomInset(seekBarInset: 0, position: 0), 24);
+  });
+
+  test('subtitle offsets respect the timeline and the safe area', () {
+    expect(subtitleBottomInset(seekBarInset: 0, position: -10), 14);
+    expect(subtitleBottomInset(seekBarInset: 0, position: 40), 64);
+    expect(subtitleBottomInset(seekBarInset: 120, position: -10), 120);
+    expect(subtitleBottomInset(seekBarInset: 120, position: 150), 174);
+    expect(
+      subtitleBottomInset(seekBarInset: 0, position: -40, safeBottom: 16),
+      16,
+    );
   });
 
   test('legacy subtitle settings default position to zero', () {

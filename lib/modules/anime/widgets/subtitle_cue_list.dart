@@ -15,6 +15,7 @@ class AnimeSubtitleListPanel extends StatefulWidget {
     required this.subtitleDelayMs,
     required this.onSelect,
     required this.onDismiss,
+    this.onRegex,
   });
 
   final List<AnimeSubtitleCue> cues;
@@ -22,6 +23,7 @@ class AnimeSubtitleListPanel extends StatefulWidget {
   final int subtitleDelayMs;
   final ValueChanged<AnimeSubtitleCue> onSelect;
   final VoidCallback onDismiss;
+  final VoidCallback? onRegex;
 
   @override
   State<AnimeSubtitleListPanel> createState() => _AnimeSubtitleListPanelState();
@@ -35,6 +37,15 @@ class _AnimeSubtitleListPanelState extends State<AnimeSubtitleListPanel> {
   bool _ignoreWhitespace = false;
 
   @override
+  void didUpdateWidget(AnimeSubtitleListPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.cues != oldWidget.cues) {
+      _lastActive = null;
+      if (_matchCursor > 0 && _matchCursor >= _matches.length) _matchCursor = 0;
+    }
+  }
+
+  @override
   void dispose() {
     _searchController.dispose();
     super.dispose();
@@ -44,7 +55,11 @@ class _AnimeSubtitleListPanelState extends State<AnimeSubtitleListPanel> {
     if (_lastActive == index) return;
     _lastActive = index;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_itemScrollController.isAttached) return;
+      if (!mounted ||
+          index >= widget.cues.length ||
+          !_itemScrollController.isAttached) {
+        return;
+      }
       unawaited(
         _itemScrollController.scrollTo(
           index: index,
@@ -164,6 +179,13 @@ class _AnimeSubtitleListPanelState extends State<AnimeSubtitleListPanel> {
           ),
           Row(
             children: [
+              if (!hasQuery && widget.onRegex != null)
+                TextButton.icon(
+                  onPressed: widget.onRegex,
+                  icon: const Icon(Icons.code),
+                  label: const Text('REGEX'),
+                  style: TextButton.styleFrom(foregroundColor: Colors.white),
+                ),
               if (hasQuery) ...[
                 IconButton(
                   tooltip: 'Previous match',

@@ -127,6 +127,7 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
                     children: [
                       const ExtensionServerWarningBanner(),
                       ShioriEmptyState(
+                        kaomoji: '(･o･;)',
                         icon: Symbols.extension_rounded,
                         title: context.l10n.no_sources_installed,
                         compact: true,

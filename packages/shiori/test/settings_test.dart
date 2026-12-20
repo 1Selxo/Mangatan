@@ -611,10 +611,10 @@ void main() {
       ),
     );
 
-    expect(find.text('DOWNLOADS'), findsOneWidget);
+    expect(find.text('Downloads'), findsOneWidget);
     expect(
       find.ancestor(
-        of: find.text('DOWNLOADS'),
+        of: find.text('Downloads'),
         matching: find.byWidgetPredicate(
           (w) => w is Semantics && (w.properties.header ?? false),
         ),

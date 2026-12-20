@@ -6,6 +6,8 @@ asset that matches your operating system, then follow the run step below. Each
 platform's release also includes a `SHA256SUMS` file you can use to verify the
 download.
 
+To open videos from your file manager, see [Use Mangatan as your video player](default-video-player.md).
+
 ## Windows
 
 1. On the [latest release](https://github.com/1Selxo/Mangatan/releases/latest),

@@ -13,6 +13,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -26,8 +27,37 @@ class MainActivity: FlutterFragmentActivity() {
     private var volumeKeysChannel: MethodChannel? = null
     private var interceptVolumeKeys = false
 
+    override fun onNewIntent(intent: Intent) {
+        setIntent(intent)
+        super.onNewIntent(intent)
+    }
+
     override fun configureFlutterEngine(@NonNull flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        MethodChannel(
+            messenger, "mangatan/open_video", StandardMethodCodec.INSTANCE,
+            messenger.makeBackgroundTaskQueue()
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "describe") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            // A document provider can expose just an opaque ID. Keep its URI
+            // and temporary grant intact, even for very large videos.
+            val view = intent
+            val uri = view?.data
+            if (view?.action != Intent.ACTION_VIEW || uri == null || uri.scheme != "content") {
+                result.success(null)
+                return@setMethodCallHandler
+            }
+            val type = view.type ?: runCatching { contentResolver.getType(uri) }.getOrNull()
+            val name = runCatching {
+                contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+            }.getOrNull()
+            result.success(mapOf("uri" to uri.toString(), "type" to type, "name" to name))
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mangatan/device_metrics")
             .setMethodCallHandler { call, result ->
                 if (call.method != "charge") {

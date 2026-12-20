@@ -109,7 +109,7 @@ class _MobileControllerWidgetState
   );
   final GlobalKey _subtitleOverlayKey = GlobalKey();
   final GlobalKey _seekBarKey = GlobalKey();
-  double _subtitleBottomInset = 24;
+  double _seekBarInset = 0;
   bool _subtitleAnchorUpdateScheduled = false;
 
   Duration? _seekBarDeltaValueNotifier;
@@ -472,8 +472,8 @@ class _MobileControllerWidgetState
         playerHeight: overlay.size.height,
         seekBarTop: seekBarTop,
       );
-      if ((inset - _subtitleBottomInset).abs() > 0.5) {
-        setState(() => _subtitleBottomInset = inset);
+      if ((inset - _seekBarInset).abs() > 0.5) {
+        setState(() => _seekBarInset = inset);
       }
     });
   }
@@ -555,6 +555,12 @@ class _MobileControllerWidgetState
   @override
   Widget build(BuildContext context) {
     _scheduleSubtitleAnchorUpdate();
+    final showSeekBarOnly =
+        !mount &&
+        !_locked &&
+        (_mountSeekBackwardButton ||
+            _mountSeekForwardButton ||
+            showSwipeDuration);
     final compactPortrait = usesCompactPortraitPlayerControls(
       orientation: MediaQuery.orientationOf(context),
       width: MediaQuery.sizeOf(context).width,
@@ -741,37 +747,35 @@ class _MobileControllerWidgetState
               ),
               // The timeline alone while a double tap or a swipe seeks, in the
               // same panel as with the controls.
-              if (!mount && !_locked)
-                if (_mountSeekBackwardButton ||
-                    _mountSeekForwardButton ||
-                    showSwipeDuration)
-                  Padding(
-                    padding: mobilePlayerControlInsets(context),
-                    child: Column(
-                      children: [
-                        const Spacer(),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(
-                            ShioriSpace.s8,
-                            0,
-                            ShioriSpace.s8,
-                            ShioriSpace.s8,
+              if (showSeekBarOnly)
+                Padding(
+                  padding: mobilePlayerControlInsets(context),
+                  child: Column(
+                    children: [
+                      const Spacer(),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          ShioriSpace.s8,
+                          0,
+                          ShioriSpace.s8,
+                          ShioriSpace.s8,
+                        ),
+                        child: ShioriOverlayPanel(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: ShioriSpace.s12,
+                            vertical: ShioriSpace.s8,
                           ),
-                          child: ShioriOverlayPanel(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: ShioriSpace.s12,
-                              vertical: ShioriSpace.s8,
-                            ),
-                            child: CustomSeekBar(
-                              delta: _seekBarDeltaValueNotifier,
-                              player: widget.videoController.player,
-                              chapterMarks: widget.chapterMarks,
-                            ),
+                          child: CustomSeekBar(
+                            key: _seekBarKey,
+                            delta: _seekBarDeltaValueNotifier,
+                            player: widget.videoController.player,
+                            chapterMarks: widget.chapterMarks,
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
+                ),
               if (_temporaryPlaybackSpeed != null)
                 Positioned.fill(
                   child: IgnorePointer(
@@ -869,10 +873,20 @@ class _MobileControllerWidgetState
                 controller: widget.videoController,
                 configuration: SubtitleViewConfiguration(
                   style: subtileTextStyle(ref),
-                  padding: EdgeInsets.fromLTRB(16, 0, 16, _subtitleBottomInset),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    0,
+                    16,
+                    subtitleBottomInset(
+                      seekBarInset: (mount && !_locked) || showSeekBarOnly
+                          ? _seekBarInset
+                          : 0,
+                      safeBottom: mobilePlayerControlInsets(context).bottom,
+                      position: subtitleSettings.position ?? 0,
+                    ),
+                  ),
                 ),
                 paintSubtitle: true,
-                verticalOffset: (subtitleSettings.position ?? 0).toDouble(),
                 miningContextBuilder: widget.subtitleMiningContextBuilder,
                 lookupProfileBuilder: widget.subtitleLookupProfileBuilder,
               ),

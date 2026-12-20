@@ -43,7 +43,7 @@ void main() {
       expect(find.text('999+'), findsOneWidget);
     });
 
-    testWidgets('sits on the accent', (tester) async {
+    testWidgets('uses the secondary color for unread items', (tester) async {
       await tester.pumpWidget(_host(const ShioriBadge(3)));
       final box = tester.widget<DecoratedBox>(
         find.ancestor(of: find.text('3'), matching: find.byType(DecoratedBox)),
@@ -51,7 +51,7 @@ void main() {
 
       expect(
         (box.decoration as BoxDecoration).color,
-        _theme().colorScheme.primary,
+        _theme().colorScheme.secondary,
       );
     });
   });
@@ -143,14 +143,14 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('an overline is written in capitals', (tester) async {
+    testWidgets('a group heading preserves the supplied case', (tester) async {
       await tester.pumpWidget(
         _host(
           const ShioriSectionHeader(title: 'Continue reading', overline: true),
         ),
       );
 
-      expect(find.text('CONTINUE READING'), findsOneWidget);
+      expect(find.text('Continue reading'), findsOneWidget);
     });
 
     testWidgets('runs its action', (tester) async {
@@ -676,9 +676,7 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('one pill slides from the segment left to the one picked', (
-      tester,
-    ) async {
+    testWidgets('the highlight slides between segments', (tester) async {
       Widget control(int selected) => _host(
         ShioriSegmentedControl<int>(
           segments: const [
@@ -705,7 +703,7 @@ void main() {
 
       await tester.pumpWidget(control(2));
       await tester.pump(const Duration(milliseconds: 40));
-      // On its way, one pill only, between the two.
+      // One highlight is moving between the two segments.
       expect(
         pillX(),
         inExclusiveRange(atA, tester.getCenter(find.text('C')).dx),
@@ -780,8 +778,8 @@ void main() {
     });
   });
 
-  group('ShioriTabIndicator', () {
-    testWidgets('paints a pill around the current tab', (tester) async {
+  group('Tab bar', () {
+    testWidgets('underlines the current tab', (tester) async {
       await tester.pumpWidget(
         _host(
           const DefaultTabController(
@@ -801,12 +799,8 @@ void main() {
       expect(bar.indicator, isNull);
       final tabTheme = Theme.of(tester.element(find.byType(TabBar)))
           .tabBarTheme;
-      expect(tabTheme.indicator, isA<ShioriTabIndicator>());
-      expect(tabTheme.splashFactory, isA<ShioriTabSplashFactory>());
-      expect(
-        tabTheme.overlayColor?.resolve({WidgetState.pressed}),
-        Colors.transparent,
-      );
+      expect(tabTheme.indicator, isA<UnderlineTabIndicator>());
+      expect(tabTheme.indicatorSize, TabBarIndicatorSize.label);
 
       final gesture = await tester.startGesture(
         tester.getCenter(find.text('Extensions')),
@@ -863,7 +857,7 @@ void main() {
       );
     });
 
-    testWidgets('an emphasized pill sits on the accent', (tester) async {
+    testWidgets('an emphasized pill uses the secondary color for unread items', (tester) async {
       await tester.pumpWidget(
         _host(ShioriOverlayPill(label: 'Next', emphasized: true, onTap: () {})),
       );

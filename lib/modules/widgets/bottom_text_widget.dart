@@ -9,12 +9,16 @@ class BottomTextWidget extends StatelessWidget {
   final int? maxLines;
   final Color? textColor;
   final bool? isTorrent;
+  final Widget? trailing;
+  final Widget? footer;
   const BottomTextWidget({
     super.key,
     required this.text,
     this.isLoading = false,
     this.isComfortableGrid = false,
-    this.fontSize = 12.0,
+    this.fontSize,
+    this.trailing,
+    this.footer,
     this.maxLines = 2,
     this.textColor,
     this.isTorrent = false,
@@ -34,60 +38,91 @@ class BottomTextWidget extends StatelessWidget {
         child: Row(
           children: [
             Expanded(
-              child: Text(
-                text,
-                style: tokens.text.card.copyWith(
-                  fontSize: fontSize,
-                  color: textColor ?? tokens.color.fg,
+              child: SizedBox(
+                height:
+                    MediaQuery.textScalerOf(context)
+                        .scale(fontSize ?? tokens.text.card.fontSize!) *
+                    1.25 *
+                    (lines ?? 2),
+                child: Text(
+                  text,
+                  style: tokens.text.card.copyWith(
+                    fontSize: fontSize,
+                    height: 1.25,
+                    color: textColor ?? tokens.color.fg,
+                  ),
+                  maxLines: lines,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.start,
                 ),
-                maxLines: lines,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.start,
               ),
             ),
           ],
         ),
       );
     }
-    // Over the cover: the image is the ground, so the text is white on a
-    // scrim, whatever the theme.
-    final label = Padding(
-      padding: const EdgeInsetsDirectional.only(
-        start: ShioriSpace.s4,
-        end: ShioriSpace.s4,
-        bottom: ShioriSpace.s4,
-      ),
-      child: Text(
-        text,
-        style: tokens.text.card.copyWith(
-          color: textColor ?? Colors.white,
-          fontWeight: FontWeight.w600,
-          height: 1.22,
-          shadows: const [Shadow(color: ShioriScrim.shadow, blurRadius: 3)],
-        ),
-        maxLines: lines,
-        overflow: TextOverflow.ellipsis,
-        textAlign: TextAlign.start,
-      ),
-    );
-    return Positioned(
-      bottom: 0,
-      left: 0,
-      right: 0,
-      child: isLoading
-          ? label
-          : Container(
-              height: isTorrent! ? 200 : 70,
-              alignment: AlignmentDirectional.bottomStart,
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [Colors.transparent, ShioriScrim.underText],
+    // Keep resume and any source badge in the same layout as the label.
+    // A hidden resume action takes no width and long titles cannot run
+    // under an interactive button.
+    return Positioned.fill(
+      child: Stack(
+        alignment: AlignmentDirectional.bottomStart,
+        children: [
+          if (!isLoading)
+            FractionallySizedBox(
+              widthFactor: 1,
+              heightFactor: isTorrent! ? 1 : .33,
+              child: const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Colors.transparent, ShioriScrim.underText],
+                  ),
                 ),
               ),
-              child: label,
             ),
+          Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(8, 0, 6, 6),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsetsDirectional.only(
+                      end: 2,
+                      bottom: 2,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            text,
+                            style: tokens.text.card.copyWith(
+                              fontSize: fontSize,
+                              color: textColor ?? Colors.white,
+                              height: 1.25,
+                              shadows: const [
+                                Shadow(color: Colors.black, blurRadius: 4),
+                              ],
+                            ),
+                            maxLines: lines,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        ?footer,
+                      ],
+                    ),
+                  ),
+                ),
+                ?trailing,
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

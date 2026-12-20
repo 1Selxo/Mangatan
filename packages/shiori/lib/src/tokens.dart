@@ -223,9 +223,7 @@ class ShioriColors {
   /// Text and icons on an [accent] fill.
   final Color onAccent;
 
-  // The app's subject matter, which had no names before Shiori. Fixed per
-  // brightness, independent of the accent, so "offline" means the same
-  // thing on every palette.
+  // The current palette distinguishes unread and downloaded entries.
   final ShioriStatus unread;
   final ShioriStatus downloaded;
   final ShioriStatus offline;
@@ -289,8 +287,14 @@ class ShioriColors {
       accent: accent,
       accentInk: legibleOn(accent, ink0),
       onAccent: onFill(accent),
-      unread: ShioriStatus(accent, onFill(accent)),
-      downloaded: ShioriStatus(scheme.surfaceContainerHigh, scheme.onSurface),
+      unread: ShioriStatus(
+        scheme.secondary,
+        legibleOn(scheme.onSecondary, scheme.secondary),
+      ),
+      downloaded: ShioriStatus(
+        scheme.tertiary,
+        legibleOn(scheme.onTertiary, scheme.tertiary),
+      ),
       read: ShioriStatus(scheme.surfaceContainerHigh, scheme.onSurfaceVariant),
       offline: dark
           ? const ShioriStatus(Color(0xFF3A2F12), Color(0xFFF0BD5D))
@@ -348,7 +352,11 @@ class ShioriType {
 
   /// The scale at [ShioriDensity.typeScale], set in [fontFamily] if provided,
   /// otherwise [shioriFontFamily].
-  factory ShioriType.scaled(double scale, {String? fontFamily}) {
+  factory ShioriType.scaled(
+    double scale, {
+    String? fontFamily,
+    List<String>? fontFamilyFallback,
+  }) {
     TextStyle s(
       double size,
       FontWeight weight, {
@@ -357,6 +365,7 @@ class ShioriType {
       bool tabular = false,
     }) => TextStyle(
       fontFamily: fontFamily ?? shioriFontFamily,
+      fontFamilyFallback: fontFamilyFallback,
       fontSize: size * scale,
       fontWeight: weight,
       letterSpacing: tracking * size * scale,
@@ -364,15 +373,15 @@ class ShioriType {
       fontFeatures: tabular ? const [FontFeature.tabularFigures()] : null,
     );
     return ShioriType._(
-      screenTitle: s(28, FontWeight.w800, tracking: -0.02),
-      seriesTitle: s(22, FontWeight.w800, tracking: -0.015),
-      section: s(17, FontWeight.w700),
-      card: s(14, FontWeight.w600),
-      body: s(15, FontWeight.w400, height: 1.45),
+      screenTitle: s(22, FontWeight.w400),
+      seriesTitle: s(22, FontWeight.w500),
+      section: s(16, FontWeight.w500),
+      card: s(14, FontWeight.w500),
+      body: s(16, FontWeight.w400, height: 1.5),
       row: s(14, FontWeight.w500),
       meta: s(12, FontWeight.w500, tabular: true),
-      badge: s(11, FontWeight.w800, tabular: true),
-      overline: s(11, FontWeight.w700, tracking: 0.12),
+      badge: s(12, FontWeight.w600, tabular: true),
+      overline: s(14, FontWeight.w500),
     );
   }
 
@@ -400,7 +409,7 @@ class ShioriType {
   /// A count in a filled pill. Figures are tabular.
   final TextStyle badge;
 
-  /// A small label above a group. Write the text in capitals.
+  /// A small label above a group.
   final TextStyle overline;
 
   /// The scale at its reference size, with no density applied: for layouts
@@ -440,13 +449,13 @@ abstract final class ShioriShape {
   static const double badge = 4;
 
   /// Covers: rounded without losing the look of a book.
-  static const double cover = 6;
+  static const double cover = 4;
 
   /// Cards and text fields.
   static const double card = 12;
 
   /// Sheets and dialogs.
-  static const double sheet = 20;
+  static const double sheet = 28;
 
   /// Buttons and navigation: fully round at any height.
   static const double pill = 999;
@@ -504,7 +513,7 @@ abstract final class ShioriScrim {
   static const Color shadow = Color(0x66000000);
 
   /// The foot of the gradient that carries a title over a cover.
-  static const Color underText = Color(0x99000000);
+  static const Color underText = Color(0xAA000000);
 
   /// The ground of a panel of controls floating over a picture, such as the
   /// video player's: dark enough for white text on a white frame, light
@@ -543,8 +552,16 @@ enum ShioriDensity {
 /// `context.shiori`.
 @immutable
 class ShioriTokens extends ThemeExtension<ShioriTokens> {
-  ShioriTokens({required this.color, required this.density, String? fontFamily})
-    : text = ShioriType.scaled(density.typeScale, fontFamily: fontFamily);
+  ShioriTokens({
+    required this.color,
+    required this.density,
+    String? fontFamily,
+    List<String>? fontFamilyFallback,
+  }) : text = ShioriType.scaled(
+         density.typeScale,
+         fontFamily: fontFamily,
+         fontFamilyFallback: fontFamilyFallback,
+       );
 
   const ShioriTokens._(this.color, this.text, this.density);
 
@@ -564,6 +581,7 @@ class ShioriTokens extends ThemeExtension<ShioriTokens> {
             : ShioriType.scaled(
                 density.typeScale,
                 fontFamily: text.body.fontFamily,
+                fontFamilyFallback: text.body.fontFamilyFallback,
               ),
         density ?? this.density,
       );
@@ -586,9 +604,7 @@ class ShioriTokens extends ThemeExtension<ShioriTokens> {
   TextStyle get caption => text.meta.copyWith(color: color.fgMuted);
 
   /// The title of a group: a group of settings, a language in a list of
-  /// sources, a day in the history. Small capitals in the accent, so the eye
-  /// can find its way down a long screen; [ShioriGroupLabel] sets it in
-  /// capitals.
+  /// sources, a day in the history. Set in the current accent.
   TextStyle get groupLabel => text.overline.copyWith(color: color.accentInk);
 }
 

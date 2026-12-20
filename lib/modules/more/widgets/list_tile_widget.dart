@@ -55,14 +55,9 @@ class ListTileWidget extends StatelessWidget {
     return ListTile(
       autofocus: autofocus,
       onTap: onTap,
-      leading: SizedBox(
-        height: 40,
-        child: Icon(icon, color: context.shiori.color.accentInk),
-      ),
+      leading: Icon(icon, color: context.shiori.color.accentInk),
       title: Text(title),
-      subtitle: subtitle != null
-          ? Text(subtitle!, style: context.shiori.caption)
-          : null,
+      subtitle: subtitle != null ? Text(subtitle!) : null,
       trailing: trailing,
     );
   }

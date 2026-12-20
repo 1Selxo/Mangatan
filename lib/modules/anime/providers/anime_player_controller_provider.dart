@@ -20,8 +20,11 @@ class AnimeStreamController extends _$AnimeStreamController
     with ChapterControllerMixin {
   @override
   KeepAliveLink build({required Chapter episode}) {
-    _sessionEpisode = chapterRepository.resolveForReading(episode);
-    ref.onDispose(chapterRepository.retainForReading(this.episode));
+    // A file opened from the system has no database row or adjacent episodes.
+    if (episode.id != null) {
+      _sessionEpisode = chapterRepository.resolveForReading(episode);
+      ref.onDispose(chapterRepository.retainForReading(this.episode));
+    }
     _keepAliveLink = ref.keepAlive();
     return _keepAliveLink!;
   }
@@ -39,7 +42,8 @@ class AnimeStreamController extends _$AnimeStreamController
 
   // Keep incognitoMode as a final field (read once, not on every access).
   @override
-  final bool incognitoMode = settingsRepository.current.incognitoMode!;
+  late final bool incognitoMode =
+      episode.id == null || settingsRepository.current.incognitoMode!;
 
   // ---------------------------------------------------------------------------
   // Anime-flavoured aliases (preserve the existing public API)
@@ -50,8 +54,8 @@ class AnimeStreamController extends _$AnimeStreamController
   Chapter getPrevEpisode() => getPrevChapter();
   Chapter getNextEpisode() => getNextChapter();
 
-  bool get hasPreviousEpisode => hasPreviousChapter;
-  bool get hasNextEpisode => hasNextChapter;
+  bool get hasPreviousEpisode => episode.id != null && hasPreviousChapter;
+  bool get hasNextEpisode => episode.id != null && hasNextChapter;
 
   int getEpisodesLength(bool isInFilterList) =>
       getChaptersLength(isInFilterList);
@@ -147,6 +151,7 @@ class AnimeStreamController extends _$AnimeStreamController
   Future<List<Results>?> getAniSkipResults(
     Function(List<Results>) result,
   ) async {
+    if (episode.id == null) return null;
     await Future.delayed(const Duration(milliseconds: 300));
     final id = _getTrackId();
     if (id != null) {

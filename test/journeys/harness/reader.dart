@@ -92,9 +92,11 @@ extension ReaderSteps on Journey {
     await settle(rounds: 8);
   }
 
+  // Snapshot reads after settling must not wait on a callback in the
+  // paused widget test zone while runAsync is active.
   Future<String?> savedPage(int chapterId) async =>
-      (await tester.runAsync(() => db.chapters.get(chapterId)))?.lastPageRead;
+      db.chapters.getSync(chapterId)?.lastPageRead;
 
   Future<bool?> isRead(int chapterId) async =>
-      (await tester.runAsync(() => db.chapters.get(chapterId)))?.isRead;
+      db.chapters.getSync(chapterId)?.isRead;
 }

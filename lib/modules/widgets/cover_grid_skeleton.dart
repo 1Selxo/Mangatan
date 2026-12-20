@@ -15,16 +15,18 @@ class CoverGridSkeleton extends StatelessWidget {
   const CoverGridSkeleton({
     super.key,
     this.gridSize,
-    this.childAspectRatio = 0.69,
+    this.childAspectRatio = coverAspect,
+    this.titleBelowCover = false,
     this.itemCount = 12,
   });
 
-  /// Fixed column count, or null to follow the max-extent delegate. Pass the
+  /// Fixed column count, or null to use adaptive columns. Pass the
   /// same value the real grid uses so the columns line up.
   final int? gridSize;
 
   /// Must match the real grid, otherwise the cells resize on load.
   final double childAspectRatio;
+  final bool titleBelowCover;
 
   final int itemCount;
 
@@ -34,29 +36,32 @@ class CoverGridSkeleton extends StatelessWidget {
       itemCount: itemCount,
       gridSize: gridSize,
       childAspectRatio: childAspectRatio,
-      itemBuilder: (context, index) => const _CoverPlaceholder(),
+      titleBelowCover: titleBelowCover,
+      itemBuilder: (context, index) => _CoverPlaceholder(titleBelowCover),
     );
   }
 }
 
 class _CoverPlaceholder extends StatelessWidget {
-  const _CoverPlaceholder();
+  const _CoverPlaceholder(this.withTitle);
+  final bool withTitle;
 
   @override
   Widget build(BuildContext context) {
-    return const Padding(
-      padding: EdgeInsets.all(ShioriSpace.s4),
+    return Padding(
+      padding: const EdgeInsets.all(2),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(child: ShioriSkeleton.box(radius: ShioriShape.cover)),
-          SizedBox(height: ShioriSpace.s8),
+          const Expanded(child: ShioriSkeleton.box(radius: ShioriShape.cover)),
+          if (withTitle) const SizedBox(height: ShioriSpace.s8),
           // Stands in for the title line under the cover.
-          FractionallySizedBox(
-            alignment: AlignmentDirectional.centerStart,
-            widthFactor: 0.72,
-            child: ShioriSkeleton.line(),
-          ),
+          if (withTitle)
+            const FractionallySizedBox(
+              alignment: AlignmentDirectional.centerStart,
+              widthFactor: 0.72,
+              child: ShioriSkeleton.line(),
+            ),
         ],
       ),
     );

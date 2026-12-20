@@ -8,8 +8,13 @@
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
-  // Forward protocol activations to the matching running executable.
-  if (SendAppLinkToInstance()) {
+  auto command_line_arguments = GetCommandLineArguments();
+  // app_links reports success even for an unrecognized path when another
+  // window exists. If forwarding a file fails, launch it with its own argv.
+  const bool file = command_line_arguments.size() == 1 &&
+                    IsShellFilePath(command_line_arguments.front());
+  if (file ? ForwardFileToInstance(command_line_arguments.front())
+           : SendAppLinkToInstance()) {
     return EXIT_SUCCESS;
   }
 
@@ -24,9 +29,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
-
-  std::vector<std::string> command_line_arguments =
-      GetCommandLineArguments();
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 

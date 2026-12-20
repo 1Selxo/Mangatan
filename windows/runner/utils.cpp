@@ -4,6 +4,7 @@
 #include <io.h>
 #include <stdio.h>
 #include <windows.h>
+#include <shellapi.h>
 
 #include <iostream>
 
@@ -60,5 +61,50 @@ std::string Utf8FromUtf16(const wchar_t* utf16_string) {
   if (converted_length == 0) {
     return std::string();
   }
+  // WideCharToMultiByte includes the terminator when input length is -1.
+  utf8_string.pop_back();
   return utf8_string;
+}
+
+bool IsShellFilePath(const std::string& path) {
+  // Explorer passes the same plain path for Open With and a default app.
+  // Leave protocol activations to app_links.
+  const bool drive = path.size() >= 3 && path[1] == ':' &&
+                     (path[2] == '\\' || path[2] == '/');
+  return drive || path.rfind("\\\\", 0) == 0;
+}
+
+bool ForwardFileToInstance(const std::string& path) {
+  std::wstring self(32768, L'\0');
+  const DWORD size = GetModuleFileNameW(nullptr, self.data(),
+                                        static_cast<DWORD>(self.size()));
+  if (!size || size >= self.size()) return false;
+  HWND window = nullptr;
+  while ((window = FindWindowExW(nullptr, window, L"FLUTTER_RUNNER_WIN32_WINDOW",
+                                  nullptr)) != nullptr) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) continue;
+    std::wstring executable(32768, L'\0');
+    DWORD length = static_cast<DWORD>(executable.size());
+    const BOOL found = QueryFullProcessImageNameW(
+        process, 0, executable.data(), &length);
+    CloseHandle(process);
+    if (!found || _wcsicmp(self.c_str(), executable.c_str()) != 0) continue;
+
+    COPYDATASTRUCT data{};
+    data.dwData = kOpenVideoMessage;
+    data.cbData = static_cast<DWORD>(path.size());
+    data.lpData = const_cast<char*>(path.data());
+    DWORD_PTR accepted = 0;
+    if (SendMessageTimeoutW(window, WM_COPYDATA, 0,
+                            reinterpret_cast<LPARAM>(&data), SMTO_ABORTIFHUNG,
+                            3000, &accepted) && accepted == TRUE) {
+      if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+      SetForegroundWindow(window);
+      return true;
+    }
+  }
+  return false;
 }

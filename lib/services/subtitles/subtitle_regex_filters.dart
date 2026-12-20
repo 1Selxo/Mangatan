@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:mangayomi/modules/reader_common/subtitle_cues.dart';
 import 'package:mangayomi/services/mining/mining_preferences.dart';
 
 class SubtitleRegexFilterOptions {
@@ -22,6 +23,11 @@ class SubtitleRegexFilterOptions {
   final bool customRegexEnabled;
   final String customRegexPattern;
 
+  bool get invalidPattern =>
+      customRegexEnabled &&
+      customRegexPattern.trim().isNotEmpty &&
+      _compiledCustomPattern(customRegexPattern) == null;
+
   bool get enabled =>
       removeSpeakerNames ||
       mergeMultiline ||
@@ -29,7 +35,9 @@ class SubtitleRegexFilterOptions {
       removeUppercaseLines ||
       removeMusicSymbols ||
       removeCurlyBracedText ||
-      (customRegexEnabled && customRegexPattern.trim().isNotEmpty);
+      (customRegexEnabled &&
+          customRegexPattern.trim().isNotEmpty &&
+          !invalidPattern);
 
   SubtitleRegexFilterOptions copyWith({
     bool? removeSpeakerNames,
@@ -120,9 +128,8 @@ final _curlyBracedTextPattern = RegExp(r'\{[^{}\n]*\}');
 final _musicSymbolPattern = RegExp(r'[♪♫♬♩♭♯#~〜～]+');
 final _lineBreakPattern = RegExp(r'\r?\n');
 final _inlineWhitespacePattern = RegExp(r'[ \t]+');
-final _subtitlePunctuationPattern = RegExp(
-  r'[\[\]{}()♪♫♬♩♭♯#~〜～:;,.!?…\-–—―－]',
-);
+final _letterOrDigit = RegExp(r'[\p{L}\p{Nd}]', unicode: true);
+final _leadingFlags = RegExp(r'^\(\?([ims]+)\)');
 
 // Subtitles are filtered on every rebuild; keep the user's pattern compiled.
 String? _customPatternSource;
@@ -132,7 +139,16 @@ RegExp? _compiledCustomPattern(String source) {
   if (source != _customPatternSource) {
     _customPatternSource = source;
     try {
-      _customPattern = RegExp(source, multiLine: true);
+      // Kotlin accepts leading mode switches such as (?i) for ignoring case.
+      final prefix = _leadingFlags.firstMatch(source);
+      final flags = prefix?.group(1) ?? '';
+      _customPattern = RegExp(
+        source.substring(prefix?.end ?? 0),
+        multiLine: true,
+        caseSensitive: !flags.contains('i'),
+        dotAll: flags.contains('s'),
+        unicode: true,
+      );
     } on FormatException {
       // Preserve subtitles when a custom pattern is temporarily invalid.
       _customPattern = null;
@@ -176,10 +192,12 @@ String applySubtitleRegexFilters(
         (line) =>
             line.isNotEmpty &&
             (!options.removeUppercaseLines || !_isAllUppercase(line)),
-      )
-      .where((line) => line.runes.any(_isLetterOrDigit))
-      .toList(growable: false);
-  return lines.join(options.mergeMultiline ? ' ' : '\n');
+      );
+  if (options.mergeMultiline) {
+    final merged = lines.join(' ');
+    return _letterOrDigit.hasMatch(merged) ? merged : '';
+  }
+  return lines.where(_letterOrDigit.hasMatch).join('\n');
 }
 
 bool _isAllUppercase(String line) {
@@ -191,11 +209,27 @@ bool _isAllUppercase(String line) {
       letters.every((character) => character == character.toUpperCase());
 }
 
-bool _isLetterOrDigit(int rune) {
-  final character = String.fromCharCode(rune);
-  if (rune >= 0x30 && rune <= 0x39) return true;
-  if (character.toUpperCase() != character.toLowerCase()) return true;
-  return rune > 0x7f &&
-      character.trim().isNotEmpty &&
-      !_subtitlePunctuationPattern.hasMatch(character);
+/// Keep the source index and timestamps so seeking and mining use the
+/// original timing even if a filter hides entire cues.
+List<AnimeSubtitleCue> filterSubtitleCues(
+  List<AnimeSubtitleCue> cues,
+  SubtitleRegexFilterOptions options,
+) {
+  if (!options.enabled) return cues;
+  final result = <AnimeSubtitleCue>[];
+  for (final cue in cues) {
+    final text = applySubtitleRegexFilters(cue.text, options);
+    if (text.isEmpty) continue;
+    result.add(
+      text == cue.text
+          ? cue
+          : AnimeSubtitleCue(
+              index: cue.index,
+              text: text,
+              start: cue.start,
+              end: cue.end,
+            ),
+    );
+  }
+  return result;
 }

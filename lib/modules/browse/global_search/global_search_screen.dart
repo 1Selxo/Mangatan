@@ -218,6 +218,7 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
     };
 
     return ShioriEmptyState(
+      kaomoji: '(・_・;)',
       icon: Symbols.extension_off_rounded,
       title: message,
       message: hint,

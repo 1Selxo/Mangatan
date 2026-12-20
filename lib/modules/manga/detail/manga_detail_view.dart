@@ -3,6 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:shiori/shiori.dart';
+import 'package:mangayomi/modules/main_view/nav_groups.dart'
+    show libraryRouteFor;
+import 'package:mangayomi/modules/manga/detail/widgets/detail_genre_chip.dart';
+import 'package:mangayomi/modules/manga/detail/widgets/detail_header_action.dart';
+import 'package:mangayomi/modules/widgets/cover_hero.dart';
 import 'package:mangayomi/services/perf/perf_metrics.dart';
 import 'package:mangayomi/modules/manga/detail/tv/tv_anime_detail_view.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
@@ -193,13 +199,13 @@ class _DetailActions extends ConsumerWidget {
   }
 
   Widget _strip(BuildContext context, List<_DetailAction> actions) {
-    final outline = context.primaryColor.withValues(alpha: 0.35);
+    final outline = Theme.of(context).colorScheme.outline;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Container(
         decoration: BoxDecoration(
           border: Border.all(color: outline),
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(ShioriShape.pill),
         ),
         clipBehavior: Clip.antiAlias,
         child: IntrinsicHeight(
@@ -848,7 +854,7 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                               SliverPadding(
                                 padding: const EdgeInsets.only(
                                   top: 0,
-                                  bottom: 60,
+                                  bottom: 88,
                                 ),
                                 sliver: SuperSliverList.builder(
                                   itemCount: chapters.length + 1,
@@ -1650,21 +1656,25 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                   child: Row(
                     children: [
                       _coverCard(),
-                      Expanded(child: _titles()),
+                      Expanded(
+                        child: Padding(
+                          padding: EdgeInsetsDirectional.only(
+                            end: isLocalArchive ? 48 : 16,
+                          ),
+                          child: _titles(),
+                        ),
+                      ),
                     ],
                   ),
                 ),
                 if (isLocalArchive)
-                  Positioned(
-                    top: 0,
-                    right: 0,
+                  PositionedDirectional(
+                    top: 8,
+                    end: 4,
                     child: IconButton(
-                      onPressed: () {
-                        _editLocalArchiveInfos();
-                      },
-                      icon: const CircleAvatar(
-                        child: Icon(Icons.edit_outlined),
-                      ),
+                      tooltip: l10n.edit,
+                      onPressed: _editLocalArchiveInfos,
+                      icon: const Icon(Symbols.edit_rounded),
                     ),
                   ),
               ],
@@ -1677,7 +1687,10 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                 children: [
                   if (widget.manga!.description != null)
                     Padding(
-                      padding: const EdgeInsets.all(8.0),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 8,
+                      ),
                       child: ReadMoreWidget(
                         text: widget.manga!.description!,
                         onChanged: (value) {
@@ -1687,164 +1700,19 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                         },
                       ),
                     ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: _genres.isEmpty
-                        ? const SizedBox(height: 30)
-                        : _expanded || context.isTablet
-                        ? Wrap(
-                            children: [
-                              for (var i = 0; i < _genres.length; i++)
-                                Padding(
-                                  padding: const EdgeInsets.only(
-                                    left: 2,
-                                    right: 2,
-                                    bottom: 5,
-                                  ),
-                                  child: SizedBox(
-                                    height: 30,
-                                    child: PopupMenuButton(
-                                      popUpAnimationStyle: popupAnimationStyle,
-                                      itemBuilder: (context) {
-                                        return [
-                                          // 48 rather than 40: these are the
-                                          // only two menu rows in the app that
-                                          // set their own height, and 40 is
-                                          // under the minimum target on both
-                                          // Material and Apple.
-                                          PopupMenuItem<int>(
-                                            height: 48,
-                                            value: 0,
-                                            child: Text(
-                                              context.l10n.genre_search_library,
-                                            ),
-                                          ),
-                                          PopupMenuItem<int>(
-                                            height: 48,
-                                            value: 1,
-                                            child: Text(
-                                              context.l10n.genre_search_source,
-                                            ),
-                                          ),
-                                        ];
-                                      },
-                                      onSelected: (value) async {
-                                        final source = getSource(
-                                          widget.manga!.lang!,
-                                          widget.manga!.source!,
-                                          widget.manga!.sourceId,
-                                        );
-                                        if (source == null) {
-                                          botToast(l10n.source_not_added);
-                                          return;
-                                        }
-                                        if (value == 0) {
-                                          final genre = _genres[i];
-                                          switch (widget.manga!.itemType) {
-                                            case ItemType.manga:
-                                              context.pushReplacement(
-                                                '/MangaLibrary',
-                                                extra: genre,
-                                              );
-                                              break;
-                                            case ItemType.anime:
-                                              context.pushReplacement(
-                                                '/AnimeLibrary',
-                                                extra: genre,
-                                              );
-                                              break;
-                                            case ItemType.novel:
-                                              context.pushReplacement(
-                                                '/NovelLibrary',
-                                                extra: genre,
-                                              );
-                                              break;
-                                          }
-                                        } else {
-                                          context.pushReplacement(
-                                            '/mangaHome',
-                                            extra: (source, false),
-                                          );
-                                        }
-                                      },
-                                      child: ElevatedButton(
-                                        style: ElevatedButton.styleFrom(
-                                          elevation: 0,
-                                          backgroundColor: Colors.grey
-                                              .withValues(alpha: 0.2),
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius: BorderRadius.circular(
-                                              5,
-                                            ),
-                                          ),
-                                        ),
-                                        onPressed: null,
-                                        child: Text(
-                                          _genres[i],
-                                          style: TextStyle(
-                                            // 11 is the chip step. 11.5 is not
-                                            // on the scale and renders
-                                            // inconsistently across platforms.
-                                            fontSize: 11,
-                                            // The theme already answers this;
-                                            // picking black or white by hand
-                                            // ignores the palette.
-                                            color: context.textColor,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          )
-                        : SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.start,
-                              children: [
-                                for (var i = 0; i < _genres.length; i++)
-                                  Padding(
-                                    padding: const EdgeInsets.only(
-                                      left: 2,
-                                      right: 2,
-                                      bottom: 5,
-                                    ),
-                                    child: SizedBox(
-                                      height: 30,
-                                      child: ElevatedButton(
-                                        style: ElevatedButton.styleFrom(
-                                          elevation: 0,
-                                          backgroundColor: Colors.grey
-                                              .withValues(alpha: 0.2),
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius: BorderRadius.circular(
-                                              5,
-                                            ),
-                                          ),
-                                        ),
-                                        onPressed: () {},
-                                        child: Text(
-                                          _genres[i],
-                                          style: TextStyle(
-                                            // 11 is the chip step. 11.5 is not
-                                            // on the scale and renders
-                                            // inconsistently across platforms.
-                                            fontSize: 11,
-                                            // The theme already answers this;
-                                            // picking black or white by hand
-                                            // ignores the palette.
-                                            color: context.textColor,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                              ],
+                  if (_genres.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: _expanded || context.isTablet
+                          ? Wrap(children: _genres.map(_genreChip).toList())
+                          : SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: _genres.map(_genreChip).toList(),
+                              ),
                             ),
-                          ),
-                  ),
-                  const SizedBox(height: 15),
+                    ),
+                  const SizedBox(height: 12),
                   _DetailActions(manga: widget.manga!),
                   const SizedBox(height: 15),
                   if (!context.isTablet)
@@ -1942,6 +1810,32 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
     );
   }
 
+  Widget _genreChip(String genre) {
+    final manga = widget.manga!;
+    return DetailGenreChip(
+      label: genre,
+      libraryLabel: context.l10n.genre_search_library,
+      sourceLabel: context.l10n.genre_search_source,
+      onSelected: (choice) {
+        if (choice == 0) {
+          context.go(
+            libraryRouteFor(manga.itemType),
+            extra: LibrarySearch(genre),
+          );
+          return;
+        }
+        final source = getSource(manga.lang!, manga.source!, manga.sourceId);
+        if (source == null) {
+          botToast(context.l10n.source_not_added);
+          return;
+        }
+        ref.read(isLongPressedStateProvider.notifier).update(false);
+        ref.read(chaptersListStateProvider.notifier).clear();
+        context.push('/mangaHomeGenre', extra: (source, genre));
+      },
+    );
+  }
+
   Widget _coverCard() {
     final imageProvider = widget.manga!.customCoverImage != null
         ? MemoryImage(widget.manga!.customCoverImage as Uint8List)
@@ -1962,20 +1856,32 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                     ),
                   ),
           );
+    final cover = ClipRRect(
+      borderRadius: BorderRadius.circular(ShioriShape.cover),
+      child: ColoredBox(
+        color: context.shiori.color.ink2,
+        child: Image(
+          image: imageProvider,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) =>
+              const Center(child: Icon(Symbols.image_rounded)),
+        ),
+      ),
+    );
+    final id = widget.manga!.id;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 20),
-      child: GestureDetector(
-        onTap: () {
-          _openImage(imageProvider);
-        },
-        child: SizedBox(
-          width: 100,
-          height: 150,
-          child: Container(
-            decoration: BoxDecoration(
-              borderRadius: const BorderRadius.all(Radius.circular(5)),
-              image: DecorationImage(image: imageProvider, fit: BoxFit.cover),
-            ),
+      padding: const EdgeInsets.all(16),
+      child: Semantics(
+        label: widget.manga!.name,
+        button: true,
+        child: GestureDetector(
+          onTap: () => _openImage(imageProvider),
+          child: SizedBox(
+            width: 100,
+            height: 100 / coverAspect,
+            child: id == null
+                ? cover
+                : Hero(tag: coverHeroTag(id), child: cover),
           ),
         ),
       ),
@@ -1992,69 +1898,60 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
           style: Theme.of(context).textTheme.titleLarge
               ?.copyWith(fontWeight: FontWeight.w500),
         ),
+        const SizedBox(height: 4),
         widget.titleDescription!,
       ],
     );
   }
 
   Widget _actionFavouriteAndWebview() {
+    final manga = widget.manga!;
+    final l10n = context.l10n;
     return Container(
       color: Theme.of(context).scaffoldBackgroundColor,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Expanded(child: widget.action!),
-          if (!isLocalArchive) Expanded(child: _smartUpdateDays()),
+          if (!isLocalArchive)
+            Expanded(
+              child: DetailHeaderAction(
+                icon: Symbols.hourglass_rounded,
+                label: manga.smartUpdateDays != null
+                    ? l10n.every_n_days(manga.smartUpdateDays!)
+                    : l10n.update_interval_unknown,
+                onPressed: () =>
+                    context.push('/calendarScreen', extra: manga.itemType),
+              ),
+            ),
           _action(),
           if (!isLocalArchive)
             Expanded(
-              child: SizedBox(
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-                    elevation: 0,
-                  ),
-                  onPressed: () async {
-                    final manga = widget.manga!;
-
-                    final source = getSource(
-                      widget.manga!.lang!,
-                      widget.manga!.source!,
-                      widget.manga!.sourceId,
-                    );
-                    if (source == null) return;
-                    final url = await getMangaWebViewUrl(
-                      ref,
-                      source: source,
-                      manga: manga,
-                    );
-                    if (!mounted) return;
-
-                    Map<String, dynamic> data = {
+              child: DetailHeaderAction(
+                icon: Symbols.public_rounded,
+                label: l10n.webview,
+                onPressed: () async {
+                  final source = getSource(
+                    manga.lang!,
+                    manga.source!,
+                    manga.sourceId,
+                  );
+                  if (source == null) return;
+                  final url = await getMangaWebViewUrl(
+                    ref,
+                    source: source,
+                    manga: manga,
+                  );
+                  if (!mounted) return;
+                  context.push(
+                    '/mangawebview',
+                    extra: <String, dynamic>{
                       'url': url,
                       'sourceId': source.id.toString(),
                       'title': manga.name!,
-                    };
-                    context.push("/mangawebview", extra: data);
-                  },
-                  child: Column(
-                    children: [
-                      Icon(
-                        Icons.public,
-                        size: 20,
-                        color: context.secondaryColor,
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        context.l10n.webview,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: context.secondaryColor,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                    },
+                  );
+                },
               ),
             ),
         ],
@@ -2062,84 +1959,29 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
     );
   }
 
-  Widget _smartUpdateDays() {
-    return SizedBox(
-      child: ElevatedButton(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-          elevation: 0,
-        ),
-        onPressed: () =>
-            context.push("/calendarScreen", extra: widget.manga!.itemType),
-        child: Column(
-          children: [
-            Icon(
-              Icons.hourglass_empty,
-              size: 20,
-              color: context.secondaryColor,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              widget.manga?.smartUpdateDays != null
-                  ? context.l10n.every_n_days(widget.manga!.smartUpdateDays!)
-                  : context.l10n.update_interval_unknown,
-              style: TextStyle(fontSize: 11, color: context.secondaryColor),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Tracker button
   Widget _action() {
     return StreamBuilder(
       stream: trackRepository.watchAllWithSyncId(),
       builder: (context, snapshot) {
-        List<TrackPreference>? entries = snapshot.hasData ? snapshot.data! : [];
-        if (entries.isEmpty) {
-          return SizedBox.shrink();
-        }
+        final entries = snapshot.data ?? const <TrackPreference>[];
+        if (entries.isEmpty) return const SizedBox.shrink();
         return Expanded(
-          child: ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-              elevation: 0,
-            ),
-            onPressed: () {
-              _trackingDraggableMenu(entries);
+          child: StreamBuilder(
+            stream: trackRepository.watchByMangaId(widget.manga!.id!),
+            builder: (context, snapshot) {
+              final count = snapshot.data?.length ?? 0;
+              final l10n = context.l10n;
+              return DetailHeaderAction(
+                active: count > 0,
+                icon: count > 0 ? Symbols.done_rounded : Symbols.sync_rounded,
+                label: count == 0
+                    ? l10n.tracking
+                    : count == 1
+                    ? l10n.one_tracker
+                    : l10n.n_tracker(count),
+                onPressed: () => _trackingDraggableMenu(entries),
+              );
             },
-            child: StreamBuilder(
-              stream: trackRepository.watchByMangaId(widget.manga!.id!),
-              builder: (context, snapshot) {
-                final l10n = l10nLocalizations(context)!;
-                List<Track>? trackRes = snapshot.hasData ? snapshot.data : [];
-                bool isNotEmpty = trackRes!.isNotEmpty;
-                Color color = isNotEmpty
-                    ? context.primaryColor
-                    : context.secondaryColor;
-                return Column(
-                  children: [
-                    Icon(
-                      isNotEmpty ? Icons.done_rounded : Icons.sync_outlined,
-                      size: 20,
-                      color: color,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      isNotEmpty
-                          ? trackRes.length == 1
-                                ? l10n.one_tracker
-                                : l10n.n_tracker(trackRes.length)
-                          : l10n.tracking,
-                      style: TextStyle(fontSize: 11, color: color),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
-                );
-              },
-            ),
           ),
         );
       },

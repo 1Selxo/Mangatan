@@ -213,16 +213,22 @@ class LibraryBadgeWidget extends ConsumerWidget {
     }
 
     final c = context.shiori.color;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      spacing: 2,
-      children: [
-        if (hasLocal) EntryBadgeChip(label: context.l10n.local),
-        if (downloadCount > 0)
-          EntryBadgeChip(label: downloadCount.toString(), tone: c.downloaded),
-        if (unreadCount > 0)
-          EntryBadgeChip(label: unreadCount.toString(), tone: c.unread),
-      ],
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(ShioriShape.badge),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (hasLocal) EntryBadgeChip(label: context.l10n.local, joined: true),
+          if (downloadCount > 0)
+            EntryBadgeChip(
+              label: '$downloadCount',
+              tone: c.downloaded,
+              joined: true,
+            ),
+          if (unreadCount > 0)
+            EntryBadgeChip(label: '$unreadCount', tone: c.unread, joined: true),
+        ],
+      ),
     );
   }
 }

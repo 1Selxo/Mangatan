@@ -34,8 +34,12 @@ class SubtitleSettingsState extends _$SubtitleSettingsState {
             (s?.fontSize != null && (s!.fontSize! > 0 && s.fontSize! < 200))
             ? s.fontSize!
             : 45,
+        fontWeight: s?.fontWeight,
+        position: s?.position ?? 0,
         useBold: s?.useBold ?? true,
         useItalic: s?.useItalic ?? false,
+        outlineThickness: s?.outlineThickness,
+        shadowThickness: s?.shadowThickness ?? 0,
         textColorA: isValidColor(s?.textColorA) ? s!.textColorA! : 255,
         textColorR: isValidColor(s?.textColorR) ? s!.textColorR! : 255,
         textColorG: isValidColor(s?.textColorG) ? s!.textColorG! : 255,
@@ -66,10 +70,14 @@ class SubtitleSettingsState extends _$SubtitleSettingsState {
 
   void set(PlayerSubtitleSettings value, bool end) {
     int clampColor(int? v, int def) => (v ?? def).clamp(0, 255);
-    state = PlayerSubtitleSettings(
+    final next = PlayerSubtitleSettings(
       fontSize: (value.fontSize ?? 45).clamp(5, 150),
+      fontWeight: value.fontWeight?.clamp(100, 900),
+      position: value.position ?? 0,
       useBold: value.useBold ?? true,
       useItalic: value.useItalic ?? false,
+      outlineThickness: value.outlineThickness?.clamp(0, 8).toDouble(),
+      shadowThickness: (value.shadowThickness ?? 0).clamp(0, 12).toDouble(),
       textColorA: clampColor(value.textColorA, 255),
       textColorR: clampColor(value.textColorR, 255),
       textColorG: clampColor(value.textColorG, 255),
@@ -84,8 +92,9 @@ class SubtitleSettingsState extends _$SubtitleSettingsState {
       backgroundColorB: clampColor(value.backgroundColorB, 0),
       overrideAssSubtitles: value.overrideAssSubtitles ?? false,
     );
+    state = next;
     if (end) {
-      settingsRepository.update((s) => s.playerSubtitleSettings = state);
+      settingsRepository.update((s) => s.playerSubtitleSettings = next);
     }
   }
 

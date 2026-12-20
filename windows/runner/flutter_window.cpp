@@ -1,6 +1,9 @@
 #include "flutter_window.h"
 
 #include <optional>
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+#include "utils.h"
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -51,6 +54,26 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_COPYDATA && lparam && flutter_controller_) {
+    const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+    if (data->dwData == kOpenVideoMessage) {
+      if (!data->lpData || !data->cbData || data->cbData > 4 * 32768) {
+        return FALSE;
+      }
+      const auto* bytes = static_cast<const char*>(data->lpData);
+      if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes,
+                               static_cast<int>(data->cbData), nullptr, 0)) {
+        return FALSE;
+      }
+      flutter::MethodChannel<flutter::EncodableValue> channel(
+          flutter_controller_->engine()->messenger(), "mangatan/open_video",
+          &flutter::StandardMethodCodec::GetInstance());
+      channel.InvokeMethod("open", std::make_unique<flutter::EncodableValue>(
+                                       std::string(bytes, data->cbData)));
+      return TRUE;
+    }
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

@@ -63,25 +63,14 @@ class MainMobileBottomNavigation extends StatelessWidget {
     return SizedBox(
       width: context.width(1),
       height: height,
-      child: NavigationBarTheme(
-        data: NavigationBarThemeData(
-          labelTextStyle: const WidgetStatePropertyAll(
-            TextStyle(overflow: TextOverflow.ellipsis),
-          ),
-          backgroundColor: Theme.of(context).colorScheme.surfaceContainer,
-          indicatorShape: const StadiumBorder(),
-          indicatorColor: Theme.of(context).colorScheme.secondaryContainer,
-          elevation: 0,
-        ),
-        child: NavigationBar(
-          animationDuration: ShioriMotion.exitSlow,
-          selectedIndex: currentIndex,
-          labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-          destinations: buildNavigationWidgetsMobile(ref, dest, context),
-          onDestinationSelected: (newIndex) {
-            onDestinationSelected(dest[newIndex]);
-          },
-        ),
+      child: NavigationBar(
+        animationDuration: ShioriMotion.exitSlow,
+        selectedIndex: currentIndex,
+        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+        destinations: buildNavigationWidgetsMobile(ref, dest, context),
+        onDestinationSelected: (newIndex) {
+          onDestinationSelected(dest[newIndex]);
+        },
       ),
     );
   }

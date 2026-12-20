@@ -1,5 +1,16 @@
 import Cocoa
 import FlutterMacOS
+import app_links
+
+// app_links forwards URL schemes but deliberately skips Finder documents.
+private final class VideoDocumentHandler: NSObject, FlutterAppLifecycleDelegate {
+  func handleOpen(_ urls: [URL]) -> Bool {
+    for url in urls where url.isFileURL {
+      AppLinks.shared.handleLink(link: url.absoluteString)
+    }
+    return false
+  }
+}
 
 private final class ReaderFlutterViewController: FlutterViewController {
   private var pagedWheelOwner: String?
@@ -60,12 +71,16 @@ private final class ReaderFlutterViewController: FlutterViewController {
 }
 
 class MainFlutterWindow: NSWindow {
+  private let videoDocuments = VideoDocumentHandler()
+
   override func awakeFromNib() {
     let flutterViewController = ReaderFlutterViewController()
     let windowFrame = self.frame
     self.contentViewController = flutterViewController
     self.setFrame(windowFrame, display: true)
 
+    flutterViewController.registrar(forPlugin: "VideoDocumentHandler")
+      .addApplicationDelegate(videoDocuments)
     RegisterGeneratedPlugins(registry: flutterViewController)
     flutterViewController.configurePagedWheelChannel()
     AppleVisionOcrPlugin.register(

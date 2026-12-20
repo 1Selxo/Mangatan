@@ -79,7 +79,7 @@ class _DesktopControllerWidgetState
   final bottomButtonBarMargin = const EdgeInsets.only(left: 16.0, right: 8.0);
   final GlobalKey _subtitleOverlayKey = GlobalKey();
   final GlobalKey _seekBarKey = GlobalKey();
-  double _subtitleBottomInset = 24;
+  double _seekBarInset = 0;
   bool _subtitleAnchorUpdateScheduled = false;
 
   final List<StreamSubscription> subscriptions = [];
@@ -149,32 +149,29 @@ class _DesktopControllerWidgetState
     setState(() => mount = false);
   }
 
-  void onHover() {
-    setState(() {
-      mount = true;
-      visible = true;
-      cursorVisible = true;
-    });
-
+  void _onPointerMoved() {
     _timer?.cancel();
-    _timer = Timer(controlsHoverDuration, () {
-      if (mounted) {
-        setState(() {
-          visible = false;
-          cursorVisible = false;
-        });
-      }
-    });
+    if (!cursorVisible) setState(() => cursorVisible = true);
+    // Let the pointer reach a word before revealing the timeline. Entering
+    // the subtitle's separate MouseRegion cancels the pending reveal.
+    if (!visible &&
+        widget.subtitleMiningContextBuilder != null &&
+        widget.videoController.player.state.subtitle.any(
+          (line) => line.trim().isNotEmpty,
+        )) {
+      _timer = Timer(const Duration(milliseconds: 180), _showControls);
+    } else {
+      _showControls();
+    }
   }
 
-  void onEnter() {
-    setState(() {
-      mount = true;
-      visible = true;
-      cursorVisible = true;
-    });
-
-    _timer?.cancel();
+  void _showControls() {
+    if (!visible) {
+      setState(() {
+        mount = true;
+        visible = true;
+      });
+    }
     _timer = Timer(controlsHoverDuration, () {
       if (mounted) {
         setState(() {
@@ -212,8 +209,8 @@ class _DesktopControllerWidgetState
         playerHeight: overlay.size.height,
         seekBarTop: seekBarTop,
       );
-      if ((inset - _subtitleBottomInset).abs() > 0.5) {
-        setState(() => _subtitleBottomInset = inset);
+      if ((inset - _seekBarInset).abs() > 0.5) {
+        setState(() => _seekBarInset = inset);
       }
     });
   }
@@ -420,8 +417,8 @@ class _DesktopControllerWidgetState
                   }
                 },
                 child: MouseRegion(
-                  onHover: (_) => onHover(),
-                  onEnter: (_) => onEnter(),
+                  onHover: (_) => _onPointerMoved(),
+                  onEnter: (_) => _onPointerMoved(),
                   onExit: (_) => onExit(),
                   cursor: cursorVisible
                       ? SystemMouseCursors.basic
@@ -653,11 +650,13 @@ class _DesktopControllerWidgetState
                       16,
                       0,
                       16,
-                      _subtitleBottomInset,
+                      subtitleBottomInset(
+                        seekBarInset: mount ? _seekBarInset : 0,
+                        position: subtitleSettings.position ?? 0,
+                      ),
                     ),
                   ),
                   paintSubtitle: true,
-                  verticalOffset: (subtitleSettings.position ?? 0).toDouble(),
                   miningContextBuilder: widget.subtitleMiningContextBuilder,
                   lookupProfileBuilder: widget.subtitleLookupProfileBuilder,
                 ),

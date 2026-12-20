@@ -3,8 +3,6 @@ import 'package:cupertino_ui/cupertino_ui.dart'
     show CupertinoPageTransitionsBuilder;
 import 'package:material_ui/material_ui.dart';
 
-import 'alphas.dart';
-import 'components/tab_indicator.dart';
 import 'page_transitions.dart';
 import 'tokens.dart';
 
@@ -16,10 +14,9 @@ import 'tokens.dart';
 const _subThemes = FlexSubThemesData(
   blendOnLevel: 10,
   thinBorderWidth: 2.0,
-  unselectedToggleIsColored: true,
+  unselectedToggleIsColored: false,
   inputDecoratorRadius: ShioriShape.card,
-  // Material chips are filters and choices, which Shiori draws as pills.
-  chipRadius: ShioriShape.pill,
+  chipRadius: ShioriSpace.s8,
   cardRadius: ShioriShape.card,
   popupMenuRadius: ShioriShape.card,
   menuRadius: ShioriShape.card,
@@ -33,11 +30,9 @@ const _subThemes = FlexSubThemesData(
 
 /// Builds the app's theme for one brightness.
 ///
-/// [colors] is the user's palette. With [tintSurfaces] off, the Shiori
-/// default, it only drives the accent roles and every surface comes from
-/// [ShioriNeutrals]; [blendLevel] then has nothing to blend and is ignored.
-/// With it on, the palette colours the surfaces too, at [blendLevel], as the
-/// app did before Shiori.
+/// Use the complete Material [palette] when available. Legacy palettes
+/// provide [colors] for the accents and use neutral surfaces. Opting into
+/// tinted surfaces derives the surfaces from the accents in either case.
 ///
 /// Either way the theme carries [ShioriTokens], so `context.shiori` always
 /// works. The font is set to [fontFamily] if provided, otherwise
@@ -45,11 +40,13 @@ const _subThemes = FlexSubThemesData(
 ThemeData buildShioriTheme({
   required Brightness brightness,
   required FlexSchemeColor colors,
+  ColorScheme? palette,
   required bool tintSurfaces,
   required int blendLevel,
   required ShioriDensity density,
   bool pureBlack = false,
   String? fontFamily,
+  List<String>? fontFamilyFallback,
 }) {
   final resolvedFontFamily = fontFamily ?? shioriFontFamily;
   final light = brightness == Brightness.light;
@@ -84,14 +81,14 @@ ThemeData buildShioriTheme({
             useMaterial3: true,
             fontFamily: resolvedFontFamily,
           );
-    return _withTokens(theme, density, resolvedFontFamily);
+    return _withTokens(theme, density, resolvedFontFamily, fontFamilyFallback);
   }
 
   final neutrals = ShioriNeutrals.of(brightness, pureBlack: pure);
   // The palette's full Material 3 scheme, so primary, secondary, tertiary
   // and their containers are exactly what the palette produces; only the
   // surface roles are swapped for the neutral ramp.
-  final paletteScheme = light
+  late final paletteScheme = light
       ? FlexColorScheme.light(
           colors: colors,
           useMaterial3: true,
@@ -102,13 +99,25 @@ ThemeData buildShioriTheme({
           useMaterial3: true,
           useMaterial3ErrorColors: true,
         ).toScheme;
-  final scheme = neutrals.applyTo(paletteScheme);
+  final scheme = palette == null
+      ? neutrals.applyTo(paletteScheme)
+      : pure
+      ? palette.copyWith(
+          surface: Colors.black,
+          onSurface: Colors.white,
+          surfaceContainerLowest: const Color(0xFF0C0C0C),
+          surfaceContainerLow: const Color(0xFF0C0C0C),
+          surfaceContainer: const Color(0xFF0C0C0C),
+          surfaceContainerHigh: const Color(0xFF131313),
+          surfaceContainerHighest: const Color(0xFF1B1B1B),
+        )
+      : palette;
 
   final theme = light
       ? FlexThemeData.light(
           colorScheme: scheme,
           blendLevel: 0,
-          scaffoldBackground: neutrals.ground,
+          scaffoldBackground: scheme.surface,
           appBarOpacity: 0.00,
           subThemesData: _subThemes,
           useMaterial3ErrorColors: true,
@@ -119,7 +128,7 @@ ThemeData buildShioriTheme({
       : FlexThemeData.dark(
           colorScheme: scheme,
           blendLevel: 0,
-          scaffoldBackground: neutrals.ground,
+          scaffoldBackground: scheme.surface,
           appBarOpacity: 0.00,
           subThemesData: _subThemes,
           useMaterial3ErrorColors: true,
@@ -127,37 +136,82 @@ ThemeData buildShioriTheme({
           useMaterial3: true,
           fontFamily: resolvedFontFamily,
         );
-  return _withTokens(theme, density, resolvedFontFamily);
+  // FlexColorScheme infers some on-colors from brightness. Keep the port's
+  // explicit foregrounds for badges, buttons and navigation indicators.
+  return _withTokens(
+    palette == null ? theme : theme.copyWith(colorScheme: scheme),
+    density,
+    resolvedFontFamily,
+    fontFamilyFallback,
+  );
 }
 
 ThemeData _withTokens(
   ThemeData theme,
   ShioriDensity density,
   String fontFamily,
+  List<String>? fontFamilyFallback,
 ) {
   final colors = ShioriColors.fromScheme(
     theme.colorScheme,
     ground: theme.scaffoldBackgroundColor,
   );
-  final text = ShioriType.scaled(density.typeScale, fontFamily: fontFamily);
+  final tokens = ShioriTokens(
+    color: colors,
+    density: density,
+    fontFamily: fontFamily,
+    fontFamilyFallback: fontFamilyFallback,
+  );
+  final text = tokens.text;
+  final scheme = theme.colorScheme;
+  final label = text.meta.copyWith(overflow: TextOverflow.ellipsis);
   return theme.copyWith(
     textTheme: _materialTextTheme(theme.textTheme, text),
-    // App bars title a screen in the section size: the screen's own large
-    // title, where it has one, is set in the content.
-    // A rule between rows is a hairline, as everywhere Shiori draws one;
-    // Material's default is a full-strength outline.
-    dividerColor: colors.hairline,
-    dividerTheme: DividerThemeData(color: colors.hairline, thickness: 0.5),
+    dividerColor: scheme.outlineVariant,
+    dividerTheme: DividerThemeData(color: scheme.outlineVariant, thickness: 1),
     appBarTheme: theme.appBarTheme.copyWith(
-      titleTextStyle: text.section.copyWith(color: colors.fg),
+      centerTitle: false,
+      titleSpacing: 16,
+      backgroundColor: scheme.surface,
+      foregroundColor: scheme.onSurface,
+      surfaceTintColor: scheme.primary,
+      titleTextStyle: text.screenTitle.copyWith(color: colors.fg),
+      elevation: 0,
+      scrolledUnderElevation: 3,
     ),
-    // A floating action is the screen's main one: the accent, as a primary
-    // button, read on it with onAccent and round as a pill. Material's own
-    // primary container drew it a darker shade than every other button.
-    // Every page moves on Shiori's shared axis, the same on every platform,
-    // so a screen opened from More moves as one opened from the library.
-    // Pages move on Material's shared axis, as Mihon's do, everywhere but
-    // Apple, which keeps Cupertino's and its edge swipe back.
+    navigationBarTheme: NavigationBarThemeData(
+      height: 80,
+      backgroundColor: scheme.surfaceContainer,
+      indicatorColor: scheme.secondaryContainer,
+      indicatorShape: const StadiumBorder(),
+      elevation: 0,
+      labelTextStyle: WidgetStateProperty.resolveWith(
+        (states) => states.contains(WidgetState.selected)
+            ? label.copyWith(color: colors.fg, fontWeight: FontWeight.w600)
+            : label.copyWith(color: colors.fgMuted),
+      ),
+      iconTheme: WidgetStateProperty.resolveWith(
+        (states) => IconThemeData(
+          size: 24,
+          color: states.contains(WidgetState.selected)
+              ? scheme.onSecondaryContainer
+              : colors.fgMuted,
+        ),
+      ),
+    ),
+    navigationRailTheme: NavigationRailThemeData(
+      backgroundColor: scheme.surfaceContainer,
+      indicatorShape: const StadiumBorder(),
+      indicatorColor: scheme.secondaryContainer,
+      selectedLabelTextStyle: label.copyWith(
+        color: colors.fg,
+        fontWeight: FontWeight.w600,
+      ),
+      unselectedLabelTextStyle: label.copyWith(color: colors.fgMuted),
+      selectedIconTheme: IconThemeData(color: scheme.onSecondaryContainer),
+      unselectedIconTheme: IconThemeData(color: colors.fgMuted),
+    ),
+    // Keep platform back gestures on iOS and macOS.
     pageTransitionsTheme: const PageTransitionsTheme(
       builders: {
         TargetPlatform.android: ShioriPageTransitionsBuilder(),
@@ -169,57 +223,40 @@ ThemeData _withTokens(
       },
     ),
     floatingActionButtonTheme: FloatingActionButtonThemeData(
-      backgroundColor: colors.accent,
-      foregroundColor: colors.onAccent,
-      extendedTextStyle: text.row.copyWith(fontWeight: FontWeight.w700),
-      shape: const StadiumBorder(),
+      backgroundColor: scheme.primaryContainer,
+      foregroundColor: scheme.onPrimaryContainer,
+      extendedTextStyle: text.row,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      elevation: 3,
     ),
-    // Tabs, the second level of switching under a segmented control: the
-    // current one on a pill tinted with the accent and set in accent ink,
-    // the rest muted, no rule across the width. The pill follows a swipe
-    // between pages as the underline did.
     tabBarTheme: TabBarThemeData(
       labelColor: colors.accentInk,
       unselectedLabelColor: colors.fgMuted,
-      labelStyle: text.row.copyWith(fontWeight: FontWeight.w700),
-      unselectedLabelStyle: text.row.copyWith(fontWeight: FontWeight.w500),
+      labelStyle: text.row,
+      unselectedLabelStyle: text.row,
       indicatorSize: TabBarIndicatorSize.label,
-      dividerColor: Colors.transparent,
-      // TabBar wraps each tab in an Expanded InkWell without a rectCallback,
-      // so a non-transparent overlayColor would paint across the entire half-
-      // or third-screen cell. Instead, suppress the full-cell highlight and
-      // paint the press feedback via ShioriTabSplashFactory strictly inside
-      // the indicator's pill bounds.
-      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-      splashFactory: ShioriTabSplashFactory(
-        color: colors.fg.withValues(alpha: Alphas.tint),
-        height: 32 * density.typeScale,
-      ),
-      splashBorderRadius: BorderRadius.circular(ShioriShape.pill),
-      indicator: ShioriTabIndicator(
-        color: colors.accent.withValues(alpha: Alphas.accentTint),
-        height: 32 * density.typeScale,
+      dividerColor: scheme.outlineVariant,
+      indicator: UnderlineTabIndicator(
+        borderSide: BorderSide(width: 3, color: colors.accentInk),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(3)),
       ),
     ),
-    // Rows, the bulk of every settings screen: a title in the body size, a
-    // muted caption under it, icons that step back from the text.
     listTileTheme: ListTileThemeData(
-      titleTextStyle: text.body.copyWith(
-        color: colors.fg,
-        fontWeight: FontWeight.w500,
-        height: 1.3,
+      titleTextStyle: text.body.copyWith(color: colors.fg),
+      subtitleTextStyle: text.row.copyWith(
+        color: colors.fgMuted,
+        fontWeight: FontWeight.w400,
       ),
-      subtitleTextStyle: text.meta.copyWith(color: colors.fgMuted),
       leadingAndTrailingTextStyle: text.meta.copyWith(color: colors.fgMuted),
       iconColor: colors.fgMuted,
       selectedColor: colors.accentInk,
+      selectedTileColor: scheme.secondaryContainer,
       minTileHeight: density.rowHeight,
+      minLeadingWidth: 24,
+      horizontalTitleGap: ShioriSpace.s16,
       contentPadding: const EdgeInsets.symmetric(horizontal: ShioriSpace.s16),
     ),
-    extensions: [
-      ...theme.extensions.values,
-      ShioriTokens(color: colors, density: density, fontFamily: fontFamily),
-    ],
+    extensions: [...theme.extensions.values, tokens],
   );
 }
 
@@ -235,16 +272,14 @@ TextTheme _materialTextTheme(TextTheme base, ShioriType t) {
         letterSpacing: role.letterSpacing,
       );
   return base.copyWith(
-    headlineLarge: onto(base.headlineLarge, t.screenTitle),
-    headlineMedium: onto(base.headlineMedium, t.screenTitle),
     headlineSmall: onto(base.headlineSmall, t.seriesTitle),
-    titleLarge: onto(base.titleLarge, t.seriesTitle, weight: FontWeight.w700),
-    titleMedium: onto(base.titleMedium, t.section, weight: FontWeight.w600),
+    titleLarge: onto(base.titleLarge, t.screenTitle),
+    titleMedium: onto(base.titleMedium, t.section),
     titleSmall: onto(base.titleSmall, t.row),
     bodyLarge: onto(base.bodyLarge, t.body),
     bodyMedium: onto(base.bodyMedium, t.row, weight: FontWeight.w400),
     bodySmall: onto(base.bodySmall, t.meta, weight: FontWeight.w400),
-    labelLarge: onto(base.labelLarge, t.row, weight: FontWeight.w600),
+    labelLarge: onto(base.labelLarge, t.row),
     labelMedium: onto(base.labelMedium, t.meta),
     labelSmall: onto(base.labelSmall, t.badge, weight: FontWeight.w600),
   );

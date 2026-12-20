@@ -42,59 +42,69 @@ class ShioriSegmentedControl<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = context.shiori;
-    final c = tokens.color;
+    final scheme = Theme.of(context).colorScheme;
     final motion = ShioriMotion.of(context, ShioriMotion.fast);
     final index = segments.indexWhere((s) => s.value == selected);
     final count = segments.length;
-    return Container(
-      padding: const EdgeInsets.all(ShioriSpace.s4 - 1),
-      decoration: BoxDecoration(
-        color: c.ink2,
-        borderRadius: BorderRadius.circular(ShioriShape.pill),
-      ),
-      child: Stack(
-        children: [
-          // One pill that slides from the segment left to the one picked.
-          // Each segment fading its own fill in and out went through a dark
-          // flash, transparent being black with no opacity.
-          if (index >= 0)
-            Positioned.fill(
-              child: AnimatedAlign(
-                duration: motion,
-                curve: ShioriMotion.standardCurve,
-                alignment: AlignmentDirectional(
-                  count == 1 ? 0 : -1 + 2 * index / (count - 1),
-                  0,
-                ),
-                child: FractionallySizedBox(
-                  widthFactor: 1 / count,
-                  heightFactor: 1,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: c.ink3,
-                      borderRadius: BorderRadius.circular(ShioriShape.pill),
+    return Center(
+      heightFactor: 1,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: Material(
+          type: MaterialType.transparency,
+          clipBehavior: Clip.antiAlias,
+          shape: StadiumBorder(side: BorderSide(color: scheme.outline)),
+          child: Stack(
+            children: [
+              if (index >= 0)
+                Positioned.fill(
+                  child: AnimatedAlign(
+                    duration: motion,
+                    curve: ShioriMotion.standardCurve,
+                    alignment: AlignmentDirectional(
+                      count == 1 ? 0 : -1 + 2 * index / (count - 1),
+                      0,
+                    ),
+                    child: FractionallySizedBox(
+                      widthFactor: 1 / count,
+                      heightFactor: 1,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: scheme.secondaryContainer,
+                        ),
+                      ),
                     ),
                   ),
                 ),
+              Row(
+                children: [
+                  for (final (i, segment) in segments.indexed)
+                    Expanded(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          border: i == 0
+                              ? null
+                              : BorderDirectional(
+                                  start: BorderSide(color: scheme.outline),
+                                ),
+                        ),
+                        child: _Segment(
+                          segment: segment,
+                          selected: segment.value == selected,
+                          motion: motion,
+                          onTap: () {
+                            if (segment.value != selected) {
+                              onSelected(segment.value);
+                            }
+                          },
+                        ),
+                      ),
+                    ),
+                ],
               ),
-            ),
-          Row(
-            children: [
-              for (final segment in segments)
-                Expanded(
-                  child: _Segment(
-                    segment: segment,
-                    selected: segment.value == selected,
-                    motion: motion,
-                    onTap: () {
-                      if (segment.value != selected) onSelected(segment.value);
-                    },
-                  ),
-                ),
             ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -116,10 +126,8 @@ class _Segment<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.shiori;
-    final c = tokens.color;
-    final fg = selected ? c.fg : c.fgMuted;
-    // The track's own padding takes the rest of the target height.
-    final height = tokens.density.minTarget - (ShioriSpace.s4 - 1) * 2;
+    final scheme = Theme.of(context).colorScheme;
+    final fg = selected ? scheme.onSecondaryContainer : scheme.onSurface;
     return Semantics(
       button: true,
       selected: selected,
@@ -128,10 +136,8 @@ class _Segment<T> extends StatelessWidget {
         type: MaterialType.transparency,
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(ShioriShape.pill),
-          // The pill behind is the control's, sliding between segments.
           child: Container(
-            height: height,
+            height: tokens.density.minTarget,
             padding: const EdgeInsets.symmetric(horizontal: ShioriSpace.s8),
             alignment: Alignment.center,
             child: Row(
@@ -141,7 +147,7 @@ class _Segment<T> extends StatelessWidget {
                 if (segment.icon != null)
                   Icon(
                     segment.icon,
-                    size: tokens.scaled(16),
+                    size: tokens.scaled(18),
                     fill: selected ? 1 : 0,
                     color: fg,
                   ),
@@ -151,7 +157,7 @@ class _Segment<T> extends StatelessWidget {
                     curve: ShioriMotion.standardCurve,
                     style: tokens.text.row.copyWith(
                       color: fg,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                     ),
                     child: Text(
                       segment.label,

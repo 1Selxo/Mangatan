@@ -14,7 +14,8 @@ Media playbackMedia(
   Duration? start,
   bool? windows,
 }) {
-  if (!isLocal) {
+  // media_kit opens Android document-provider grants as file descriptors.
+  if (!isLocal || resource.startsWith('content://')) {
     return Media(resource, httpHeaders: httpHeaders, start: start);
   }
 

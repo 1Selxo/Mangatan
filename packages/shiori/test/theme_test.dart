@@ -268,12 +268,11 @@ void main() {
       expect(tokens.groupLabel.fontSize, tokens.text.overline.fontSize);
     });
 
-    test('a divider is a hairline', () {
+    test('dividers use the outline variant', () {
       final theme = build(Brightness.dark);
-      final tokens = theme.extension<ShioriTokens>()!;
-      expect(theme.dividerTheme.color, tokens.color.hairline);
-      expect(theme.dividerTheme.thickness, 0.5);
-      expect(theme.dividerColor, tokens.color.hairline);
+      expect(theme.dividerTheme.color, theme.colorScheme.outlineVariant);
+      expect(theme.dividerTheme.thickness, 1);
+      expect(theme.dividerColor, theme.colorScheme.outlineVariant);
     });
 
     test('pages move on Shiori\'s axis, Apple keeps Cupertino\'s', () {
@@ -290,17 +289,15 @@ void main() {
       }
     });
 
-    test('tabs mark the current one with an accent pill', () {
+    test('tabs underline the current label with the accent', () {
       final theme = build(Brightness.dark);
       final tokens = theme.extension<ShioriTokens>()!;
       expect(theme.tabBarTheme.labelColor, tokens.color.accentInk);
       expect(theme.tabBarTheme.unselectedLabelColor, tokens.color.fgMuted);
-      expect(theme.tabBarTheme.dividerColor, Colors.transparent);
-      final indicator = theme.tabBarTheme.indicator! as ShioriTabIndicator;
-      expect(
-        indicator.color,
-        tokens.color.accent.withValues(alpha: Alphas.accentTint),
-      );
+      expect(theme.tabBarTheme.dividerColor, theme.colorScheme.outlineVariant);
+      final indicator = theme.tabBarTheme.indicator! as UnderlineTabIndicator;
+      expect(indicator.borderSide.color, tokens.color.accentInk);
+      expect(indicator.borderSide.width, 3);
     });
   });
 
@@ -311,7 +308,10 @@ void main() {
       expect(theme.textTheme.bodyLarge!.fontSize, t.body.fontSize);
       expect(theme.textTheme.bodySmall!.fontSize, t.meta.fontSize);
       expect(theme.textTheme.headlineSmall!.fontSize, t.seriesTitle.fontSize);
-      expect(theme.appBarTheme.titleTextStyle!.fontSize, t.section.fontSize);
+      expect(
+        theme.appBarTheme.titleTextStyle!.fontSize,
+        t.screenTitle.fontSize,
+      );
       expect(theme.textTheme.bodyLarge!.fontFamily, shioriFontFamily);
     }
   });

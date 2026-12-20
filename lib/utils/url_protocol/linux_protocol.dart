@@ -2,11 +2,14 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
+import 'package:mangayomi/services/external_video.dart' show videoMimeTypes;
 
 import './protocol.dart';
 
-typedef LinuxProtocolProcessRunner =
-    ProcessResult Function(String executable, List<String> arguments);
+typedef LinuxProtocolProcessRunner = ProcessResult Function(
+  String executable,
+  List<String> arguments,
+);
 
 /// Registers a custom URL scheme for the current Linux user.
 ///
@@ -383,16 +386,23 @@ class LinuxProtocolHandler extends ProtocolHandler {
   }) {
     final normalizedScheme = normalizeScheme(scheme);
     final command = buildExecCommand(executable, arguments);
+    // Standalone tarballs have no package-managed desktop file. Advertise
+    // video support on the app's entry only, never on a temporary OAuth one.
+    final player = normalizedScheme == _appScheme;
+    final types = [
+      mimeTypeForScheme(normalizedScheme),
+      if (player) ...videoMimeTypes,
+    ];
     return '''[Desktop Entry]
 Version=1.5
 Type=Application
-Name=Mangatan URL Handler
-NoDisplay=true
+Name=${player ? 'Mangatan' : 'Mangatan URL Handler'}
+NoDisplay=${!player}
 Terminal=false
 $_ownerKey=$persistentOwnerValue
 $_schemeKey=$normalizedScheme
 Exec=$command
-MimeType=${mimeTypeForScheme(normalizedScheme)};
+MimeType=${types.join(';')};
 ''';
   }
 

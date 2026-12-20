@@ -34,7 +34,6 @@ class CustomSubtitleView extends ConsumerStatefulWidget {
   /// on a cue.
   final Future<DictionaryProfile> Function()? lookupProfileBuilder;
   final bool paintSubtitle;
-  final double verticalOffset;
 
   const CustomSubtitleView({
     super.key,
@@ -43,7 +42,6 @@ class CustomSubtitleView extends ConsumerStatefulWidget {
     this.miningContextBuilder,
     this.lookupProfileBuilder,
     this.paintSubtitle = true,
-    this.verticalOffset = 0,
   });
 
   @override
@@ -163,7 +161,13 @@ class _CustomSubtitleViewState extends ConsumerState<CustomSubtitleView> {
   }
 
   void _filtersChanged() {
-    if (mounted) setState(_clearHighlight);
+    if (!mounted) return;
+    // Filtering changes glyph offsets even while playback is paused.
+    _dismissHoverLookup(resume: true);
+    _hoverPrefetches.clear();
+    _lookupProfile = null;
+    _glyphBoxes = null;
+    setState(_clearHighlight);
   }
 
   bool get _desktopHoverEnabled =>
@@ -496,6 +500,9 @@ class _CustomSubtitleViewState extends ConsumerState<CustomSubtitleView> {
       }
       if (!_subtitleHovered && !_popupHovered) {
         _dismissHoverLookup(resume: true);
+        if (mounted && padding != widget.configuration.padding) {
+          setState(() => padding = widget.configuration.padding);
+        }
       }
     });
   }
@@ -562,7 +569,11 @@ class _CustomSubtitleViewState extends ConsumerState<CustomSubtitleView> {
     subtitle = widget.controller.player.state.subtitle;
     style = widget.configuration.style;
     textAlign = widget.configuration.textAlign;
-    padding = widget.configuration.padding;
+    // Keep the text under the pointer and the popup on its original anchor
+    // when the controls fade during a lookup.
+    if (!_subtitleHovered && _hoverPopup == null && _highlightStart < 0) {
+      padding = widget.configuration.padding;
+    }
     return LayoutBuilder(
       builder: (context, constraints) {
         final nr = constraints.maxWidth * constraints.maxHeight;
@@ -602,54 +613,51 @@ class _CustomSubtitleViewState extends ConsumerState<CustomSubtitleView> {
           duration: duration,
           child: Align(
             alignment: Alignment.bottomCenter,
-            child: Transform.translate(
-              offset: subtitleOffsetForPosition(widget.verticalOffset),
-              child:
-                  subtitleText.trim().isEmpty ||
-                      widget.miningContextBuilder == null
-                  ? text
-                  : MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      onEnter: (_) {
-                        if (_desktopHoverEnabled) _subtitleHovered = true;
+            child:
+                subtitleText.trim().isEmpty ||
+                    widget.miningContextBuilder == null
+                ? text
+                : MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    onEnter: (_) {
+                      if (_desktopHoverEnabled) _subtitleHovered = true;
+                    },
+                    onHover: (event) {
+                      if (_desktopHoverEnabled) {
+                        _handleSubtitleHover(
+                          context: context,
+                          globalPosition: event.position,
+                          subtitleText: subtitleText,
+                        );
+                      } else {
+                        _clearHighlightIfNeeded();
+                      }
+                    },
+                    onExit: (_) {
+                      if (_desktopHoverEnabled) {
+                        _subtitleHovered = false;
+                        _popupAim.reset();
+                        _scheduleHoverDismiss();
+                      } else {
+                        _clearHighlightIfNeeded();
+                      }
+                    },
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTapDown: (_) => _clearHighlightIfNeeded(),
+                      onTapUp: (details) {
+                        _hoverLookupTimer?.cancel();
+                        unawaited(
+                          _showLookupAtPosition(
+                            context,
+                            details.globalPosition,
+                            subtitleText,
+                          ),
+                        );
                       },
-                      onHover: (event) {
-                        if (_desktopHoverEnabled) {
-                          _handleSubtitleHover(
-                            context: context,
-                            globalPosition: event.position,
-                            subtitleText: subtitleText,
-                          );
-                        } else {
-                          _clearHighlightIfNeeded();
-                        }
-                      },
-                      onExit: (_) {
-                        if (_desktopHoverEnabled) {
-                          _subtitleHovered = false;
-                          _popupAim.reset();
-                          _scheduleHoverDismiss();
-                        } else {
-                          _clearHighlightIfNeeded();
-                        }
-                      },
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onTapDown: (_) => _clearHighlightIfNeeded(),
-                        onTapUp: (details) {
-                          _hoverLookupTimer?.cancel();
-                          unawaited(
-                            _showLookupAtPosition(
-                              context,
-                              details.globalPosition,
-                              subtitleText,
-                            ),
-                          );
-                        },
-                        child: text,
-                      ),
+                      child: text,
                     ),
-            ),
+                  ),
           ),
         );
       },
@@ -702,8 +710,13 @@ double subtitleBottomInsetForSeekBar({
   required double seekBarTop,
 }) => max(0, playerHeight - seekBarTop + _subtitleSeekBarClearance);
 
-/// Positive positions move subtitles up; negative positions move them down.
-Offset subtitleOffsetForPosition(double position) => Offset(0, -position);
+/// Reserve space for the timeline only while it is on screen. Using layout
+/// padding keeps the lookup hit area aligned with the text at lower positions.
+double subtitleBottomInset({
+  required double seekBarInset,
+  required int position,
+  double safeBottom = 0,
+}) => max(seekBarInset, safeBottom + max(0.0, 24.0 + position));
 
 @visibleForTesting
 ({String text, int start, int end}) subtitleLookupSelectionForTesting(

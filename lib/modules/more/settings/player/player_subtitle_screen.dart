@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/modules/anime/providers/state_provider.dart';
 import 'package:mangayomi/modules/anime/widgets/subtitle_view.dart';
+import 'package:mangayomi/modules/anime/widgets/subtitle_regex_panel.dart';
 import 'package:mangayomi/services/mining/mining_preferences.dart';
 
 class PlayerSubtitleScreen extends ConsumerStatefulWidget {
@@ -41,25 +42,24 @@ class _PlayerSubtitleScreenState extends ConsumerState<PlayerSubtitleScreen> {
   Future<void> _saveKey() async {
     await MiningPreferences.setJimakuApiKey(_apiKeyController.text);
     if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('Jimaku API key saved')));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Jimaku API key saved')));
   }
 
   void _updateAppearance(
     void Function(PlayerSubtitleSettings settings) update,
   ) {
-    final settings = ref.read(subtitleSettingsStateProvider);
+    final settings = PlayerSubtitleSettings.fromJson(
+      ref.read(subtitleSettingsStateProvider).toJson(),
+    );
     update(settings);
     ref.read(subtitleSettingsStateProvider.notifier).set(settings, true);
-    setState(() {});
   }
 
   void _resetAppearance() {
     ref
         .read(subtitleSettingsStateProvider.notifier)
         .set(PlayerSubtitleSettings(), true);
-    setState(() {});
   }
 
   @override
@@ -72,12 +72,9 @@ class _PlayerSubtitleScreenState extends ConsumerState<PlayerSubtitleScreen> {
   Widget build(BuildContext context) {
     final subtitleSettings = ref.watch(subtitleSettingsStateProvider);
     final fontSize = (subtitleSettings.fontSize ?? 45).clamp(12, 96);
-    final fontWeight =
-        subtitleSettings.fontWeight ??
-        ((subtitleSettings.useBold ?? true) ? 700 : 400);
-    final outlineThickness = effectiveSubtitleOutlineThickness(
-      subtitleSettings,
-    ).clamp(0, 8);
+    final fontWeight = subtitleFontWeight(subtitleSettings).value;
+    final outlineThickness = effectiveSubtitleOutlineThickness(subtitleSettings)
+        .clamp(0, 8);
     final shadowThickness = (subtitleSettings.shadowThickness ?? 0).clamp(
       0,
       12,
@@ -90,6 +87,16 @@ class _PlayerSubtitleScreenState extends ConsumerState<PlayerSubtitleScreen> {
           : ListView(
               padding: const EdgeInsets.symmetric(vertical: 12),
               children: [
+                ListTile(
+                  leading: const Icon(Icons.code),
+                  title: const Text('Subtitle regex'),
+                  subtitle: const Text(
+                    'Filter text, speaker names and music symbols',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => showSubtitleRegexPanel(context),
+                ),
+                const Divider(),
                 const _SettingsHeader('Subtitle appearance'),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
@@ -98,7 +105,8 @@ class _PlayerSubtitleScreenState extends ConsumerState<PlayerSubtitleScreen> {
                     alignment: Alignment.center,
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: Colors.black,
+                      // Keep the default black outline and shadow visible.
+                      color: Colors.grey.shade700,
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: SubtitleAppearancePreview(

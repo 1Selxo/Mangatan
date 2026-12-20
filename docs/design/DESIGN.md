@@ -1,10 +1,10 @@
 # Shiori
 
-The design system Mangayomi's Flutter UI is written against. Shiori (栞) is
-Japanese for a bookmark: the interface marks the page, it does not cover it.
-The content (covers, pages, video) has the colour and the room; the interface
-keeps calm neutrals, one accent, and the numbers a reader actually uses
-(unread, progress, chapter).
+Mangatan uses Shiori to provide a shared Flutter implementation of the
+[Komikku interface](https://github.com/komikku-app/komikku/tree/1cda457c90aa92fee885c73ecf4037641ca8e107).
+Phone layouts use a bottom navigation bar. Larger layouts use a scrollable
+rail. Mangatan retains media switching, configurable destinations, keyboard
+and remote focus, the optional floating bar, and platform back gestures.
 
 Code: the `shiori` package in `packages/shiori`, imported as
 `package:shiori/shiori.dart`. It holds the tokens (`src/tokens.dart`), the
@@ -41,25 +41,22 @@ app's `MaterialApp`.
 
 ## 2. Colour
 
-### 2.1 Neutrals, then the accent
+### 2.1 Palettes and surfaces
 
-Surfaces come from Shiori's own neutral ramp (`ShioriNeutrals`): an ink
-slightly biased towards blue in dark, a cool paper in light, and pure black on
-request. The user's palette, any entry in the FlexColorScheme catalogue,
-drives the **accent** roles only (primary, secondary, tertiary and their
-containers).
+The default is Komikku blue. The 19 fixed palettes in
+`lib/modules/more/settings/appearance/komikku_palettes.dart` map the
+[Compose theme colors](https://github.com/komikku-app/komikku/tree/1cda457c90aa92fee885c73ecf4037641ca8e107/app/src/main/java/eu/kanade/presentation/theme/colorscheme)
+to Flutter Material 3. See the [Komikku license](../licenses/komikku.txt)
+and [Catppuccin license](../licenses/catppuccin.txt). The selected palette
+supplies surface, content, accent and container colors. Pure black keeps
+slightly lighter surface containers for controls.
 
-That split is what makes contrast checkable: the neutrals are fixed, so their
-contrast is tested once (`packages/shiori/test/theme_test.dart`) instead of being left to
-whichever of 50+ palettes the reader picked.
-
-**Tinted surfaces.** Appearance → *Tint surfaces with the palette*
-(`Settings.tintSurfacesWithPalette`, off by default) brings back the pre-Shiori
-look: the palette colours the surfaces too, at the chosen blend level. The
-blend slider only shows while it is on, since there is nothing to blend into
-neutral surfaces. Code that reads `context.shiori.color` works in both modes;
-the roles map to whatever the surfaces are. Tinting changes colour only:
-component shapes come from `ShioriShape` in both modes.
+`ThemeAA` separates picker order from stored indices. Index 2, the old
+default, selects Komikku. The other existing FlexColorScheme indices stay
+in place and Blue delight remains available. Legacy palettes use
+`ShioriNeutrals` for their surfaces. Enabling **Tint surfaces with the
+palette** derives surfaces from the selected accents and blend level for
+either family of themes.
 
 ### 2.2 Roles
 
@@ -104,14 +101,13 @@ c.accentInk  // a word or an icon: the active filter, a bookmark, a group title
 
 ### 2.4 Status
 
-The app's subject matter, which had no names before Shiori. Each is a
-`ShioriStatus(background, foreground)` pair, fixed per brightness and
-independent of the accent, so "offline" means the same thing on every
-palette. Every pair clears 4.5:1 (tested).
+Each status has a `ShioriStatus(background, foreground)` pair. Unread
+counts use the palette's secondary color and download counts use its
+tertiary color. The foreground adjusts for contrast.
 
 | Status | Meaning |
 | --- | --- |
-| `unread` | unread count (on the accent) |
+| `unread` | unread count |
 | `downloaded` | stored on the device |
 | `read` | already read or watched |
 | `offline` | source or network unreachable |
@@ -150,15 +146,15 @@ typeface changes the experience.
 
 | Role | Size | Weight | Notes |
 | --- | --- | --- | --- |
-| `screenTitle` | 28 | 800 | tracking −2 % |
-| `seriesTitle` | 22 | 800 | tracking −1.5 % |
-| `section` | 17 | 700 | |
-| `card` | 14 | 600 | title under a cover |
-| `body` | 15 | 400 | line height 1.45 |
+| `screenTitle` | 22 | 400 | app bar title |
+| `seriesTitle` | 22 | 500 | series title |
+| `section` | 16 | 500 | |
+| `card` | 14 | 500 | title on or under a cover |
+| `body` | 16 | 400 | line height 1.5 |
 | `row` | 14 | 500 | main line of a list row |
 | `meta` | 12 | 500 | tabular figures |
-| `badge` | 11 | 800 | tabular figures |
-| `overline` | 11 | 700 | tracking +12 %, written in capitals |
+| `badge` | 12 | 600 | tabular figures |
+| `overline` | 14 | 500 | group heading |
 
 Sizes are multiplied by the density's `typeScale` (§ 7). Styles carry no
 colour: they inherit it, or take a `ShioriColors` role. Two are named for
@@ -166,8 +162,7 @@ what they do, since they recur on every settings screen:
 `context.shiori.caption` (meta in `fgMuted`, the line under a row's title)
 and `context.shiori.groupLabel` (the overline in the accent, the title of
 any group: settings, a language in the sources, a day in the history).
-`ShioriGroupLabel` sets it in capitals and marks it as a heading; a group
-never gets a label of its own making.
+`ShioriGroupLabel` preserves translated casing and marks it as a heading.
 
 Material's own text roles are mapped onto this scale by the theme, so a
 widget that still asks for `bodySmall` or `headlineSmall` gets a Shiori size
@@ -183,8 +178,8 @@ and weight at the current density:
 | `bodySmall`, `labelMedium` | `meta` |
 | `labelSmall` | `badge` (600) |
 
-App bars title a screen in `section`; list tiles set their title in `body`
-(500) and their subtitle in `caption`, at the density's row height.
+App bars use `screenTitle`. List tiles use `body` and a regular weight
+`row` subtitle, at the density's row height.
 
 ---
 
@@ -197,13 +192,15 @@ App bars title a screen in `section`; list tiles set their title in `body`
 | Token | Value | Use |
 | --- | --- | --- |
 | `ShioriShape.badge` | 4 | pills and badges |
-| `ShioriShape.cover` | 6 | covers |
+| `ShioriShape.cover` | 4 | covers |
 | `ShioriShape.card` | 12 | cards and fields |
-| `ShioriShape.sheet` | 20 | sheets and dialogs |
+| `ShioriShape.sheet` | 28 | sheets and dialogs |
 | `ShioriShape.pill` | 999 | buttons and navigation |
 
 **Covers** are 2:3 (`coverAspect`). The box is fixed and the image is cropped
-to fill it.
+to fill it. The library and source grids use a minimum cover width of 128,
+an outer inset of 8 and gaps of 4. A fixed column preference takes priority.
+TV preserves room for its focus ring and scale animation.
 
 **Elevation** is tonal: surfaces are told apart by `ink0`–`ink3`, not by
 shadows. Only two things cast a shadow: what floats over the content (the
@@ -301,15 +298,9 @@ its colour.
 tooltips and snack bars take their radius from the theme, so the Material
 widgets not yet replaced already have Shiori's shapes.
 
-**Switching, in two levels.** A screen that switches what it shows does it
-in at most two levels, each with one look. The first, the universe (the
-media, Updates or History), is a `ShioriSegmentedControl` across the width.
-The second, the pages of that universe (Sources and Extensions, the
-categories, a sheet's tabs), is a `TabBar` styled by the theme: the current
-tab in accent ink on a pill tinted with the accent (`ShioriTabIndicator`),
-the rest muted, no rule across the width. The pill follows a swipe between
-the pages. A count that waits behind a choice sits after its label, as a
-`ShioriBadge`.
+**Switching.** Media selectors use an outlined `ShioriSegmentedControl`
+up to 560 logical pixels wide. Categories, source tabs and settings sheets
+use a `TabBar` with a 3-pixel underline that follows the selected label.
 
 **The shared cover.** A library cover flies to the top of its detail page
 under `coverHeroTag(mangaId)` (`lib/modules/widgets/cover_hero.dart`). Only

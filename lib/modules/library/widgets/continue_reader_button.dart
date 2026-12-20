@@ -19,7 +19,13 @@ import 'package:shiori/shiori.dart';
 class ContinueReaderButton extends ConsumerWidget {
   final Manga entry;
 
-  const ContinueReaderButton({super.key, required this.entry});
+  final bool compact;
+
+  const ContinueReaderButton({
+    super.key,
+    required this.entry,
+    this.compact = false,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -32,14 +38,14 @@ class ContinueReaderButton extends ConsumerWidget {
     // chapter is resolved on tap — a live watch per grid cell made scrolling
     // large libraries churn dozens of query subscriptions.
     final tokens = context.shiori;
-    final c = tokens.color;
-    final size = tokens.scaled(32);
+    final scheme = Theme.of(context).colorScheme;
+    final size = tokens.scaled(compact ? 28 : 32);
     return Semantics(
       button: true,
       label: context.l10n.resume,
       child: Material(
-        color: c.accent,
-        shape: const CircleBorder(),
+        color: scheme.primaryContainer.withValues(alpha: .9),
+        borderRadius: BorderRadius.circular(ShioriSpace.s8),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () => _resume(context, ref),
@@ -48,8 +54,8 @@ class ContinueReaderButton extends ConsumerWidget {
             child: Icon(
               Symbols.play_arrow_rounded,
               fill: 1,
-              size: size * 0.6,
-              color: c.onAccent,
+              size: tokens.scaled(compact ? 16 : 20),
+              color: scheme.onPrimaryContainer,
             ),
           ),
         ),

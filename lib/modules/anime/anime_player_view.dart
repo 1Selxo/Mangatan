@@ -53,6 +53,8 @@ import 'package:mangayomi/modules/reader_common/widgets/btn_chapter_list_dialog.
 import 'package:mangayomi/modules/anime/widgets/mobile.dart';
 import 'package:mangayomi/modules/anime/widgets/subtitle_view.dart';
 import 'package:mangayomi/modules/anime/widgets/subtitle_setting_widget.dart';
+import 'package:mangayomi/modules/anime/widgets/subtitle_regex_panel.dart';
+import 'package:mangayomi/services/subtitles/subtitle_regex_filters.dart';
 import 'package:mangayomi/modules/anime/widgets/subtitle_cue_list.dart';
 import 'package:mangayomi/modules/anime/widgets/video_ocr_overlay.dart';
 import 'package:mangayomi/modules/mining/widgets/dictionary_lookup_popup.dart';
@@ -69,6 +71,7 @@ import 'package:mangayomi/providers/storage_provider.dart';
 import 'package:mangayomi/services/aniskip.dart';
 import 'package:mangayomi/services/mining/anime_sentence_audio_service.dart';
 import 'package:mangayomi/services/get_video_list.dart';
+import 'package:mangayomi/services/external_video.dart';
 import 'package:mangayomi/services/mining/jimaku_service.dart';
 import 'package:mangayomi/services/mining/dictionary_profile_resolver.dart';
 import 'package:mangayomi/services/mining/desktop_scene_capture.dart';
@@ -102,15 +105,23 @@ import 'package:mangayomi/repositories/manga_repository.dart';
 final Map<int, String> _sessionVideoStreamPreferences = {};
 
 class AnimePlayerView extends riv.ConsumerStatefulWidget {
-  final int episodeId;
-  const AnimePlayerView({super.key, required this.episodeId});
+  final int? episodeId;
+  final ExternalVideo? file;
+
+  const AnimePlayerView({super.key, required int this.episodeId}) : file = null;
+
+  const AnimePlayerView.file({super.key, required ExternalVideo video})
+    : episodeId = null,
+      file = video;
 
   @override
   riv.ConsumerState<AnimePlayerView> createState() => _AnimePlayerViewState();
 }
 
 class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
-  late final Chapter episode = chapterRepository.getById(widget.episodeId);
+  late final Chapter episode =
+      widget.file?.createEpisode() ??
+      chapterRepository.getById(widget.episodeId!);
   List<String> _infoHashList = [];
   bool desktopFullScreenPlayer = false;
   bool _episodeReplacementInProgress = false;
@@ -123,6 +134,7 @@ class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
     )) {
       unawaited(setFullScreen(value: false));
     }
+    unawaited(widget.file?.close());
     for (var infoHash in _infoHashList) {
       MTorrentServer().removeTorrent(infoHash);
     }
@@ -501,7 +513,23 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   final Map<int, Offset> _videoOcrGestureStarts = {};
   DateTime? _videoOcrGestureStartedAt;
   bool _videoOcrGestureCandidate = false;
-  List<AnimeSubtitleCue> _subtitleCues = const [];
+  List<AnimeSubtitleCue> _rawSubtitleCues = const [];
+  List<AnimeSubtitleCue>? _filteredSubtitleCues;
+  bool _hasParsedSubtitleTrack = false;
+
+  // A full track can have thousands of lines. Filter once per track or
+  // option change, and only when a consumer needs the list.
+  List<AnimeSubtitleCue> get _subtitleCues =>
+      _filteredSubtitleCues ??= filterSubtitleCues(
+        _rawSubtitleCues,
+        SubtitleRegexFilterState.options.value,
+      );
+
+  void _subtitleFiltersChanged() {
+    _filteredSubtitleCues = null;
+    if (_showSubtitleList) setState(() {});
+  }
+
   final Map<String, List<AnimeSubtitleCue>> _subtitleCuesByTitle = {};
   String _lastSubtitleHistoryText = '';
   int _nextSubtitleHistoryIndex = 0;
@@ -726,10 +754,10 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
         final text = _readMpvString(value);
         if (text == null) break;
         switch (text) {
-          case "n":
+          case "n" when _streamController.hasNextEpisode:
             pushToNewEpisode(context, _streamController.getNextEpisode());
             break;
-          case "p":
+          case "p" when _streamController.hasPreviousEpisode:
             pushToNewEpisode(context, _streamController.getPrevEpisode());
             break;
         }
@@ -1067,9 +1095,11 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     }
     if (!mounted) return;
     setState(() {
-      _subtitleCues = cues ?? const [];
+      _rawSubtitleCues = cues ?? const [];
+      _hasParsedSubtitleTrack = _rawSubtitleCues.isNotEmpty;
+      _filteredSubtitleCues = null;
       _lastSubtitleHistoryText = '';
-      _nextSubtitleHistoryIndex = _subtitleCues.length;
+      _nextSubtitleHistoryIndex = _rawSubtitleCues.length;
     });
   }
 
@@ -1081,7 +1111,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   }
 
   void _updateSubtitleHistory(List<String> lines) {
-    if (_subtitleCues.isNotEmpty) return;
+    if (_hasParsedSubtitleTrack) return;
     final text = lines
         .map((line) => line.trim())
         .where((line) => line.isNotEmpty)
@@ -1100,8 +1130,9 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     );
     if (mounted) {
       setState(() {
-        final updated = [..._subtitleCues, cue];
-        _subtitleCues = updated.length > 500
+        final updated = [..._rawSubtitleCues, cue];
+        _filteredSubtitleCues = null;
+        _rawSubtitleCues = updated.length > 500
             ? updated.sublist(updated.length - 500)
             : updated;
       });
@@ -1886,7 +1917,9 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
 
   Future<void> _snapSubtitleDelay({required bool next}) async {
     final platform = _player.platform;
-    if (platform is NativePlayer) {
+    if (platform is NativePlayer &&
+        !(_hasParsedSubtitleTrack &&
+            SubtitleRegexFilterState.options.value.enabled)) {
       try {
         await platform.command(['sub-step', next ? '1' : '-1']);
         final seconds = double.tryParse(
@@ -1937,6 +1970,8 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   void initState() {
     super.initState();
     _watchStopwatch.start();
+    SubtitleRegexFilterState.options.addListener(_subtitleFiltersChanged);
+    unawaited(SubtitleRegexFilterState.initialize());
     _controller = VideoController(
       _player,
       configuration: VideoControllerConfiguration(
@@ -2016,7 +2051,9 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     });
     unawaited(_initializePlayback());
     unawaited(_initCustomButton());
-    discordRpc?.showChapterDetails(ref, widget.episode);
+    if (widget.episode.id != null) {
+      discordRpc?.showChapterDetails(ref, widget.episode);
+    }
     _currentPosition.addListener(_updateRpcTimestamp);
     _subDelayController.addListener(_onSubDelayChanged);
     _subSpeedController.addListener(_onSubSpeedChanged);
@@ -2375,6 +2412,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   @override
   void dispose() {
     _mediaGeneration++;
+    SubtitleRegexFilterState.options.removeListener(_subtitleFiltersChanged);
     _stall?.cancel();
     _watchStopwatch.stop();
     _currentPosition.removeListener(_updateRpcTimestamp);
@@ -2617,12 +2655,14 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
               tabs: [
                 Tab(text: l10n.font),
                 Tab(text: l10n.color),
-                const Tab(text: 'Filters'),
+                const Tab(text: 'REGEX'),
               ],
               children: [
                 FontSettingWidget(hasSubtitleTrack: hasSubtitleTrack),
                 ColorSettingWidget(hasSubtitleTrack: hasSubtitleTrack),
-                const SubtitleFilterSettingWidget(),
+                SubtitleFilterSettingWidget(
+                  sample: _player.state.subtitle.join('\n'),
+                ),
               ],
               context: context,
               vsync: this,
@@ -2728,7 +2768,15 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         children: [
           Row(
             children: [
-              Text(context.l10n.subtitle_delay_text),
+              Expanded(child: Text(context.l10n.subtitle_delay_text)),
+              TextButton.icon(
+                onPressed: () => showSubtitleRegexPanel(
+                  context,
+                  sample: _player.state.subtitle.join('\n'),
+                ),
+                icon: const Icon(Icons.code),
+                label: const Text('REGEX'),
+              ),
               IconButton(
                 onPressed: () {
                   _subDelay = 0;
@@ -2750,7 +2798,8 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
               IconButton(
                 tooltip: 'Snap delay to previous subtitle',
                 onPressed:
-                    _subtitleCues.isEmpty && _player.platform is! NativePlayer
+                    _rawSubtitleCues.isEmpty &&
+                        _player.platform is! NativePlayer
                     ? null
                     : () => unawaited(_snapSubtitleDelay(next: false)),
                 icon: const Icon(Icons.skip_previous_rounded),
@@ -2786,7 +2835,8 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
               IconButton(
                 tooltip: 'Snap delay to next subtitle',
                 onPressed:
-                    _subtitleCues.isEmpty && _player.platform is! NativePlayer
+                    _rawSubtitleCues.isEmpty &&
+                        _player.platform is! NativePlayer
                     ? null
                     : () => unawaited(_snapSubtitleDelay(next: true)),
                 icon: const Icon(Icons.skip_next_rounded),
@@ -3151,10 +3201,10 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   String _subtitlePillLabel() {
     final track = _player.state.track.subtitle;
     if (track.id == 'no') {
-      return _subtitleCues.isNotEmpty ? 'On' : 'Off';
+      return _rawSubtitleCues.isNotEmpty ? 'On' : 'Off';
     }
     if (track.id == 'auto') {
-      return _subtitleCues.isNotEmpty ? 'On' : 'Auto';
+      return _rawSubtitleCues.isNotEmpty ? 'On' : 'Auto';
     }
     final short = shortTrackLabel(subtitleTrackLabel(track));
     return short.isNotEmpty ? short : 'On';
@@ -3218,7 +3268,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     // Mangatan's: move the subtitle delay so the line before or after
     // starts now.
     final snapButtons = [
-      if (_subtitleCues.isNotEmpty || _player.platform is NativePlayer) ...[
+      if (_rawSubtitleCues.isNotEmpty || _player.platform is NativePlayer) ...[
         IconButton(
           tooltip: 'Snap delay to previous subtitle',
           icon: const Icon(Icons.skip_previous_rounded),
@@ -3510,7 +3560,14 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
             start: compactPortrait ? 0 : ShioriSpace.s8,
             end: ShioriSpace.s8,
           ),
-          child: ChapterBarTitle(chapter: widget.episode, onImage: true),
+          child: widget.episode.id == null
+              ? Text(
+                  widget.episode.name!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.shiori.text.row.copyWith(color: Colors.white),
+                )
+              : ChapterBarTitle(chapter: widget.episode, onImage: true),
         ),
         wideActions: Row(
           mainAxisSize: MainAxisSize.min,
@@ -3545,7 +3602,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
               color: Colors.white,
               onPressed: toggleSubtitleList,
             ),
-            episodesButton(),
+            if (widget.episode.id != null) episodesButton(),
             shareButton(),
           ],
         ),
@@ -3556,7 +3613,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
             mainAxisSize: MainAxisSize.min,
             children: [
               videoOcrButton,
-              episodesButton(),
+              if (widget.episode.id != null) episodesButton(),
               shareButton(),
               PopupMenuButton<VoidCallback>(
                 tooltip: MaterialLocalizations.of(context).showMenuTooltip,
@@ -3793,6 +3850,10 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
                       ),
                     );
                   },
+                  onRegex: () => showSubtitleRegexPanel(
+                    context,
+                    sample: _player.state.subtitle.join('\n'),
+                  ),
                   onDismiss: () => setState(() => _showSubtitleList = false),
                 ),
               if (_videoOcrBytes case final imageBytes?)
@@ -4033,68 +4094,74 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
                       ),
                       Row(
                         children: [
-                          button(
-                            context.l10n.set_as_cover,
-                            Icons.image_outlined,
-                            () async {
-                              final imageBytes = await _player.screenshot(
-                                format: "image/png",
-                                includeLibassSubtitles: _includeSubtitles,
-                              );
-                              if (context.mounted) {
-                                final res = await showDialog(
-                                  context: context,
-                                  builder: (context) {
-                                    return AlertDialog(
-                                      content: Text(
-                                        context.l10n.use_this_as_cover_art,
-                                      ),
-                                      actions: [
-                                        Row(
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.end,
-                                          children: [
-                                            TextButton(
-                                              onPressed: () {
-                                                Navigator.pop(context);
-                                              },
-                                              child: Text(context.l10n.cancel),
-                                            ),
-                                            const SizedBox(width: 15),
-                                            TextButton(
-                                              onPressed: () {
-                                                final manga =
-                                                    episode.manga.value!;
-                                                mangaRepository.save(
-                                                  manga
-                                                    ..customCoverImage =
-                                                        imageBytes
-                                                            ?.getCoverImage,
-                                                );
-                                                if (context.mounted) {
-                                                  Navigator.pop(context, "ok");
-                                                }
-                                              },
-                                              child: Text(context.l10n.ok),
-                                            ),
-                                          ],
-                                        ),
-                                      ],
-                                    );
-                                  },
+                          if (episode.id != null)
+                            button(
+                              context.l10n.set_as_cover,
+                              Icons.image_outlined,
+                              () async {
+                                final imageBytes = await _player.screenshot(
+                                  format: "image/png",
+                                  includeLibassSubtitles: _includeSubtitles,
                                 );
-                                if (res != null &&
-                                    res == "ok" &&
-                                    context.mounted) {
-                                  Navigator.pop(context);
-                                  botToast(
-                                    context.l10n.cover_updated,
-                                    second: 3,
+                                if (context.mounted) {
+                                  final res = await showDialog(
+                                    context: context,
+                                    builder: (context) {
+                                      return AlertDialog(
+                                        content: Text(
+                                          context.l10n.use_this_as_cover_art,
+                                        ),
+                                        actions: [
+                                          Row(
+                                            mainAxisAlignment:
+                                                MainAxisAlignment.end,
+                                            children: [
+                                              TextButton(
+                                                onPressed: () {
+                                                  Navigator.pop(context);
+                                                },
+                                                child: Text(
+                                                  context.l10n.cancel,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 15),
+                                              TextButton(
+                                                onPressed: () {
+                                                  final manga =
+                                                      episode.manga.value!;
+                                                  mangaRepository.save(
+                                                    manga
+                                                      ..customCoverImage =
+                                                          imageBytes
+                                                              ?.getCoverImage,
+                                                  );
+                                                  if (context.mounted) {
+                                                    Navigator.pop(
+                                                      context,
+                                                      "ok",
+                                                    );
+                                                  }
+                                                },
+                                                child: Text(context.l10n.ok),
+                                              ),
+                                            ],
+                                          ),
+                                        ],
+                                      );
+                                    },
                                   );
+                                  if (res != null &&
+                                      res == "ok" &&
+                                      context.mounted) {
+                                    Navigator.pop(context);
+                                    botToast(
+                                      context.l10n.cover_updated,
+                                      second: 3,
+                                    );
+                                  }
                                 }
-                              }
-                            },
-                          ),
+                              },
+                            ),
                           button(
                             context.l10n.share,
                             Icons.share_outlined,

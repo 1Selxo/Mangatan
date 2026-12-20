@@ -1,3 +1,5 @@
+import 'package:shiori/shiori.dart';
+import 'package:mangayomi/modules/manga/detail/widgets/detail_header_action.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/eval/model/m_manga.dart';
@@ -13,7 +15,6 @@ import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/repositories/source_repository.dart';
 import 'package:mangayomi/services/get_detail.dart';
 import 'package:mangayomi/modules/mass_migration/services/mass_migration_service.dart';
-import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 import 'package:mangayomi/utils/constant.dart';
 import 'package:mangayomi/utils/error_toast.dart';
 import 'package:mangayomi/modules/manga/detail/manga_detail_view.dart';
@@ -299,63 +300,27 @@ class _MangaDetailsViewState extends ConsumerState<MangaDetailsView> {
           ],
         ),
         action: widget.manga.favorite!
-            ? SizedBox(
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-                    elevation: 0,
-                  ),
-                  onPressed: () async {
-                    final model = widget.manga;
-                    model.updateFavorite(false);
-                    model.dateAdded = 0;
-                    await mangaRepository.put(model);
-                  },
-                  // As in Mihon: a tap takes it out, a long press keeps it and
-                  // changes its categories.
-                  onLongPress: () => showCategorySelectionDialog(
-                    context: context,
-                    ref: ref,
-                    itemType: widget.manga.itemType,
-                    singleManga: widget.manga,
-                  ),
-                  child: Column(
-                    children: [
-                      const Icon(Icons.favorite, size: 20),
-                      const SizedBox(height: 4),
-                      Text(
-                        l10n.in_library,
-                        style: const TextStyle(fontSize: 11),
-                        textAlign: TextAlign.center,
-                      ),
-                    ],
-                  ),
+            ? DetailHeaderAction(
+                active: true,
+                icon: Symbols.favorite_rounded,
+                label: l10n.in_library,
+                onPressed: () async {
+                  final model = widget.manga;
+                  model.updateFavorite(false);
+                  model.dateAdded = 0;
+                  await mangaRepository.put(model);
+                },
+                onLongPress: () => showCategorySelectionDialog(
+                  context: context,
+                  ref: ref,
+                  itemType: widget.manga.itemType,
+                  singleManga: widget.manga,
                 ),
               )
-            : ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-                  elevation: 0,
-                ),
+            : DetailHeaderAction(
+                icon: Symbols.favorite_rounded,
+                label: l10n.add_to_library,
                 onPressed: () => _onAddToLibraryPressed(context),
-                child: Column(
-                  children: [
-                    Icon(
-                      Icons.favorite_border_rounded,
-                      size: 20,
-                      color: context.secondaryColor,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      l10n.add_to_library,
-                      style: TextStyle(
-                        color: context.secondaryColor,
-                        fontSize: 11,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
-                ),
               ),
         manga: widget.manga,
         isExtended: (value) {

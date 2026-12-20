@@ -11,11 +11,15 @@ class EntryBadgeChip extends StatelessWidget {
     required this.label,
     this.tone,
     this.strong = false,
+    this.joined = false,
   });
 
   final String label;
   final ShioriStatus? tone;
   final bool strong;
+
+  /// Adjacent badges share a single clipped outline.
+  final bool joined;
 
   /// The accent, filled: the tag that matters most on a row.
   static ShioriStatus accent(BuildContext context) {
@@ -35,7 +39,7 @@ class EntryBadgeChip extends StatelessWidget {
       ),
       decoration: BoxDecoration(
         color: tone.background,
-        borderRadius: BorderRadius.circular(ShioriShape.badge),
+        borderRadius: joined ? null : BorderRadius.circular(ShioriShape.badge),
       ),
       child: Text(
         label,

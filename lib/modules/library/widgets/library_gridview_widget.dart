@@ -55,7 +55,7 @@ class _LibraryGridViewWidgetState extends State<LibraryGridViewWidget> {
             : const <int>{};
         return GridViewWidget(
           gridSize: gridSize,
-          childAspectRatio: widget.isComfortableGrid ? 0.642 : 0.69,
+          titleBelowCover: widget.isComfortableGrid,
           itemCount: widget.entriesManga.length,
           itemBuilder: (context, index) {
             final entry = widget.entriesManga[index];
@@ -65,96 +65,103 @@ class _LibraryGridViewWidgetState extends State<LibraryGridViewWidget> {
             );
             return Consumer(
               builder: (context, ref, child) {
-                return Padding(
-                  padding: EdgeInsets.zero,
-                  child: CoverViewWidget(
-                    // On TV, make the first cover the content's focus target so the
-                    // d-pad reliably lands on the grid (not the app bar).
-                    autofocus: isTv && index == 0,
-                    heroTag: entry.id == null ? null : coverHeroTag(entry.id!),
-                    isLongPressed: widget.mangaIdsList.contains(entry.id),
+                final compact =
+                    !widget.isComfortableGrid && !widget.isCoverOnlyGrid;
+                final resume = widget.continueReaderBtn
+                    ? ContinueReaderButton(entry: entry, compact: compact)
+                    : null;
+                final source =
+                    widget.sourceBadge && (entry.source ?? '').isNotEmpty
+                    ? EntryBadgeChip(label: entry.source!)
+                    : null;
+                return CoverViewWidget(
+                  // On TV, make the first cover the content's focus target so the
+                  // d-pad reliably lands on the grid (not the app bar).
+                  autofocus: isTv && index == 0,
+                  heroTag: entry.id == null ? null : coverHeroTag(entry.id!),
+                  isLongPressed: widget.mangaIdsList.contains(entry.id),
+                  isComfortableGrid: widget.isComfortableGrid,
+                  bottomTextWidget: BottomTextWidget(
+                    maxLines: 2,
+                    text: entry.name!,
                     isComfortableGrid: widget.isComfortableGrid,
-                    bottomTextWidget: BottomTextWidget(
-                      maxLines: 2,
-                      text: entry.name!,
-                      isComfortableGrid: widget.isComfortableGrid,
-                    ),
-                    image: resolveCoverImage(entry, ref),
-                    onTap: () => onTapEntry(
-                      isLongPressed: ref.read(isLongPressedStateProvider),
-                      ref: ref,
-                      context: context,
-                      entry: entry,
-                    ),
-                    onLongPress: () => handleLongOrSecondaryTap(
-                      ref.read(isLongPressedStateProvider),
-                      ref,
-                      entry,
-                    ),
-                    onSecondaryTap: () => handleLongOrSecondaryTap(
-                      ref.read(isLongPressedStateProvider),
-                      ref,
-                      entry,
-                    ),
-                    children: [
-                      Stack(
+                  ),
+                  image: resolveCoverImage(entry, ref),
+                  onTap: () => onTapEntry(
+                    isLongPressed: ref.read(isLongPressedStateProvider),
+                    ref: ref,
+                    context: context,
+                    entry: entry,
+                  ),
+                  onLongPress: () => handleLongOrSecondaryTap(
+                    ref.read(isLongPressedStateProvider),
+                    ref,
+                    entry,
+                  ),
+                  onSecondaryTap: () => handleLongOrSecondaryTap(
+                    ref.read(isLongPressedStateProvider),
+                    ref,
+                    entry,
+                  ),
+                  children: [
+                    PositionedDirectional(
+                      top: ShioriSpace.s4,
+                      start: ShioriSpace.s4,
+                      end: ShioriSpace.s4,
+                      child: Row(
                         children: [
-                          // ── Top-left: Local + download count + unread count ──
-                          PositionedDirectional(
-                            top: ShioriSpace.s4,
-                            start: ShioriSpace.s4,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              spacing: 2,
-                              children: [
-                                if (isMissingEpub)
-                                  const EntryBadgeChip(
-                                    label: chimahonMissingEpubBadge,
+                          Expanded(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: AlignmentDirectional.centerStart,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                spacing: 2,
+                                children: [
+                                  if (isMissingEpub)
+                                    const EntryBadgeChip(
+                                      label: chimahonMissingEpubBadge,
+                                    ),
+                                  LibraryBadgeWidget(
+                                    entry: entry,
+                                    showLocal: widget.localSource,
+                                    showDownloaded: widget.downloadedChapter,
                                   ),
-                                LibraryBadgeWidget(
-                                  entry: entry,
-                                  showLocal: widget.localSource,
-                                  showDownloaded: widget.downloadedChapter,
-                                ),
-                              ],
-                            ),
-                          ),
-
-                          // ── Top-right: Language ──
-                          if (widget.language &&
-                              (entry.lang?.isNotEmpty ?? false))
-                            PositionedDirectional(
-                              top: ShioriSpace.s4,
-                              end: ShioriSpace.s4,
-                              child: EntryBadgeChip(
-                                label: entry.lang!.toUpperCase(),
+                                ],
                               ),
                             ),
+                          ),
+                          if (widget.language &&
+                              (entry.lang?.isNotEmpty ?? false))
+                            EntryBadgeChip(label: entry.lang!.toUpperCase()),
                         ],
                       ),
-
-                      if (!widget.isComfortableGrid && !widget.isCoverOnlyGrid)
-                        BottomTextWidget(text: entry.name!),
-
-                      if (widget.continueReaderBtn)
-                        PositionedDirectional(
-                          bottom: ShioriSpace.s8,
-                          end: ShioriSpace.s8,
-                          child: ContinueReaderButton(entry: entry),
+                    ),
+                    if (compact)
+                      BottomTextWidget(
+                        text: entry.name!,
+                        trailing: resume,
+                        footer: source,
+                      )
+                    else if (resume != null || source != null)
+                      PositionedDirectional(
+                        bottom: 6,
+                        start: 6,
+                        end: 6,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Expanded(
+                              child: Align(
+                                alignment: AlignmentDirectional.bottomStart,
+                                child: source,
+                              ),
+                            ),
+                            ?resume,
+                          ],
                         ),
-
-                      // ── Bottom-left: Source ──
-                      if (widget.sourceBadge && (entry.source ?? '').isNotEmpty)
-                        PositionedDirectional(
-                          bottom: ShioriSpace.s4,
-                          start: ShioriSpace.s4,
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 96),
-                            child: EntryBadgeChip(label: entry.source!),
-                          ),
-                        ),
-                    ],
-                  ),
+                      ),
+                  ],
                 );
               },
             );

@@ -1,4 +1,9 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
+import 'package:mangayomi/utils/url_protocol/windows_protocol.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:shiori/shiori.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -43,6 +48,12 @@ class PlayerOverviewScreen extends StatelessWidget {
               onTap: () => context.push('/playerMode'),
             ),
             ListTileWidget(
+              title: 'Default video player',
+              subtitle: 'Open MP4, MKV and other videos with Mangatan',
+              icon: Icons.video_file_outlined,
+              onTap: () => _chooseDefaultPlayer(context),
+            ),
+            ListTileWidget(
               title: 'Subtitles & Jimaku',
               subtitle: 'Jimaku API key and automatic subtitle lookup',
               icon: Icons.subtitles_outlined,
@@ -77,4 +88,53 @@ class PlayerOverviewScreen extends StatelessWidget {
       ),
     );
   }
+}
+
+Future<void> _chooseDefaultPlayer(BuildContext context) async {
+  if (Platform.isWindows) {
+    try {
+      WindowsProtocolHandler().registerVideoPlayer(explicit: true);
+      if (await launchUrl(
+        Uri.parse('ms-settings:defaultapps?registeredAppUser=Mangatan'),
+        mode: LaunchMode.externalApplication,
+      )) {
+        return;
+      }
+    } catch (error) {
+      debugPrint('Could not open Windows Default apps: $error');
+    }
+    if (!context.mounted) return;
+  }
+  final instructions = switch (defaultTargetPlatform) {
+    TargetPlatform.windows =>
+      'Right-click a video in Explorer. Choose Properties, then Change next '
+          'to Opens with. Select Mangatan. If needed, browse to mangayomi.exe.',
+    TargetPlatform.macOS =>
+      'Select a video in Finder and choose Get Info. Under Open with, '
+          'choose Mangatan, then Change All.',
+    TargetPlatform.iOS =>
+      'In Files, touch and hold a video and choose Get Info. Select Mangatan '
+          'under Always Open With and confirm the file type. If that option is '
+          'unavailable, choose Open With for individual videos.',
+    TargetPlatform.linux =>
+      'Right-click a video in your file manager. In Properties or Open With, '
+          'select Mangatan and choose Set as default.',
+    _ =>
+      'Open a video in your file manager. Choose Mangatan and select Always '
+          'if offered. If a different player opens automatically, clear its '
+          'defaults in Android app settings first.',
+  };
+  await showDialog<void>(
+    context: context,
+    builder: (context) => ShioriDialog(
+      title: 'Default video player',
+      content: Text(instructions),
+      actions: [
+        ShioriButton(
+          label: context.l10n.ok,
+          onPressed: () => Navigator.pop(context),
+        ),
+      ],
+    ),
+  );
 }

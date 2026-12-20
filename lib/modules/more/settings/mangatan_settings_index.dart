@@ -4,6 +4,18 @@ import 'package:mangayomi/modules/more/settings/settings_index.dart';
 /// [settingsIndex]. Their screens are not translated yet, so neither are
 /// these.
 final mangatanSettingsIndex = <SettingsEntry>[
+  SettingsEntry(
+    title: (_) => 'Default video player',
+    subtitle: (_) => 'Open MP4, MKV and other videos with Mangatan',
+    section: (l10n) => l10n.player,
+    route: '/playerOverview',
+  ),
+  SettingsEntry(
+    title: (_) => 'Subtitle regex',
+    subtitle: (_) => 'Filter text, speaker names and music symbols',
+    section: (_) => 'Subtitles & Jimaku',
+    route: '/playerSubtitles',
+  ),
   for (final (title, subtitle) in const [
     ('Show OCR in reader', 'Recognize text on manga pages'),
     ('Recognition trigger', null),

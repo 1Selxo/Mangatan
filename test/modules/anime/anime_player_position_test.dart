@@ -1,6 +1,7 @@
 import 'dart:ffi';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:isar_community/isar.dart';
@@ -13,10 +14,13 @@ import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/models/track.dart';
 import 'package:mangayomi/modules/anime/providers/anime_player_controller_provider.dart';
 import 'package:mangayomi/repositories/settings_repository.dart';
+import 'package:mangayomi/services/external_video.dart';
+import 'package:mangayomi/services/get_video_list.dart';
 
 import '../../test_utils/isar_library.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late Directory databaseDirectory;
   late Isar database;
   late ProviderContainer container;
@@ -55,6 +59,44 @@ void main() {
       await databaseDirectory.delete(recursive: true);
     }
   });
+
+  test(
+    'opening a video directly plays the source without importing it',
+    () async {
+      final path = '${databaseDirectory.path}/レコーディング #1 100%.mp4';
+      final file = File(path)..createSync();
+      final platform = Platform.isWindows
+          ? TargetPlatform.windows
+          : TargetPlatform.linux;
+      final uri = app.initialDesktopAppLinkFromArguments([
+        file.absolute.path,
+      ], platform: platform);
+      final video = (await ExternalVideo.open(uri!, platform: platform))!;
+      final episode = video.createEpisode();
+      final streams = await container.read(
+        getVideoListProvider(episode: episode).future,
+      );
+      expect(streams.$1.single.url, file.absolute.path);
+      expect(streams.$2, isTrue);
+      final controller = container.read(
+        animeStreamControllerProvider(episode: episode).notifier,
+      );
+      expect(controller.getCurrentPosition(), Duration.zero);
+      expect(controller.hasNextEpisode, isFalse);
+      expect(controller.hasPreviousEpisode, isFalse);
+      await controller.setCurrentPosition(
+        const Duration(seconds: 5),
+        const Duration(seconds: 10),
+        save: true,
+      );
+      await controller.completeEpisode(const Duration(seconds: 10));
+      expect(database.mangas.countSync(), 0);
+      expect(database.chapters.countSync(), 0);
+      expect(database.historys.countSync(), 0);
+      await video.close();
+      expect(file.existsSync(), isTrue);
+    },
+  );
 
   test('a queued sync write waits for an in-flight progress save', () async {
     final episode = Chapter(mangaId: 1, name: 'Episode 1', isRead: false);

@@ -128,17 +128,16 @@ class _CoverViewWidgetState extends State<CoverViewWidget> {
     final tokens = context.shiori;
     final c = tokens.color;
     final motion = ShioriMotion.of(context, ShioriMotion.fast);
-    // Multi-selection: the accent veils the cover and a check confirms it,
-    // the same treatment as ShioriCover.
+    final scheme = Theme.of(context).colorScheme;
     final selection = showOverlay
         ? Positioned.fill(
             child: ColoredBox(
-              color: c.accent.withValues(alpha: Alphas.secondary),
+              color: scheme.secondaryContainer.withValues(alpha: .72),
               child: Center(
                 child: Icon(
                   Symbols.check_circle_rounded,
                   fill: 1,
-                  color: c.onAccent,
+                  color: scheme.onSecondaryContainer,
                   size: tokens.scaled(32),
                 ),
               ),
@@ -186,10 +185,8 @@ class _CoverViewWidgetState extends State<CoverViewWidget> {
                               if (widget.placeholder != null) ...[
                                 Positioned.fill(child: widget.placeholder!),
                                 ...widget.children,
-                              ] else if (widget.isComfortableGrid)
-                                Column(children: widget.children)
-                              else
-                                Stack(children: widget.children),
+                              ] else
+                                ...widget.children,
                               ?selection,
                             ],
                           )
@@ -202,8 +199,8 @@ class _CoverViewWidgetState extends State<CoverViewWidget> {
                             onImageError: (_, _) {},
                             child: Stack(
                               children: [
-                                ?selection,
                                 ...widget.children,
+                                ?selection,
                                 if (widget.progress > 0)
                                   Positioned(
                                     left: 0,

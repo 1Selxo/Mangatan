@@ -16,4 +16,9 @@ std::string Utf8FromUtf16(const wchar_t* utf16_string);
 // encoded in UTF-8. Returns an empty std::vector<std::string> on failure.
 std::vector<std::string> GetCommandLineArguments();
 
+// Separate from app_links, which accepts only URIs and drops drive paths.
+constexpr unsigned long kOpenVideoMessage = 0x4D47564C;
+bool IsShellFilePath(const std::string& path);
+bool ForwardFileToInstance(const std::string& path);
+
 #endif  // RUNNER_UTILS_H_

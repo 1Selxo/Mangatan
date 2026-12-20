@@ -230,3 +230,20 @@ inno_bundle:
     - french
     - german
   admin: false
+  file_extensions_associations:
+    - mp4
+    - mkv
+    - webm
+    - mov
+    - m4v
+    - avi
+    - flv
+    - wmv
+    - mpeg
+    - mpg
+    - ts
+    - m2ts
+    - ogv
+    - 3gp
+    - 3g2
+    - vob

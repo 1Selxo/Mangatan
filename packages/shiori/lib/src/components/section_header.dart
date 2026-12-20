@@ -4,7 +4,7 @@ import '../tokens.dart';
 import 'loading.dart';
 
 /// The heading of a group inside a screen: "Chapters · 127",
-/// "CONTINUE READING".
+/// "Continue reading".
 class ShioriSectionHeader extends StatelessWidget {
   const ShioriSectionHeader({
     super.key,
@@ -46,7 +46,6 @@ class ShioriSectionHeader extends StatelessWidget {
     final style = overline
         ? tokens.groupLabel
         : tokens.text.section.copyWith(color: tokens.color.fg);
-    final text = overline ? title.toUpperCase() : title;
     final hasAction = actionBusy || (actionLabel != null && onAction != null);
     // The action keeps a full tap target, taller than the label; the room it
     // takes over the label comes out of the padding, so a header with an
@@ -72,7 +71,7 @@ class ShioriSectionHeader extends StatelessWidget {
               header: true,
               child: Text.rich(
                 TextSpan(
-                  text: text,
+                  text: title,
                   children: [
                     if (count != null)
                       TextSpan(
@@ -116,7 +115,7 @@ class ShioriSectionHeader extends StatelessWidget {
 /// settings, [ShioriSectionHeader] with `overline` and a list's own group
 /// separators all show, so a group reads the same on every screen.
 ///
-/// Set in capitals and announced as a heading. It brings no padding; the
+/// Announced as a heading. It brings no padding; the
 /// screen places it.
 class ShioriGroupLabel extends StatelessWidget {
   const ShioriGroupLabel(this.title, {super.key, this.maxLines = 1});
@@ -129,7 +128,7 @@ class ShioriGroupLabel extends StatelessWidget {
     return Semantics(
       header: true,
       child: Text(
-        title.toUpperCase(),
+        title,
         style: context.shiori.groupLabel,
         maxLines: maxLines,
         overflow: TextOverflow.ellipsis,

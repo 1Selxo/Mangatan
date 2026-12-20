@@ -1,5 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 
 class CustomFloatingActionBtn extends StatelessWidget {
   final bool isExtended;
@@ -23,13 +22,10 @@ class CustomFloatingActionBtn extends StatelessWidget {
       curve: curve,
       alignment: Alignment.centerRight,
       child: FloatingActionButton.extended(
-        backgroundColor: context.primaryColor,
-        foregroundColor: Colors.white,
-        elevation: 4,
-        highlightElevation: 8,
+        tooltip: label,
         onPressed: onPressed,
         extendedIconLabelSpacing: 0,
-        extendedPadding: EdgeInsets.symmetric(horizontal: 16),
+        extendedPadding: const EdgeInsets.symmetric(horizontal: 16),
         icon: const Icon(Icons.play_arrow_rounded, size: 24),
         label: AnimatedSwitcher(
           duration: duration,
@@ -51,11 +47,6 @@ class CustomFloatingActionBtn extends StatelessWidget {
                     label,
                     overflow: TextOverflow.ellipsis,
                     maxLines: 1,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 0.5,
-                    ),
                   ),
                 )
               : const SizedBox.shrink(key: ValueKey('collapsed')),

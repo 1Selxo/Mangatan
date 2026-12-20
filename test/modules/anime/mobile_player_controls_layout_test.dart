@@ -852,7 +852,7 @@ void main() {
     expect(find.text('1080p'), findsOneWidget);
     expect(
       tester.getTopLeft(find.text('Quality')).dy,
-      lessThan(tester.getTopLeft(find.text('PLAYBACK')).dy),
+      lessThan(tester.getTopLeft(find.text('Playback')).dy),
     );
 
     // A toggle row flips its switch in place.

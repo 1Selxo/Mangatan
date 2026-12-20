@@ -1,4 +1,5 @@
 import UIKit
+import app_links
 import Flutter
 import AVFoundation
 import MediaPlayer
@@ -16,6 +17,8 @@ import UniformTypeIdentifiers
   private var localDirectoryPickerResult: FlutterResult?
   private weak var localDirectoryPickerController: UIDocumentPickerViewController?
   private var activeSecurityScopedUrls: [String: URL] = [:]
+  private var pendingVideoDocument: URL?
+  private var videoScopes: [String: URL] = [:]
   // The reader's volume-button page turns (VolumeKeys on the Dart side).
   // iOS cannot take the buttons, so the volume is watched and set back to
   // half after each press; it is given back as it was when they are let go.
@@ -34,12 +37,37 @@ import UniformTypeIdentifiers
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    // Preserve the actual security-scoped URL delivered by Files. Rebuilding
+    // it from the path passed to Flutter would lose the provider's grant.
+    AppLinks.shared.urlHandledCallBack = { [weak self] url in
+      if url.isFileURL { self?.pendingVideoDocument = url }
+      return false
+    }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     let messenger = engineBridge.applicationRegistrar.messenger()
+
+    let videoChannel = FlutterMethodChannel(name: "mangatan/open_video", binaryMessenger: messenger)
+    videoChannel.setMethodCallHandler { [weak self] call, result in
+      guard let self, let key = call.arguments as? String else { return result(nil) }
+      switch call.method {
+      case "acquire":
+        guard let url = self.pendingVideoDocument, url.path == key else { return result(nil) }
+        self.pendingVideoDocument = nil
+        guard url.startAccessingSecurityScopedResource() else { return result(nil) }
+        let token = UUID().uuidString
+        self.videoScopes[token] = url
+        result(token)
+      case "release":
+        self.videoScopes.removeValue(forKey: key)?.stopAccessingSecurityScopedResource()
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
 
     let metrics = FlutterMethodChannel(name: "mangatan/device_metrics", binaryMessenger: messenger)
     metrics.setMethodCallHandler { call, result in

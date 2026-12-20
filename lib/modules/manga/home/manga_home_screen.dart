@@ -881,10 +881,7 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
                       gridSize: ref.watch(
                         libraryGridSizeStateProvider(itemType: source.itemType),
                       ),
-                      childAspectRatio:
-                          displayType == DisplayType.comfortableGrid
-                          ? 0.642
-                          : 0.69,
+                      titleBelowCover: displayType == DisplayType.comfortableGrid,
                     ),
                   ))
           : _getManga!.when(
@@ -980,9 +977,7 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
                                     gridSize: gridSize,
                                     controller: _scrollController,
                                     itemCount: _length + paginationItemCount,
-                                    childAspectRatio: isComfortableGrid
-                                        ? 0.642
-                                        : 0.69,
+                                    titleBelowCover: isComfortableGrid,
                                     itemBuilder: (context, index) {
                                       if (index == _length) {
                                         return buildProgressIndicator();

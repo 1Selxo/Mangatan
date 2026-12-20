@@ -89,8 +89,8 @@ void main() {
     await j.longPress(find.text('Chapter 1'));
     await j.tap(find.text('Chapter 3'));
     await j.tap(bookmarkButton);
-    final rows = await tester.runAsync(() => j.db.chapters.getAll(ids));
-    expect([for (final c in rows!) c!.isBookmarked], [true, false, true]);
+    final rows = j.db.chapters.getAllSync(ids);
+    expect([for (final c in rows) c!.isBookmarked], [true, false, true]);
   });
 
   testWidgets('leaving the manga page with chapters selected leaves no '
@@ -127,9 +127,7 @@ void main() {
     final (j, _) = await openManga(tester);
     await j.tapText('In library');
     await j.settle(rounds: 10);
-    final manga = await tester.runAsync(
-      () => j.db.mangas.filter().nameEqualTo('Kuso Onna').findFirst(),
-    );
+    final manga = j.db.mangas.filter().nameEqualTo('Kuso Onna').findFirstSync();
     expect(manga!.favorite, isFalse);
     await j.back();
     await j.settle(rounds: 10);
@@ -175,11 +173,20 @@ void main() {
     await j.tapText('Kuso Onna');
     await j.waitFor(find.byType(Marquee));
 
-    final list = find.byType(Scrollable).last;
+    // Marquees have horizontal scrollables of their own, including in
+    // prebuilt rows below the viewport. Drag the chapter list itself.
+    final list = find
+        .ancestor(
+          of: find.byType(Marquee).first,
+          matching: find.byType(Scrollable),
+        )
+        .first;
     await tester.pump();
+    final position = tester.state<ScrollableState>(list).position;
     final gesture = await tester.startGesture(tester.getCenter(list));
     await gesture.moveBy(const Offset(0, -200));
     await tester.pump(const Duration(milliseconds: 50));
+    expect(position.isScrollingNotifier.value, isTrue);
     expect(find.byType(Marquee), findsNothing);
 
     await gesture.up();

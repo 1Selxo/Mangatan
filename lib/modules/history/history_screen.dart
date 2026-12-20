@@ -434,7 +434,8 @@ class _HistoryTabState extends ConsumerState<HistoryTab>
           );
         }
         return ShioriEmptyState(
-          icon: Symbols.history_rounded,
+          kaomoji: '(・_・;)',
+          icon: Symbols.collections_bookmark_rounded,
           title: l10n.nothing_read_recently,
           actionLabel: l10n.library,
           onAction: () => context.go(libraryRouteFor(widget.itemType)),

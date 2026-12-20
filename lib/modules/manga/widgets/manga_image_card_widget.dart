@@ -171,7 +171,7 @@ class MangaImageCardWidget extends ConsumerWidget {
       imageFit: preview ? BoxFit.contain : BoxFit.cover,
       imageBackground: preview ? Colors.white : null,
       bottomTextWidget: BottomTextWidget(
-        maxLines: 1,
+        maxLines: 2,
         text: getMangaDetail!.name!,
         isComfortableGrid: isComfortableGrid,
       ),

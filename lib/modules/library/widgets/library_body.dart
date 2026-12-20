@@ -120,9 +120,10 @@ class LibraryBody extends ConsumerWidget {
           // library; say which it is.
           final narrowed = searchQuery.isNotEmpty || data.isNotEmpty;
           return ShioriEmptyState(
+            kaomoji: '(･o･;)',
             icon: narrowed
                 ? Symbols.search_off_rounded
-                : Symbols.collections_bookmark_rounded,
+                : Symbols.explore_rounded,
             title: narrowed ? l10n.no_result : l10n.empty_library,
             message: narrowed ? null : l10n.empty_library_hint,
             // An empty library leads somewhere: the sources for this media.
@@ -189,9 +190,7 @@ class LibraryBody extends ConsumerWidget {
               gridSize: ref.watch(
                 libraryGridSizeStateProvider(itemType: itemType),
               ),
-              childAspectRatio: displayType == DisplayType.comfortableGrid
-                  ? 0.642
-                  : 0.69,
+              titleBelowCover: displayType == DisplayType.comfortableGrid,
             ),
     );
   }

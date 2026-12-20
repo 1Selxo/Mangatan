@@ -78,13 +78,13 @@ void main() {
       final j = await withCategories(tester);
       await j.tapText('Comedy');
       await j.wait(const Duration(seconds: 3));
-      await tester.runAsync(() async {
-        final comedy = await j.db.categorys
-            .filter()
-            .nameEqualTo('Comedy')
-            .findFirst();
-        await j.db.writeTxn(() => j.db.categorys.delete(comedy!.id!));
-      });
+      // Isar's asynchronous callbacks need frames in the widget test zone.
+      // Delete this fixture synchronously before restarting the app.
+      final comedy = j.db.categorys
+          .filter()
+          .nameEqualTo('Comedy')
+          .findFirstSync();
+      j.db.writeTxnSync(() => j.db.categorys.deleteSync(comedy!.id!));
       await j.restart();
       await j.waitFor(find.text('Love Story'));
     });

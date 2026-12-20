@@ -1709,31 +1709,15 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       if (showFeedback) {
         botToast('Searching Jimaku: ${guess.displayName}');
       }
-      final entries = await service.searchEntries(
+      final files = await service.findMatchingFiles(
         apiKey: apiKey,
-        query: guess.title,
-      );
-      if (entries.isEmpty) {
-        if (showFeedback) {
-          botToast('No Jimaku entries found for "${guess.title}"', second: 4);
-        }
-        return;
-      }
-      final entry =
-          selectBestJimakuEntry(entries, guess.title) ?? entries.first;
-      final files = await service.matchingFiles(
-        apiKey: apiKey,
-        entry: entry,
         guess: guess,
       );
+      if (!mounted) return;
       if (files.isEmpty) {
-        final episodeText = guess.episode == null
-            ? ''
-            : ' episode ${guess.episode}';
         if (showFeedback) {
           botToast(
-            'No matching SRT Jimaku subtitles found for '
-            '${entry.name}$episodeText',
+            'No matching SRT Jimaku subtitles found for ${guess.displayName}',
             second: 4,
           );
         }
@@ -1747,21 +1731,14 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         files: files,
         outputDirectory: outputDir,
       );
-      _jimakuSubtitleTracks
-        ..clear()
-        ..addAll([
-          for (var index = 0; index < subtitleFiles.length; index++)
-            SubtitleTrack.uri(
-              subtitleFiles[index].path,
-              title: files[index].name,
-              language: 'ja',
-            ),
-        ]);
-      for (var index = 0; index < subtitleFiles.length; index++) {
-        final subtitleFile = subtitleFiles[index];
-        final file = files[index];
-        final cues = parseAnimeSubtitleFile(subtitleFile);
-        _rememberSubtitleCues(file.name, cues);
+      if (!mounted) return;
+      _jimakuSubtitleTracks.clear();
+      for (final subtitleFile in subtitleFiles) {
+        final title = path.basename(subtitleFile.path);
+        _jimakuSubtitleTracks.add(
+          SubtitleTrack.uri(subtitleFile.path, title: title, language: 'ja'),
+        );
+        _rememberSubtitleCues(title, parseAnimeSubtitleFile(subtitleFile));
       }
       await _attachJimakuSubtitles(_jimakuSubtitleTracks.first.id);
       if (showFeedback) {
@@ -1786,6 +1763,14 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         : await MiningPreferences.getJimakuTitleOverride(
             widget.episode.manga.value?.id,
           );
+    // A file opened from the system has a filename in place of a series
+    // title. Parse it so that S01E01 does not become part of the search.
+    if (widget.episode.id == null) {
+      return buildChimahonJimakuGuess(
+        overrideTitle: overrideTitle,
+        mediaTitle: widget.episode.name ?? '',
+      );
+    }
     final animeTitle = widget.episode.manga.value?.name ?? '';
     final episode = ChapterRecognition().parseEpisodeNumber(
       animeTitle,

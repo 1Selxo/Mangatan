@@ -65,6 +65,88 @@ void main() {
       }
     },
   );
+  test(
+    'downloads episode variants from both adaptations without collisions',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('jimaku-both-');
+      addTearDown(() => dir.delete(recursive: true));
+      final requested = <String>[];
+      final service = JimakuSubtitleService(
+        client: MockClient((request) async {
+          final path = request.url.path;
+          final query = request.url.queryParameters;
+          http.Response json(Object data) => http.Response.bytes(
+            utf8.encode(jsonEncode(data)),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+          if (path.endsWith('/search')) {
+            return json([
+              {
+                'id': query['anime'] == 'true' ? 1404 : 4907,
+                'name': 'Hana Yori Dango',
+              },
+              {'id': 7816, 'name': 'Hana Yori Dango Final'},
+            ]);
+          }
+          if (path.endsWith('/files')) {
+            requested.add('$path?${query['episode']}');
+            if (path.endsWith('/1404/files')) {
+              return json([
+                {'name': 'S01E01.srt', 'url': 'https://jimaku.cc/anime.srt'},
+              ]);
+            }
+            // Only this entry needs the unfiltered retry.
+            if (query.containsKey('episode')) return json([]);
+            return json([
+              {'name': 'S01E01.srt', 'url': 'https://jimaku.cc/drama.srt'},
+              {
+                'name': '花より男子１st ＃01 (resynced).srt',
+                'url': 'https://jimaku.cc/resync.srt',
+              },
+              {
+                'name': '花より男子２nd ＃01.srt',
+                'url': 'https://jimaku.cc/wrong-season.srt',
+              },
+              {
+                'name': 'S01E02.srt',
+                'url': 'https://jimaku.cc/wrong-episode.srt',
+              },
+              {'name': 'S01E01 copy.srt', 'url': 'https://jimaku.cc/anime.srt'},
+            ]);
+          }
+          return http.Response(path, 200);
+        }),
+      );
+      addTearDown(service.close);
+      final files = await downloadJimakuSidecars(
+        service: service,
+        apiKey: 'key',
+        guess: const JimakuMediaGuess(
+          title: 'Hana Yori Dango',
+          episode: 1,
+          season: 1,
+        ),
+        chapterDirectory: '${dir.path}/episode',
+      );
+      expect(requested, [
+        '/api/entries/1404/files?1',
+        '/api/entries/4907/files?1',
+        '/api/entries/4907/files?null',
+      ]);
+      expect(
+        {
+          for (final file in files)
+            file.uri.pathSegments.last: await file.readAsString(),
+        },
+        {
+          '[Anime] S01E01.srt': '/anime.srt',
+          '[Live action] S01E01.srt': '/drama.srt',
+          '[Live action] 花より男子１st ＃01 (resynced).srt': '/resync.srt',
+        },
+      );
+    },
+  );
   test('missing API key does not make requests', () async {
     final service = JimakuSubtitleService(
       client: MockClient((_) async => throw StateError('Unexpected request')),

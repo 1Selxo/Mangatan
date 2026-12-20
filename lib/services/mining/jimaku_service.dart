@@ -20,19 +20,30 @@ class JimakuEntry {
     required this.name,
     this.englishName,
     this.japaneseName,
+    this.isAnime = true,
+    this.isMovie = false,
   });
 
-  factory JimakuEntry.fromJson(Map<String, dynamic> json) => JimakuEntry(
-    id: (json['id'] as num).toInt(),
-    name: json['name']?.toString() ?? '',
-    englishName: json['english_name']?.toString(),
-    japaneseName: json['japanese_name']?.toString(),
-  );
+  factory JimakuEntry.fromJson(Map<String, dynamic> json, {bool anime = true}) {
+    final flags = json['flags'];
+    return JimakuEntry(
+      id: (json['id'] as num).toInt(),
+      name: json['name']?.toString() ?? '',
+      englishName: json['english_name']?.toString(),
+      japaneseName: json['japanese_name']?.toString(),
+      isAnime: flags is Map && flags['anime'] is bool
+          ? flags['anime'] as bool
+          : anime,
+      isMovie: flags is Map && flags['movie'] == true,
+    );
+  }
 
   final int id;
   final String name;
   final String? englishName;
   final String? japaneseName;
+  final bool isAnime;
+  final bool isMovie;
 }
 
 class JimakuFile {
@@ -54,6 +65,9 @@ class JimakuFile {
   final String name;
   final int size;
   final String lastModified;
+
+  JimakuFile withName(String name) =>
+      JimakuFile(url: url, name: name, size: size, lastModified: lastModified);
 }
 
 class JimakuMediaGuess {
@@ -151,16 +165,64 @@ class JimakuSubtitleService {
     required Directory outputDirectory,
   }) async {
     final downloaded = <File>[];
+    Exception? failure;
     for (final file in files) {
-      downloaded.add(
-        await downloadFile(
-          apiKey: apiKey,
-          file: file,
-          outputDirectory: outputDirectory,
-        ),
-      );
+      try {
+        downloaded.add(
+          await downloadFile(
+            apiKey: apiKey,
+            file: file,
+            outputDirectory: outputDirectory,
+          ),
+        );
+      } on Exception catch (error) {
+        failure ??= error;
+      }
     }
+    if (downloaded.isEmpty && failure != null) throw failure;
     return downloaded;
+  }
+
+  /// Collect the same episode across adaptations. Keep the existing ranking
+  /// within each entry, and make names unique for both the player and disk.
+  Future<List<JimakuFile>> findMatchingFiles({
+    required String apiKey,
+    required JimakuMediaGuess guess,
+  }) async {
+    final results = await searchEntries(apiKey: apiKey, query: guess.title);
+    final entries = selectJimakuEntries(results, guess.title);
+    final files = <JimakuFile>[];
+    final seen = <Uri>{};
+    final names = <String>{};
+    Exception? failure;
+    for (final entry in entries) {
+      final List<JimakuFile> matches;
+      try {
+        matches = await matchingFiles(
+          apiKey: apiKey,
+          entry: entry,
+          guess: guess,
+        );
+      } on Exception catch (error) {
+        // One unavailable adaptation should not hide working alternatives.
+        failure ??= error;
+        continue;
+      }
+      final category = entry.isAnime ? 'Anime' : 'Live action';
+      final prefix = entries.length > 1 ? '[$category] ' : '';
+      for (final file in matches) {
+        if (!seen.add(file.url)) continue;
+        final base = _safeFileName('$prefix${file.name}');
+        var name = base;
+        var index = 2;
+        while (!names.add(name.toLowerCase())) {
+          name = '${p.withoutExtension(base)} (${index++}).srt';
+        }
+        files.add(file.withName(name));
+      }
+    }
+    if (files.isEmpty && failure != null) throw failure;
+    return files;
   }
 
   Future<List<JimakuFile>> matchingFiles({
@@ -176,6 +238,7 @@ class JimakuSubtitleService {
     final matched = episodeFiles.matchedSrtFiles(
       guess,
       episodeFiltered: guess.episode != null,
+      movie: entry.isMovie,
     );
     if (matched.isNotEmpty || guess.episode == null) {
       return _distinctJimakuFilesByUrl(matched);
@@ -199,7 +262,10 @@ class JimakuSubtitleService {
     _throwIfBad(response);
     return (jsonDecode(response.body) as List)
         .whereType<Map>()
-        .map((value) => JimakuEntry.fromJson(value.cast<String, dynamic>()))
+        .map(
+          (value) =>
+              JimakuEntry.fromJson(value.cast<String, dynamic>(), anime: anime),
+        )
         .toList();
   }
 
@@ -228,13 +294,22 @@ class _JimakuEpisodeNumbers {
 
 JimakuMediaGuess? guessJimakuMedia(String value) {
   final withoutExtension = _toJimakuFilename(value)
-      .replaceAll(_knownExtensionRegex, '');
+      .replaceAll(_knownExtensionRegex, '')
+      // Some drama releases use e.g. "花より男子２nd ＃01".
+      .replaceAllMapped(_ordinalSeasonEpisode, (match) {
+        final season = match[1]!.replaceAllMapped(
+          _wideDigit,
+          (m) => (m[0]!.codeUnitAt(0) - 0xff10).toString(),
+        );
+        return ' S${season}E${match[2]}';
+      });
   final season = _firstNumber(_seasonRegexes, withoutExtension);
   final episodeNumbers = _jimakuEpisodeNumbers(withoutExtension);
   final title = _cleanJimakuTitleCandidate(
     _preferredJimakuTitleSeed(withoutExtension),
   );
-  if (title.trim().isEmpty) return null;
+  // A subtitle named S01E01.srt can still match an episode within an entry.
+  if (title.trim().isEmpty && episodeNumbers.primary == null) return null;
   return JimakuMediaGuess(
     title: title,
     episode: episodeNumbers.primary,
@@ -286,48 +361,54 @@ JimakuMediaGuess buildChimahonJimakuGuess({
   );
 }
 
-JimakuEntry? selectBestJimakuEntry(List<JimakuEntry> entries, String title) {
-  if (entries.isEmpty) return null;
-  if (entries.length == 1) return entries.first;
-
+List<JimakuEntry> selectJimakuEntries(List<JimakuEntry> entries, String title) {
   final target = _normalizedJimakuText(title);
-  for (final entry in entries) {
-    final names = [
-      entry.name,
-      entry.englishName ?? '',
-      entry.japaneseName ?? '',
-    ];
-    if (names.any((name) => _normalizedJimakuText(name) == target)) {
-      return entry;
+  if (entries.isEmpty || target.isEmpty) return const [];
+  final exact = entries
+      .where(
+        (entry) => [
+          entry.name,
+          entry.englishName ?? '',
+          entry.japaneseName ?? '',
+        ].any((name) => _normalizedJimakuText(name) == target),
+      )
+      .toList();
+  if (exact.isNotEmpty) return exact;
+
+  // A fuzzy search can include sequels and other unrelated titles.
+  var best = entries.first;
+  var bestScore = _entryScore(best, title);
+  for (final entry in entries.skip(1)) {
+    final score = _entryScore(entry, title);
+    if (score > bestScore) {
+      best = entry;
+      bestScore = score;
     }
   }
-
-  final ranked =
-      entries.map((entry) => (entry, _entryScore(entry, title))).toList()
-        ..sort((a, b) => b.$2.compareTo(a.$2));
-  return ranked.firstOrNull?.$1;
+  return [best];
 }
 
 extension JimakuFileMatcher on List<JimakuFile> {
   List<JimakuFile> matchedSrtFiles(
     JimakuMediaGuess guess, {
     required bool episodeFiltered,
+    bool movie = false,
   }) {
     final result = where((file) => file.name.toLowerCase().endsWith('.srt'))
         .where((file) {
           final parsed = guessJimakuMedia(file.name);
-          final parsedEpisode = parsed?.episode;
           final parsedSeason = parsed?.season;
           final seasonMatches =
               guess.season == null ||
               parsedSeason == null ||
               parsedSeason == guess.season;
-          return seasonMatches &&
-              (guess.episode == null ||
-                  parsed?.matchesEpisode(guess.episode!) == true ||
-                  (episodeFiltered &&
-                      parsed?.hasEpisodeCandidates != true &&
-                      parsedEpisode == null));
+          if (!seasonMatches) return false;
+          // An unfiltered response may contain every episode of a series.
+          if (guess.episode == null) {
+            return movie || parsed?.hasEpisodeCandidates != true;
+          }
+          return parsed?.matchesEpisode(guess.episode!) == true ||
+              (episodeFiltered && parsed?.hasEpisodeCandidates != true);
         })
         .toList();
     result.sort((a, b) {
@@ -337,6 +418,12 @@ extension JimakuFileMatcher on List<JimakuFile> {
     return result;
   }
 }
+
+final _wideDigit = RegExp(r'[０-９]');
+final _ordinalSeasonEpisode = RegExp(
+  r'(?<![0-9０-９])([0-9０-９]{1,3})(?:st|nd|rd|th)\s*[#＃]\s*(\d{1,4})\b',
+  caseSensitive: false,
+);
 
 final _absoluteEpisodeRegexes = [
   RegExp(r'\u7b2c\s*(\d{1,4})\s*[\u8a71\u96c6\u56de]'),
@@ -451,16 +538,13 @@ final _titleAfterLeadingEpisodeRegexes = [
 
 const _ignoredNumbers = {480, 720, 1080, 2160, 264, 265, 10};
 
-String _toJimakuFilename(String value) => value
-    .split('?')
-    .first
-    .split('#')
-    .first
-    .split('/')
-    .last
-    .split('\\')
-    .last
-    .trim();
+String _toJimakuFilename(String value) {
+  // A literal # can be an episode marker in a local filename.
+  final path = value.contains('://')
+      ? value.split('?').first.split('#').first
+      : value;
+  return path.split('/').last.split('\\').last.trim();
+}
 
 _JimakuEpisodeNumbers _jimakuEpisodeNumbers(String value) {
   final absolute = _numbersFrom(_absoluteEpisodeRegexes, value);

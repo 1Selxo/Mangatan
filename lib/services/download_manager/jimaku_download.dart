@@ -15,17 +15,7 @@ Future<List<File>> downloadJimakuSidecars({
       guess.episode == null) {
     return [];
   }
-  final entries = await service.searchEntries(
-    apiKey: apiKey,
-    query: guess.title,
-  );
-  final entry = selectBestJimakuEntry(entries, guess.title);
-  if (entry == null) return [];
-  final files = await service.matchingFiles(
-    apiKey: apiKey,
-    entry: entry,
-    guess: guess,
-  );
+  final files = await service.findMatchingFiles(apiKey: apiKey, guess: guess);
   return service.downloadFiles(
     apiKey: apiKey,
     files: files,

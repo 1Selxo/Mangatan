@@ -103,13 +103,119 @@ void main() {
     });
   });
 
-  test('selects the same exact-name entry as Chimahon', () {
+  test('prefers exact title matches over sequels', () {
     const entries = [
       JimakuEntry(id: 1, name: 'Psycho-Pass 2'),
       JimakuEntry(id: 2, name: 'PSYCHO-PASS', englishName: 'Psycho-Pass'),
     ];
 
-    expect(selectBestJimakuEntry(entries, 'Psycho-Pass')?.id, 2);
+    expect(selectJimakuEntries(entries, 'Psycho-Pass').single.id, 2);
+  });
+
+  test('matches all exact title aliases and only one fuzzy fallback', () {
+    const entries = [
+      JimakuEntry(id: 1, name: 'Hana Yori Dango Final'),
+      JimakuEntry(id: 2, name: 'Hana Yori Dango', japaneseName: '花より男子'),
+      JimakuEntry(
+        id: 3,
+        name: 'Boys Over Flowers',
+        englishName: 'HANA-YORI-DANGO',
+        japaneseName: '花より男子',
+      ),
+    ];
+    for (final query in ['hana yori dango', '花より男子']) {
+      expect(selectJimakuEntries(entries, query).map((e) => e.id), [2, 3]);
+    }
+    expect(selectJimakuEntries(entries, 'Hana Yori'), hasLength(1));
+    expect(selectJimakuEntries([], 'Hana Yori'), isEmpty);
+  });
+
+  test('parses the season in Japanese drama filenames and local videos', () {
+    for (final name in ['花より男子１st ＃01 (resynced).srt', '花より男子1st #01.mkv']) {
+      final result = guessJimakuMedia(name)!;
+      expect((result.title, result.season, result.episode), ('花より男子', 1, 1));
+    }
+    final guess = buildChimahonJimakuGuess(
+      mediaTitle: 'Hana Yori Dango S01E01.mkv',
+    );
+    expect(
+      (guess.title, guess.season, guess.episode),
+      ('Hana Yori Dango', 1, 1),
+    );
+  });
+
+  test('no episode number does not pull down an entire series', () {
+    final files = [
+      for (final name in ['Show S01E01.srt', 'Show S01E02.srt', 'Show.srt'])
+        JimakuFile(url: Uri.file(name), name: name, size: 1, lastModified: ''),
+    ];
+    const guess = JimakuMediaGuess(title: 'Show');
+    expect(
+      files.matchedSrtFiles(guess, episodeFiltered: false).single.name,
+      'Show.srt',
+    );
+    expect(
+      files.matchedSrtFiles(guess, episodeFiltered: false, movie: true),
+      hasLength(3),
+    );
+  });
+
+  test('one failed listing or download leaves other matches usable', () async {
+    final directory = await Directory.systemTemp.createTemp('jimaku-partial-');
+    addTearDown(() => directory.delete(recursive: true));
+    final service = JimakuSubtitleService(
+      client: MockClient((request) async {
+        final path = request.url.path;
+        if (path.endsWith('/search')) {
+          final anime = request.url.queryParameters['anime'] == 'true';
+          return http.Response(
+            jsonEncode([
+              {'id': anime ? 1 : 2, 'name': 'Show'},
+            ]),
+            200,
+          );
+        }
+        if (path.endsWith('/1/files') || path.endsWith('broken.srt')) {
+          return http.Response('', 503);
+        }
+        if (path.endsWith('/2/files')) {
+          return http.Response(
+            jsonEncode([
+              for (final version in ['broken', 'working'])
+                {
+                  'url': 'https://jimaku.cc/$version.srt',
+                  'name': 'Show - 01 $version.srt',
+                },
+            ]),
+            200,
+          );
+        }
+        return http.Response('ok', 200);
+      }),
+    );
+    addTearDown(service.close);
+    final files = await service.findMatchingFiles(
+      apiKey: 'key',
+      guess: const JimakuMediaGuess(title: 'Show', episode: 1),
+    );
+    final downloaded = await service.downloadFiles(
+      apiKey: 'key',
+      files: files,
+      outputDirectory: directory,
+    );
+    expect(
+      downloaded.single.uri.pathSegments.last,
+      '[Live action] Show - 01 working.srt',
+    );
+    expect(await downloaded.single.readAsString(), 'ok');
+    await expectLater(
+      service.downloadFiles(
+        apiKey: 'key',
+        files: [files.first],
+        outputDirectory: directory,
+      ),
+      throwsA(isA<JimakuException>()),
+    );
   });
 
   test('matches absolute One Piece episodes in season-numbered SRT files', () {

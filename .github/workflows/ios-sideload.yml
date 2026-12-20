@@ -283,5 +283,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: release-ios/${{ steps.package.outputs.ipa_name }}
+          body_path: ${{ hashFiles(format('docs/releases/{0}.md', github.ref_name)) != '' && format('docs/releases/{0}.md', github.ref_name) || '' }}
           fail_on_unmatched_files: true
           prerelease: ${{ contains(github.ref_name, '-') }}

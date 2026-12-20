@@ -344,6 +344,13 @@ jobs:
       - build-and-release-linux
     runs-on: ubuntu-latest
     steps:
+      - name: Read release notes from the tagged source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          sparse-checkout: docs/releases
+          persist-credentials: false
+
       - name: download release packages
         uses: actions/download-artifact@v8
         with:
@@ -357,6 +364,7 @@ jobs:
           artifacts: "release-packages/*"
           artifactErrorsFailBuild: true
           allowUpdates: true
+          bodyFile: ${{ hashFiles(format('docs/releases/{0}.md', env.RELEASE_TAG)) != '' && format('docs/releases/{0}.md', env.RELEASE_TAG) || '' }}
           omitBodyDuringUpdate: true
           immutableCreate: true
           prerelease: ${{ contains(env.RELEASE_TAG, '-') }}

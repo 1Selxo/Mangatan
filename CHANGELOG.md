@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 1.3.3+225 - 2026-12-20
+
+- Unified the novel reader, refreshed the library and history views, and
+  improved word lookup, highlights, illustrations and paragraph reading.
+- Updated HoshiDicts and the Hoshi popup, added dictionary categories for
+  Anki and linked read-only Hachidori libraries.
+- Added automatic desktop Mihon server setup and updates, and fixed Linux
+  video rendering and startup problems.
+
+See the [full release notes and dictionary upgrade instructions](docs/releases/v1.3.3.md).
+
 ## 1.2.19+203 - 2026-09-07
 
 - Fixed bulk episode downloads so "Next X" skips watched, downloaded, and

@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:mangayomi/modules/more/settings/browse/providers/browse_state_provider.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
+import 'package:mangayomi/services/m_extension_server.dart';
 
 /// Says, on desktop, that Mihon extensions need the extension server, and
 /// leads to it; in the offline tone, the one for "something is missing".
@@ -24,51 +25,65 @@ class ExtensionServerWarningBanner extends ConsumerWidget {
         final l10n = context.l10n;
         final tokens = context.shiori;
         final tone = tokens.color.offline;
-        return Container(
-          margin: const EdgeInsets.symmetric(
-            horizontal: ShioriSpace.s12,
-            vertical: ShioriSpace.s8,
-          ),
-          padding: const EdgeInsets.all(ShioriSpace.s12),
-          decoration: BoxDecoration(
-            color: tone.background,
-            borderRadius: BorderRadius.circular(ShioriShape.card),
-          ),
-          child: Row(
-            spacing: ShioriSpace.s12,
-            children: [
-              Icon(
-                Symbols.warning_rounded,
-                fill: 1,
-                color: tone.foreground,
-                size: tokens.scaled(24),
+        return ValueListenableBuilder(
+          valueListenable: MExtensionServerPlatform.setupProgress,
+          builder: (context, progress, warning) {
+            if (progress == null) return warning!;
+            return ListTile(
+              title: Text(l10n.android_proxy_server_mihon),
+              subtitle: LinearProgressIndicator(
+                value: progress.total == 0
+                    ? null
+                    : progress.received / progress.total,
               ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: ShioriSpace.s4,
-                  children: [
-                    Text(
-                      l10n.android_proxy_server_mihon,
-                      style: tokens.text.row.copyWith(
-                        color: tokens.color.fg,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    Text(
-                      l10n.extension_server_intro_with_jre,
-                      style: tokens.caption,
-                    ),
-                  ],
+            );
+          },
+          child: Container(
+            margin: const EdgeInsets.symmetric(
+              horizontal: ShioriSpace.s12,
+              vertical: ShioriSpace.s8,
+            ),
+            padding: const EdgeInsets.all(ShioriSpace.s12),
+            decoration: BoxDecoration(
+              color: tone.background,
+              borderRadius: BorderRadius.circular(ShioriShape.card),
+            ),
+            child: Row(
+              spacing: ShioriSpace.s12,
+              children: [
+                Icon(
+                  Symbols.warning_rounded,
+                  fill: 1,
+                  color: tone.foreground,
+                  size: tokens.scaled(24),
                 ),
-              ),
-              ShioriButton(
-                icon: Symbols.download_rounded,
-                label: l10n.download,
-                onPressed: () => context.push('/extensionServer'),
-              ),
-            ],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    spacing: ShioriSpace.s4,
+                    children: [
+                      Text(
+                        l10n.android_proxy_server_mihon,
+                        style: tokens.text.row.copyWith(
+                          color: tokens.color.fg,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        l10n.extension_server_intro_with_jre,
+                        style: tokens.caption,
+                      ),
+                    ],
+                  ),
+                ),
+                ShioriButton(
+                  icon: Symbols.download_rounded,
+                  label: l10n.download,
+                  onPressed: () => context.push('/extensionServer'),
+                ),
+              ],
+            ),
           ),
         );
       },

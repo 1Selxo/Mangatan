@@ -53,6 +53,7 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 # System-level dependencies.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
+pkg_check_modules(WEBKIT REQUIRED IMPORTED_TARGET webkit2gtk-4.1>=2.40)
 
 # Optional image decoding libraries for the native Linux image decoder.
 # Install with: sudo apt install libjpeg-dev libpng-dev libavif-dev libwebp-dev (Debian/Ubuntu)
@@ -71,6 +72,7 @@ add_definitions(-DAPPLICATION_ID="${APPLICATION_ID}")
 add_executable(${BINARY_NAME}
   "main.cc"
   "my_application.cc"
+  "novel_reader.cc"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
 )
 
@@ -78,9 +80,18 @@ add_executable(${BINARY_NAME}
 # that need different build settings.
 apply_standard_settings(${BINARY_NAME})
 
-# Add dependency libraries. Add any application-specific dependencies here.
+# Resolve exception unwinding before Flutter and its bundled plugins. On
+# glibc, loading the engine first can turn a caught C++ exception (for
+# example, an unavailable ALSA mixer) into a startup abort.
+find_library(MANGATAN_UNWINDER NAMES libgcc_s.so.1)
+if(MANGATAN_UNWINDER)
+  target_link_libraries(${BINARY_NAME} PRIVATE
+    "-Wl,--push-state,--no-as-needed" "${MANGATAN_UNWINDER}" "-Wl,--pop-state")
+endif()
+
 target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
+target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::WEBKIT)
 target_link_libraries(${BINARY_NAME} PRIVATE ${MIMALLOC_LIB})
 
 # Run the Flutter tool portions of the build. This must not be removed.
@@ -100,6 +111,26 @@ set_target_properties(${BINARY_NAME}
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# Apply the mpv result and frame scheduling fixes to a build-local copy.
+# Flutter's plugin symlink points into the shared pub cache.
+get_target_property(MEDIA_KIT_DIR media_kit_video_plugin SOURCE_DIR)
+get_target_property(MEDIA_KIT_SOURCES media_kit_video_plugin SOURCES)
+set(VIDEO_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/media-kit-linux-video.patch")
+set(PATCHED_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/video_output.cc")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${VIDEO_PATCH}" "${MEDIA_KIT_DIR}/video_output.cc")
+execute_process(
+  COMMAND patch --batch --forward --fuzz=0 -o "${PATCHED_OUTPUT}"
+          "${MEDIA_KIT_DIR}/video_output.cc" "${VIDEO_PATCH}"
+  RESULT_VARIABLE PATCH_RESULT
+)
+if(NOT PATCH_RESULT EQUAL 0)
+  message(FATAL_ERROR "Recheck the Linux video patch against the pinned media-kit revision.")
+endif()
+list(REMOVE_ITEM MEDIA_KIT_SOURCES "video_output.cc")
+set_property(TARGET media_kit_video_plugin PROPERTY SOURCES
+  ${MEDIA_KIT_SOURCES} "${PATCHED_OUTPUT}")
+target_include_directories(media_kit_video_plugin PRIVATE "${MEDIA_KIT_DIR}")
 
 # === Installation ===
 # By default, "installing" just makes a relocatable bundle in the build
@@ -119,6 +150,8 @@ set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}/lib")
 
 install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
+install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/Start-Mangatan"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}" COMPONENT Runtime)
 
 install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   COMPONENT Runtime)

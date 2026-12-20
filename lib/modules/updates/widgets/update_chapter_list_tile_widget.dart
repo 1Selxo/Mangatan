@@ -1,3 +1,5 @@
+import 'package:mangayomi/modules/widgets/reading_activity_row.dart';
+
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
@@ -42,32 +44,46 @@ class UpdateChapterListTileWidget extends ConsumerWidget {
 
   /// The cover, the title and the chapter. [openDetail] lets the cover open
   /// the series on its own, which only a pointer can reach.
-  ShioriListRow _row(
+  Widget _row(
     BuildContext context,
     WidgetRef ref, {
     VoidCallback? onTap,
     bool openDetail = false,
     Widget? trailing,
   }) {
-    final height = context.shiori.density.rowHeight - ShioriSpace.s8;
-    return ShioriListRow(
-      leading: ShioriThumbnail(
+    final height = openDetail
+        ? 64.0
+        : context.shiori.density.rowHeight - ShioriSpace.s8;
+    final cover = ShioriThumbnail(
+      height: height,
+      semanticLabel: openDetail ? manga.name : null,
+      onTap: openDetail
+          ? () => context.push('/manga-reader/detail', extra: manga.id)
+          : null,
+      child: DeferredCoverImage(
+        width: height * coverAspect,
         height: height,
-        semanticLabel: openDetail ? manga.name : null,
-        onTap: openDetail
-            ? () => context.push('/manga-reader/detail', extra: manga.id)
-            : null,
-        child: DeferredCoverImage(
-          width: height * coverAspect,
-          height: height,
-          builder: (context) => Image(
-            image: _cover(ref),
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
-            errorBuilder: (_, _, _) => const SizedBox.shrink(),
-          ),
+        builder: (context) => Image(
+          image: _cover(ref),
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          errorBuilder: (_, _, _) => const SizedBox.shrink(),
         ),
       ),
+    );
+    if (onTap != null) {
+      return ReadingActivityRow(
+        cover: cover,
+        series: manga.name ?? '',
+        chapter: chapter.name ?? '',
+        read: chapter.isRead ?? false,
+        bookmarked: chapter.isBookmarked ?? false,
+        onTap: onTap,
+        trailing: trailing,
+      );
+    }
+    return ShioriListRow(
+      leading: cover,
       title: manga.name!,
       subtitle: chapter.name,
       dimmed: chapter.isRead ?? false,

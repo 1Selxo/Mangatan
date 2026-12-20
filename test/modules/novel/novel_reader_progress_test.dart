@@ -25,10 +25,10 @@ void main() {
     expect(
       formatNovelReaderProgress(
         progress: 0.1236,
-        totalCharacterCount: 1000,
+        totalCharacterCount: 35000,
         exactCharacterCount: 4321,
       ),
-      '12.4 % / 4321',
+      '4321 / 35000   12.36%',
     );
   });
 }

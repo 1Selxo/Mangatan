@@ -25,7 +25,10 @@ String formatNovelReaderProgress({
     totalCharacterCount: totalCharacterCount,
     exactCharacterCount: exactCharacterCount,
   );
-  return '${formatNovelProgressPercentage(progress)} / $characterCount';
+  final percentage =
+      '${(_normalizedProgress(progress) * 100).toStringAsFixed(2)}%';
+  if (totalCharacterCount <= 0) return percentage;
+  return '${characterCount.clamp(0, totalCharacterCount)} / $totalCharacterCount   $percentage';
 }
 
 double _normalizedProgress(double progress) {

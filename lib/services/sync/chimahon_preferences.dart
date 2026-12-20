@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:fixnum/fixnum.dart';
 import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupPreference.pb.dart';
 import 'package:mangayomi/services/mining/anki_markers.dart';
+import 'package:mangayomi/services/mining/dictionary_profile.dart';
 import 'package:protobuf/protobuf.dart';
 
 enum ChimahonPreferenceKind {
@@ -146,6 +147,7 @@ class ChimahonLanguageProfile {
     required this.enabledDictionaries,
     required this.dictionaryCollapseMode,
     required this.dictionaryDisplayModes,
+    this.dictionaryCategories,
     required this.languageCode,
   });
 
@@ -165,6 +167,8 @@ class ChimahonLanguageProfile {
   final Set<String> enabledDictionaries;
   final String dictionaryCollapseMode;
   final Map<String, String> dictionaryDisplayModes;
+  // An older client omits this key. An explicit empty map resets categories.
+  final Map<String, String>? dictionaryCategories;
   final String languageCode;
 
   factory ChimahonLanguageProfile.fromJson(Map<String, dynamic> json) {
@@ -209,6 +213,9 @@ class ChimahonLanguageProfile {
       dictionaryCollapseMode:
           json['dictionaryCollapseMode']?.toString() ?? 'expand_all',
       dictionaryDisplayModes: _stringMap(json['dictionaryDisplayModes']),
+      dictionaryCategories: json['dictionaryCategories'] is Map
+          ? DictionaryCategory.fromJson(json['dictionaryCategories'])
+          : null,
       languageCode: json['languageCode']?.toString() ?? '',
     );
   }
@@ -230,6 +237,8 @@ class ChimahonLanguageProfile {
     'enabledDictionaries': enabledDictionaries.toList(),
     'dictionaryCollapseMode': dictionaryCollapseMode,
     'dictionaryDisplayModes': dictionaryDisplayModes,
+    if (dictionaryCategories != null)
+      'dictionaryCategories': dictionaryCategories,
     'languageCode': languageCode,
   };
 

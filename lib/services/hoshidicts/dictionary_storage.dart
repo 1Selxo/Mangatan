@@ -23,6 +23,9 @@ class DictionaryPaths {
 class InstalledDictionary {
   final String name;
   final String displayName;
+
+  /// Title used in native lookup results, independent of a user rename.
+  final String? sourceTitle;
   final bool hasTerms;
   final bool hasFrequencies;
   final bool hasPitch;
@@ -35,6 +38,7 @@ class InstalledDictionary {
   const InstalledDictionary({
     required this.name,
     String? displayName,
+    this.sourceTitle,
     required this.hasTerms,
     required this.hasFrequencies,
     required this.hasPitch,
@@ -272,6 +276,7 @@ class DictionaryStorage {
     final index = _readDictionaryIndex(directory);
     return InstalledDictionary(
       name: name,
+      sourceTitle: index?['title']?.toString(),
       displayName:
           metadata?['displayName']?.toString() ?? index?['title']?.toString(),
       hasTerms: _flag(metadata?['terms']) ?? !hasKanjiMarker,

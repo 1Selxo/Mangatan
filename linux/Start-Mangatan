@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+# Load the system unwinder first on Void Linux (glibc).
+if [ -r /usr/lib/libgcc_s.so.1 ]; then
+  export LD_PRELOAD="/usr/lib/libgcc_s.so.1${LD_PRELOAD:+:$LD_PRELOAD}"
+fi
+exec ./mangayomi "$@"

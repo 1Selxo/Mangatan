@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mangayomi/eval/model/m_bridge.dart';
 import 'package:mangayomi/modules/more/settings/dictionary/dictionary_settings_section.dart';
+import 'package:mangayomi/modules/more/settings/dictionary/dictionary_categories_screen.dart';
 import 'package:mangayomi/modules/more/settings/dictionary/widgets/edit_text_dialog.dart';
 import 'package:mangayomi/modules/mining/reader_lookup_trigger.dart';
 import 'package:mangayomi/modules/mining/widgets/dictionary_lookup_history_sheet.dart';
@@ -546,6 +547,34 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
         ?byName.remove(name),
       ...byName.values,
     ];
+  }
+
+  Future<void> _editDictionaryCategories() async {
+    final profile = _activeProfile;
+    final saved = await Navigator.of(context).push<Map<String, String>>(
+      MaterialPageRoute(
+        builder: (_) => DictionaryCategoriesScreen(
+          profile: profile,
+          dictionaries: _dictionaries,
+        ),
+      ),
+    );
+    if (!mounted || saved == null || profile.id != _activeProfile.id) return;
+    await _updateActiveProfile(
+      _activeProfile.copyWith(dictionaryCategories: saved),
+    );
+  }
+
+  String get _categorySummary {
+    final terms = _dictionaries
+        .where((item) => item.hasTerms)
+        .map((item) => item.name);
+    final categories = _activeProfile.categoriesFor(terms);
+    int count(DictionaryCategory value) =>
+        terms.where((name) => categories[name] == value.name).length;
+    return '${count(DictionaryCategory.monolingual)} monolingual · '
+        '${count(DictionaryCategory.bilingual)} bilingual · '
+        '${count(DictionaryCategory.exclude)} excluded';
   }
 
   Future<void> _updateActiveProfile(DictionaryProfile profile) async {
@@ -1382,6 +1411,13 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
                     },
                   ),
                 ),
+                ListTile(
+                  leading: const Icon(Icons.category_outlined),
+                  title: const Text('Dictionary categories'),
+                  subtitle: Text(_categorySummary),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _editDictionaryCategories,
+                ),
                 if (_dictionaries.isEmpty)
                   const ListTile(
                     leading: Icon(Icons.menu_book_outlined),
@@ -1642,7 +1678,7 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
                     initialValue: _lookupTrigger,
                     decoration: const InputDecoration(
                       labelText: 'Lookup trigger',
-                      helperText: 'Used in manga and EPUB readers when hover lookup is off',
+                      helperText: 'Used in manga and novel readers when hover lookup is off',
                       prefixIcon: Icon(Icons.mouse_outlined),
                     ),
                     items: const [
@@ -1900,7 +1936,7 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
                 ),
                 SwitchListTile(
                   secondary: const Icon(Icons.mouse),
-                  title: const Text('Lookup OCR text on hover'),
+                  title: const Text('Look up words on hover'),
                   subtitle: const Text(
                     'Open dictionary popups by hovering OCR text instead of tapping it',
                   ),

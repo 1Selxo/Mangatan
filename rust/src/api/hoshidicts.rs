@@ -347,6 +347,58 @@ mod tests {
     };
     use std::{env, fs, path::PathBuf, process};
 
+    #[test]
+    fn imports_metadata_and_looks_up_emphatic_negative_forms() {
+        use std::io::Write;
+        use zip::{write::SimpleFileOptions, ZipWriter};
+
+        let root = env::temp_dir().join(format!("mangatan-hoshi-forms-{}", process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let zip = root.join("fixture.zip");
+        let mut writer = ZipWriter::new(fs::File::create(&zip).unwrap());
+        for (name, contents) in [
+            (
+                "index.json",
+                r#"{"title":"日本語","format":3,"revision":"1"}"#,
+            ),
+            (
+                "term_bank_1.json",
+                r#"[["食べる","たべる","","v1",0,["eat"],1,""],
+                    ["書く","かく","","v5",0,["write"],2,""]]"#,
+            ),
+            (
+                "term_meta_bank_1.json",
+                r#"[["食べる","freq",42],
+                    ["食べる","pitch",{"reading":"たべる","pitches":[{"position":2}]}]]"#,
+            ),
+        ] {
+            writer
+                .start_file(name, SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(contents.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+        let result = hoshidicts_import_dictionary(
+            zip.to_string_lossy().into_owned(),
+            root.to_string_lossy().into_owned(),
+            true,
+        )
+        .unwrap();
+        assert!(result.success, "{:?}", result.errors);
+        let paths = vec![root.join(result.title).to_string_lossy().into_owned()];
+        let session = hoshidicts_create_lookup_session().unwrap();
+        hoshidicts_rebuild_query(&session, paths.clone(), paths.clone(), paths).unwrap();
+        for text in ["食べやしない", "食べやしません"] {
+            let hits = hoshidicts_lookup(&session, text.to_owned(), 16, 16).unwrap();
+            let hit = hits.iter().find(|hit| hit.matched == text).unwrap();
+            assert_eq!(hit.term.expression, "食べる");
+            assert_eq!(hit.term.frequencies[0].frequencies[0].value, 42);
+            assert_eq!(hit.term.pitches[0].pitch_positions, [2]);
+        }
+        drop(session);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     /// Imports large, locally supplied dictionaries without checking them into
     /// the repository. Separate paths with `|` in HOSHIDICTS_TEST_ZIPS.
     #[test]

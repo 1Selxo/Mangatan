@@ -12,6 +12,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:mangayomi/eval/model/m_bridge.dart';
 import 'package:mangayomi/main.dart';
 import 'package:mangayomi/modules/mining/widgets/dictionary_glossary.dart';
+import 'package:mangayomi/modules/widgets/reader_browser.dart';
 import 'package:mangayomi/services/hoshidicts/hoshidicts_backend.dart';
 import 'package:mangayomi/services/hoshidicts/yomitan_kanji_dictionary.dart';
 import 'package:mangayomi/services/mining/anki_audio_service.dart';
@@ -88,6 +89,7 @@ class HoshiDictionaryPopup extends StatefulWidget {
     required this.preferences,
     required this.onMatchChanged,
     required this.onDismiss,
+    required this.linuxFallback,
     this.onLoadingChanged,
     this.onLookupError,
     this.onNavigationChanged,
@@ -103,6 +105,7 @@ class HoshiDictionaryPopup extends StatefulWidget {
   final DictionaryPopupPreferences preferences;
   final ValueChanged<int> onMatchChanged;
   final VoidCallback onDismiss;
+  final WidgetBuilder linuxFallback;
   final ValueChanged<bool>? onLoadingChanged;
   final ValueChanged<Object>? onLookupError;
   final ValueChanged<HoshiDictionaryNavigationState>? onNavigationChanged;
@@ -117,10 +120,10 @@ class HoshiDictionaryPopup extends StatefulWidget {
 class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
   Future<_HoshiPopupData>? _shellFuture;
   late Future<Map<String, String>> _stylesFuture;
-  InAppWebViewController? _controller;
+  ReaderBrowser? _controller;
+  bool _webKitFailed = false;
   List<HoshiLookupResult> _results = const [];
   List<Map<String, dynamic>> _entries = const [];
-  Map<String, Map<String, String>> _dictionaryMediaData = const {};
   bool _exporting = false;
   AnkiExportJobController? _activeExportJob;
   StreamSubscription<AnkiExportJobState>? _exportJobSubscription;
@@ -159,6 +162,7 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
       oldWidget.controller?._detach(this);
       widget.controller?._attach(this);
     }
+    if (_webKitFailed) return;
     final profileChanged =
         _profileRevision(oldWidget.profile) != _profileRevision(widget.profile);
     final preferencesChanged = oldWidget.preferences != widget.preferences;
@@ -237,20 +241,17 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
     required ThemeData theme,
     required bool dark,
   }) async {
-    final values = await Future.wait<dynamic>([
-      rootBundle.loadString('assets/hoshi_popup/popup.css'),
-      rootBundle.loadString('assets/hoshi_popup/popup.js'),
-      rootBundle.loadString('assets/hoshi_popup/selection.js'),
+    final profile = await _resolvedProfile();
+    final (assets, audio) = await (
+      loadHoshiPopupAssets(profile.languageCode),
       MiningPreferences.getAnkiAudioPreferences(),
-      _resolvedProfile(),
-    ]);
-    final profile = values[4] as DictionaryProfile;
+    ).wait;
     return _HoshiPopupData(
       html: buildHoshiPopupHtml(
-        popupCss: values[0] as String,
-        popupJs: values[1] as String,
-        selectionJs: values[2] as String,
-        audioPreferences: values[3] as AnkiAudioPreferences,
+        popupCss: assets.css,
+        popupJs: assets.popup,
+        selectionJs: assets.selection,
+        audioPreferences: audio,
         allowDuplicates: profile.duplicateAction == 'allow',
         profile: profile,
         preferences: widget.preferences,
@@ -267,28 +268,9 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
     return {for (final style in styles) style.dictName: style.styles};
   }
 
-  void _setResults(
-    List<HoshiLookupResult> results, {
-    required Map<String, Map<String, String>> dictionaryMediaData,
-  }) {
+  void _setResults(List<HoshiLookupResult> results) {
     _results = results;
     _entries = hoshiPopupEntries(results);
-    _dictionaryMediaData = dictionaryMediaData;
-  }
-
-  Future<Map<String, Map<String, String>>> _loadPopupMedia(
-    List<HoshiLookupResult> results,
-  ) {
-    if (_usesStableCustomSchemes) return Future.value(const {});
-    return hoshiPopupMediaDataUris(
-      results,
-      (dictionary, path) => HoshidictsLookupBackend.instance.getMediaFile(
-        dictName: dictionary,
-        mediaPath: path,
-        profile: widget.profile,
-      ),
-      existing: _dictionaryMediaData,
-    );
   }
 
   Future<void> _lookupAndRender(
@@ -313,12 +295,7 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
                 ));
       if (!mounted || generation != _lookupGeneration) return;
       final unchanged = query == _resultQuery && identical(results, _results);
-      _setResults(
-        results,
-        dictionaryMediaData: unchanged
-            ? _dictionaryMediaData
-            : const <String, Map<String, String>>{},
-      );
+      _setResults(results);
       _resultQuery = query;
       _emptyMessage = 'No dictionary results found.';
       if (!unchanged) await _replaceRender();
@@ -330,12 +307,9 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
         // before presentation without moving the reader highlight early.
         widget.onMatchChanged(results.first.matched.length);
       }
-      if (!unchanged && !_usesStableCustomSchemes && results.isNotEmpty) {
-        unawaited(_hydratePopupMedia(generation, results));
-      }
     } catch (error) {
       if (!mounted || generation != _lookupGeneration) return;
-      _setResults(const [], dictionaryMediaData: const {});
+      _setResults(const []);
       _resultQuery = query;
       _emptyMessage = 'Dictionary lookup failed. Search again to retry.';
       widget.onLookupError?.call(error);
@@ -347,21 +321,6 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
       if (mounted && generation == _lookupGeneration) {
         _notifyLoadingChanged(false);
       }
-    }
-  }
-
-  Future<void> _hydratePopupMedia(
-    int generation,
-    List<HoshiLookupResult> results,
-  ) async {
-    try {
-      final dictionaryMediaData = await _loadPopupMedia(results);
-      if (!mounted || generation != _lookupGeneration) return;
-      _dictionaryMediaData = dictionaryMediaData;
-      await _replaceRender();
-    } catch (_) {
-      // The text definitions are already rendered. Missing optional media
-      // must not delay or invalidate the lookup/highlight interaction.
     }
   }
 
@@ -383,9 +342,7 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
       profile: widget.profile,
     );
     if (!mounted || generation != _lookupGeneration) return 0;
-    final dictionaryMediaData = await _loadPopupMedia(results);
-    if (!mounted || generation != _lookupGeneration) return 0;
-    _setResults(results, dictionaryMediaData: dictionaryMediaData);
+    _setResults(results);
     _resultQuery = normalized;
     _renderedQuery = normalized;
     return _entries.length;
@@ -398,7 +355,7 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
       profile: widget.profile,
     );
     if (!mounted || generation != _lookupGeneration) return 0;
-    _setResults(results, dictionaryMediaData: const {});
+    _setResults(results);
     _resultQuery = character;
     _renderedQuery = character;
     return _entries.length;
@@ -529,6 +486,7 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
           !profile.duplicateCheck ||
           content['allowDuplicate'] == true ||
           dictionaryProfile.duplicateAction == 'allow';
+      final cardBuilder = await AnkiCardBuilder.forProfile(dictionaryProfile);
       if (await _usesAnkiMobile()) {
         final dictionaryMedia = await _loadAnkiDictionaryMedia(
           content['dictionaryMedia'],
@@ -540,7 +498,7 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
           reading: selectedResult.term.reading,
           preferences: audioPreferences,
         );
-        final draft = await const AnkiCardBuilder().build(
+        final draft = await cardBuilder.build(
           result: selectedResult,
           context: effectiveContext,
           profile: profile,
@@ -558,7 +516,7 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
           allowDuplicate: allowDuplicate,
         );
       } else {
-        final pending = await const AnkiCardBuilder().buildPending(
+        final pending = await cardBuilder.buildPending(
           result: selectedResult,
           context: effectiveContext,
           profile: profile,
@@ -652,7 +610,8 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
     return files;
   }
 
-  void _registerHandlers(InAppWebViewController controller) {
+  void _registerHandlers(ReaderBrowser controller) {
+    _controller = controller;
     controller.addJavaScriptHandler(
       handlerName: 'getEntries',
       callback: (arguments) {
@@ -795,9 +754,17 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
         return true;
       },
     );
-    for (final name in const ['swipeDismiss', 'buttonRects']) {
-      controller.addJavaScriptHandler(handlerName: name, callback: (_) => null);
-    }
+    controller.addJavaScriptHandler(
+      handlerName: 'buttonRects',
+      callback: (_) => null,
+    );
+    controller.addJavaScriptHandler(
+      handlerName: 'swipeDismiss',
+      callback: (_) {
+        if (mounted) widget.onDismiss();
+        return true;
+      },
+    );
   }
 
   Future<List<Map<String, String>>> _getTermAudioSources(
@@ -853,18 +820,14 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
   Future<void> _render(Map<String, String> styles) async {
     await _evaluateJavascript(
       'window.dictionaryStyles = ${jsonEncode(styles)};'
-      '${hoshiReplaceRenderScriptForEntries(_entries, mediaDataUris: _dictionaryMediaData, emptyMessage: _emptyMessage)}',
+      '${hoshiReplaceRenderScriptForEntries(_entries, emptyMessage: _emptyMessage)}',
     );
   }
 
   Future<void> _replaceRender() async {
     if (!_webReady) return;
     await _evaluateJavascript(
-      hoshiReplaceRenderScriptForEntries(
-        _entries,
-        mediaDataUris: _dictionaryMediaData,
-        emptyMessage: _emptyMessage,
-      ),
+      hoshiReplaceRenderScriptForEntries(_entries, emptyMessage: _emptyMessage),
     );
   }
 
@@ -898,6 +861,14 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
 
   void _scrollPopupBy(Offset delta) {
     if (!_webReady || delta == Offset.zero) return;
+    if (widget.preferences.paginatedScrolling && delta.dy != 0) {
+      unawaited(
+        _evaluateJavascript(
+          'window.hoshiPopupGeometry?.scrollByViewport(${delta.dy.sign}, window.reducedMotionScrollScale);',
+        ),
+      );
+      return;
+    }
     unawaited(
       _evaluateJavascript(
         'window.scrollBy(${delta.dx.toStringAsFixed(2)}, '
@@ -920,8 +891,40 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
     if (!_webReady) _shellFuture = null;
   }
 
+  Future<void> _onPopupReady() async {
+    if (!mounted || _webKitFailed) return;
+    final browser = _controller;
+    _webReady = true;
+    final styles = await _stylesFuture;
+    if (!mounted || _controller != browser) return;
+    await _render(styles);
+    if (!mounted || _controller != browser) return;
+    _renderedQuery = _resultQuery;
+    if (_resultQuery == widget.text.trim() && _results.isNotEmpty) {
+      widget.onMatchChanged(_results.first.matched.length);
+    }
+    if (_requestedQuery != widget.text.trim()) {
+      await _lookupAndRender(
+        widget.text,
+        notifyMatch: true,
+        initialResults: widget.initialResults,
+      );
+    }
+  }
+
+  void _useLinuxFallback() {
+    if (!mounted || _webKitFailed) return;
+    _lookupGeneration++;
+    _webReady = false;
+    _controller = null;
+    _notifyLoadingChanged(false);
+    widget.onNavigationChanged?.call(HoshiDictionaryNavigationState.empty);
+    setState(() => _webKitFailed = true);
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (_webKitFailed) return widget.linuxFallback(context);
     final theme = Theme.of(context);
     final shellFuture = _shellFuture ??= _loadShell(
       theme: theme,
@@ -934,6 +937,9 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
           return const Center(child: CircularProgressIndicator());
         }
         if (snapshot.hasError) {
+          if (defaultTargetPlatform == TargetPlatform.linux) {
+            return widget.linuxFallback(context);
+          }
           return Center(
             child: TextButton(
               onPressed: () => setState(() => _shellFuture = null),
@@ -954,48 +960,52 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              InAppWebView(
-                key: ValueKey(_documentRevision),
-                webViewEnvironment: webViewEnvironment,
-                initialData: InAppWebViewInitialData(
-                  data: data.html,
-                  baseUrl: WebUri('https://hoshi-popup.local/'),
-                ),
-                initialSettings: InAppWebViewSettings(
-                  transparentBackground: true,
-                  resourceCustomSchemes: _usesStableCustomSchemes
-                      ? const ['image']
-                      : const [],
-                  supportZoom: false,
-                  disableHorizontalScroll: true,
-                  horizontalScrollBarEnabled: false,
-                  verticalScrollBarEnabled: true,
-                  isInspectable: kDebugMode,
-                ),
-                onWebViewCreated: (controller) {
-                  _controller = controller;
-                  _registerHandlers(controller);
-                },
-                onLoadStop: (_, _) async {
-                  _webReady = true;
-                  await _render(await _stylesFuture);
-                  _renderedQuery = _resultQuery;
-                  if (_resultQuery == widget.text.trim() &&
-                      _results.isNotEmpty) {
-                    widget.onMatchChanged(_results.first.matched.length);
-                  }
-                  if (_requestedQuery != widget.text.trim()) {
-                    await _lookupAndRender(
-                      widget.text,
-                      notifyMatch: true,
-                      initialResults: widget.initialResults,
+              if (defaultTargetPlatform == TargetPlatform.linux)
+                LinuxReaderView.popup(
+                  key: ValueKey(_documentRevision),
+                  popupHtml: data.html,
+                  onCreated: (browser) {
+                    _registerHandlers(browser);
+                    browser.addJavaScriptHandler(
+                      handlerName: 'popupReady',
+                      callback: (_) => _onPopupReady(),
                     );
-                  }
-                },
-                onLoadResourceWithCustomScheme: _usesStableCustomSchemes
-                    ? (_, request) => _loadDictionaryMedia(request)
-                    : null,
-              ),
+                  },
+                  onFailure: (_) => _useLinuxFallback(),
+                )
+              else
+                InAppWebView(
+                  key: ValueKey(_documentRevision),
+                  webViewEnvironment: webViewEnvironment,
+                  initialData: InAppWebViewInitialData(
+                    data: data.html,
+                    baseUrl: WebUri('https://hoshi-popup.local/'),
+                  ),
+                  initialSettings: InAppWebViewSettings(
+                    transparentBackground: true,
+                    resourceCustomSchemes: _usesStableCustomSchemes
+                        ? const ['image']
+                        : const [],
+                    supportZoom: false,
+                    disableHorizontalScroll: true,
+                    horizontalScrollBarEnabled: false,
+                    verticalScrollBarEnabled: true,
+                    isInspectable: kDebugMode,
+                  ),
+                  onWebViewCreated: (controller) => _registerHandlers(
+                    ReaderBrowser(
+                      (source) => controller.evaluateJavascript(source: source),
+                      (name, callback) => controller.addJavaScriptHandler(
+                        handlerName: name,
+                        callback: callback,
+                      ),
+                    ),
+                  ),
+                  onLoadStop: (_, _) => _onPopupReady(),
+                  onLoadResourceWithCustomScheme: _usesStableCustomSchemes
+                      ? (_, request) => _loadDictionaryMedia(request)
+                      : null,
+                ),
               if (_activeExportJob?.state case final state?
                   when state != AnkiExportJobState.idle)
                 Align(
@@ -1164,6 +1174,51 @@ Map<String, dynamic> hoshiPopupEntry(HoshiLookupResult result) {
   };
 }
 
+/// Hoshi Reader Android separates language-specific word boundaries from
+/// the selection engine. Only load the policy needed for this profile.
+Future<({String css, String popup, String selection})> loadHoshiPopupAssets(
+  String languageCode,
+) async {
+  final language = switch (languageCode
+      .trim()
+      .toLowerCase()
+      .split(RegExp('[-_]'))
+      .first) {
+    'zh' => 'zh',
+    'ko' => 'ko',
+    'en' => 'en',
+    _ => 'ja',
+  };
+  Future<String> read(List<String> files) async => (await Future.wait(
+    files.map((name) => rootBundle.loadString('assets/hoshi_popup/$name')),
+  )).join('\n');
+  final (css, popup, selection) = await (
+    read(['popup-theme.css', 'popup.css']),
+    read(['popup.js', 'popup-gestures.js']),
+    read([
+      'language-ja.js',
+      if (language == 'zh' || language == 'ko') 'language-cjk.js',
+      'selection-$language.js',
+      'selection.js',
+    ]),
+  ).wait;
+  return (
+    css: css,
+    popup: popup,
+    selection:
+        "$selection\nwindow.hoshiSelection.configure({language:'$language',rubyAwareRects:true});",
+  );
+}
+
+// Keep the real window.webkit namespace intact on WebKitGTK and Apple
+// platforms. Only the bundled scripts use this adapter for Hoshi messages.
+String _bindHoshiBridge(String script) => script
+    .replaceAll(
+      'window.webkit?.messageHandlers',
+      'window.hoshiBridge?.messageHandlers',
+    )
+    .replaceAll('webkit.messageHandlers', 'window.hoshiBridge.messageHandlers');
+
 String buildHoshiPopupHtml({
   required String popupCss,
   required String popupJs,
@@ -1218,6 +1273,9 @@ String buildHoshiPopupHtml({
   final firstAudioSource = audioPreferences.effectiveSources.firstOrNull;
   const nativeHandlers = [
     'getEntries',
+    'swipeDismiss',
+    'tapOutside',
+    'dictionaryMedia',
     'lookupRedirect',
     'kanjiLookup',
     'textSelected',
@@ -1233,7 +1291,7 @@ String buildHoshiPopupHtml({
   ];
   final html =
       '''<!DOCTYPE html>
-<html$languageAttribute style="color-scheme: $colorScheme">
+<html$languageAttribute data-hoshi-color-scheme="$colorScheme" data-hoshi-eink-mode="${preferences.eInkMode}" style="color-scheme: $colorScheme">
 <head>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <style>$popupCss</style>
@@ -1348,10 +1406,21 @@ String buildHoshiPopupHtml({
     window.customCSS = $customCss;
     window.scanNonJapaneseText = true;
     window.scanLength = $hoshiPopupScanLength;
-    window.swipeThreshold = 0;
-    window.webkit = {messageHandlers: new Proxy({}, {get: (_, name) => ({
+    window.swipeThreshold = 72;
+    window.eInkMode = ${preferences.eInkMode};
+    window.reducedMotionScrolling = ${preferences.paginatedScrolling};
+    window.reducedMotionScrollScale = 0.8;
+    window.reducedMotionSwipeThreshold = 32;
+    window.showPitchNumber = ${preferences.showPitchNumber};
+    window.showPitchText = ${preferences.showPitchText};
+    window.dictionaryCategories = ${jsonEncode(profile.dictionaryCategories).replaceAll('<', r'\u003c')};
+    const gtkPopup = window.webkit?.messageHandlers?.mangatanPopup;
+    const callHost = (name, payload) => gtkPopup
+        ? gtkPopup.postMessage([name, payload])
+        : window.flutter_inappwebview.callHandler(name, payload);
+    window.hoshiBridge = {messageHandlers: new Proxy({}, {get: (_, name) => ({
       postMessage: (payload) => ${jsonEncode(nativeHandlers)}.includes(String(name))
-        ? window.flutter_inappwebview.callHandler(String(name), payload)
+        ? callHost(String(name), payload)
         : Promise.resolve(String(name) === 'duplicateCheck' ? false : null)
     })})};
     document.addEventListener('click', (event) => {
@@ -1372,8 +1441,13 @@ String buildHoshiPopupHtml({
 	      showAudioSourceMenu(Number(slot.dataset.entryIndex), event.clientX, event.clientY);
 	    }, true);
 	  </script>
-  <script>$selectionJs</script>
-  <script>$popupJs</script>
+  <script>${_bindHoshiBridge(selectionJs)}</script>
+  <script>${_bindHoshiBridge(popupJs)}</script>
+  <script>
+    if (gtkPopup && window.hoshiSelection && typeof window.renderPopup === 'function') {
+      document.addEventListener('DOMContentLoaded', () => callHost('popupReady', null), {once:true});
+    }
+  </script>
 </head>
 <body>
   <div id="entries-container"></div>

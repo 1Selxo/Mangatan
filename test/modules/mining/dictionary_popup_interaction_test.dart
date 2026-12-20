@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mangayomi/modules/mining/widgets/dictionary_lookup_popup.dart';
+import 'package:mangayomi/modules/widgets/reader_browser.dart';
 import 'package:mangayomi/services/mining/dictionary_profile.dart';
 
 class _UnusedBuildContext implements BuildContext {
@@ -14,10 +16,50 @@ class _UnusedBuildContext implements BuildContext {
 }
 
 void main() {
-  test('Linux overlay popups use the native dictionary renderer', () {
-    expect(dictionaryPopupUsesNativeRenderer(TargetPlatform.linux), isTrue);
-    expect(dictionaryPopupUsesNativeRenderer(TargetPlatform.windows), isFalse);
-    expect(dictionaryPopupUsesNativeRenderer(TargetPlatform.macOS), isFalse);
+  testWidgets('WebKit popup answers host requests and falls back on timeout', (
+    tester,
+  ) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const factory = MethodChannel('mangatan/novel');
+    const popup = MethodChannel('mangatan/novel/12');
+    final requests = <MethodCall>[];
+    messenger.setMockMethodCallHandler(factory, (call) async {
+      expect(call.arguments.first, 'about:blank');
+      return 12;
+    });
+    messenger.setMockMethodCallHandler(popup, (call) async {
+      requests.add(call);
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(factory, null);
+      messenger.setMockMethodCallHandler(popup, null);
+    });
+    String? failure;
+    await tester.pumpWidget(
+      LinuxReaderView.popup(
+        popupHtml: '<p>猫</p>',
+        onCreated: (browser) => browser.addJavaScriptHandler(
+          handlerName: 'getEntries',
+          callback: (args) async => [args.first],
+        ),
+        onFailure: (error) => failure = error,
+      ),
+    );
+    await tester.pump();
+    expect(requests.single.method, 'load');
+    expect(requests.single.arguments, '<p>猫</p>');
+    const codec = StandardMethodCodec();
+    final reply = await messenger.handlePlatformMessage(
+      popup.name,
+      codec.encodeMethodCall(const MethodCall('message', '["getEntries","猫"]')),
+      null,
+    );
+    expect(jsonDecode(codec.decodeEnvelope(reply!) as String), ['猫']);
+    await tester.pump(const Duration(seconds: 6));
+    expect(failure, contains('did not finish loading'));
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(requests.last.method, 'dispose');
   });
 
   test('route changes dismiss any root-overlay dictionary popup', () {

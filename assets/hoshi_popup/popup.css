@@ -738,3 +738,31 @@ a {
         filter: invert(1);
     }
 }
+
+.dict-category {
+    display: inline-block;
+    border-radius: 1em;
+    padding: 0.08em 0.65em;
+    margin-inline-start: 0.55em;
+    color: var(--on-primary-container);
+    background-color: var(--primary-container);
+    font-size: 0.85em;
+    font-weight: 500;
+}
+
+.pitch-graph {
+    display: inline-flex;
+    vertical-align: middle;
+    margin-inline-start: 0.4em;
+    color: var(--accent-color);
+}
+
+.pitch-graph svg {
+    max-width: 8em;
+}
+
+.glossary-group > summary {
+    touch-action: pan-y;
+    -webkit-user-select: none;
+    user-select: none;
+}

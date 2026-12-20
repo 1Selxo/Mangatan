@@ -2,6 +2,31 @@ import 'package:mangayomi/services/hoshidicts/dictionary_names.dart';
 import 'package:mangayomi/services/mining/anki_markers.dart';
 import 'package:mangayomi/services/mining/mining_models.dart';
 
+/// The storage values and Anki markers match Chimahon's profile format.
+enum DictionaryCategory {
+  none('None'),
+  monolingual('Monolingual'),
+  bilingual('Bilingual'),
+  exclude('Exclude');
+
+  const DictionaryCategory(this.label);
+  final String label;
+
+  static DictionaryCategory parse(Object? value) =>
+      values.firstWhere((item) => item.name == value, orElse: () => none);
+
+  static Map<String, String> fromJson(Object? raw) {
+    if (raw is! Map) return const {};
+    return {
+      for (final entry in raw.entries)
+        if (entry.key is String &&
+            (entry.key as String).trim().isNotEmpty &&
+            parse(entry.value) != none)
+          entry.key as String: entry.value as String,
+    };
+  }
+}
+
 /// A Chimahon-compatible language profile. Dictionary order, enabled state,
 /// lookup language, and Anki mining configuration move together when profiles
 /// are switched.
@@ -12,6 +37,7 @@ class DictionaryProfile {
     this.languageCode = 'ja',
     this.anki = const AnkiMiningProfile(),
     this.dictionaryOrder = const [],
+    this.dictionaryCategories = const {},
     this.enabledDictionaries = const {},
     this.dictionaryCollapseMode = 'expand_all',
     this.dictionaryDisplayModes = const {},
@@ -30,6 +56,9 @@ class DictionaryProfile {
         json['anki'] is Map ? json['anki'] as Map : null,
       ),
       dictionaryOrder: _stringList(json['dictionaryOrder']),
+      dictionaryCategories: DictionaryCategory.fromJson(
+        json['dictionaryCategories'],
+      ),
       enabledDictionaries: _stringList(json['enabledDictionaries']).toSet(),
       dictionaryCollapseMode:
           json['dictionaryCollapseMode']?.toString() ?? 'expand_all',
@@ -44,6 +73,26 @@ class DictionaryProfile {
   final String languageCode;
   final AnkiMiningProfile anki;
   final List<String> dictionaryOrder;
+  final Map<String, String> dictionaryCategories;
+
+  /// Reconcile dated titles with installed names once, keeping categories
+  /// for dictionaries that are only installed on another device.
+  Map<String, String> categoriesFor(Iterable<String> installed) {
+    final names = installed.toSet();
+    final aligned = <String, String>{};
+    for (final entry in dictionaryCategories.entries) {
+      if (names.contains(entry.key)) {
+        aligned[entry.key] = entry.value;
+      } else {
+        final matches = matchInstalledDictionaryNames([entry.key], names);
+        if (matches.isEmpty) aligned[entry.key] = entry.value;
+        for (final match in matches) {
+          aligned.putIfAbsent(match, () => entry.value);
+        }
+      }
+    }
+    return aligned;
+  }
 
   /// Empty means every installed dictionary is enabled, matching Chimahon.
   final Set<String> enabledDictionaries;
@@ -99,6 +148,7 @@ class DictionaryProfile {
         .toList(growable: false),
     enabledDictionaries: {...enabledDictionaries}..remove(name),
     dictionaryDisplayModes: {...dictionaryDisplayModes}..remove(name),
+    dictionaryCategories: {...dictionaryCategories}..remove(name),
   );
 
   DictionaryProfile copyWith({
@@ -107,6 +157,7 @@ class DictionaryProfile {
     String? languageCode,
     AnkiMiningProfile? anki,
     List<String>? dictionaryOrder,
+    Map<String, String>? dictionaryCategories,
     Set<String>? enabledDictionaries,
     String? dictionaryCollapseMode,
     Map<String, String>? dictionaryDisplayModes,
@@ -119,6 +170,7 @@ class DictionaryProfile {
       languageCode: languageCode ?? this.languageCode,
       anki: anki ?? this.anki,
       dictionaryOrder: dictionaryOrder ?? this.dictionaryOrder,
+      dictionaryCategories: dictionaryCategories ?? this.dictionaryCategories,
       enabledDictionaries: enabledDictionaries ?? this.enabledDictionaries,
       dictionaryCollapseMode:
           dictionaryCollapseMode ?? this.dictionaryCollapseMode,
@@ -135,6 +187,7 @@ class DictionaryProfile {
     'languageCode': languageCode,
     'anki': anki.toJson(),
     'dictionaryOrder': dictionaryOrder,
+    'dictionaryCategories': dictionaryCategories,
     'enabledDictionaries': enabledDictionaries.toList(),
     'dictionaryCollapseMode': dictionaryCollapseMode,
     'dictionaryDisplayModes': dictionaryDisplayModes,

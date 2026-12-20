@@ -1,5 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:mangayomi/modules/widgets/entry_badge_chip.dart';
 import 'package:mangayomi/services/sync/chimahon_novel_materializer.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/modules/library/providers/library_state_provider.dart';
@@ -67,7 +66,7 @@ class _LibraryGridViewWidgetState extends State<LibraryGridViewWidget> {
             return Consumer(
               builder: (context, ref, child) {
                 return Padding(
-                  padding: const EdgeInsets.all(2),
+                  padding: EdgeInsets.zero,
                   child: CoverViewWidget(
                     // On TV, make the first cover the content's focus target so the
                     // d-pad reliably lands on the grid (not the app bar).
@@ -76,7 +75,7 @@ class _LibraryGridViewWidgetState extends State<LibraryGridViewWidget> {
                     isLongPressed: widget.mangaIdsList.contains(entry.id),
                     isComfortableGrid: widget.isComfortableGrid,
                     bottomTextWidget: BottomTextWidget(
-                      maxLines: 1,
+                      maxLines: 2,
                       text: entry.name!,
                       isComfortableGrid: widget.isComfortableGrid,
                     ),

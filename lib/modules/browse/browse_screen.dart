@@ -544,7 +544,6 @@ class _BrowseScreenState extends ConsumerState<BrowseScreen>
       for (final tab in _tabList)
         if (tab.kind == BrowseTabKind.sources) tab.type,
     ];
-    final tokens = context.shiori;
     final hasMediaSwitch = types.length > 1;
     final mediaIndex = types.contains(currentTab.type)
         ? types.indexOf(currentTab.type)
@@ -561,7 +560,7 @@ class _BrowseScreenState extends ConsumerState<BrowseScreen>
             collapsed && hasMediaSwitch
                 ? currentTab.type.localized(l10n)
                 : l10n.browse,
-            style: tokens.text.screenTitle.copyWith(color: tokens.color.fg),
+            style: Theme.of(context).appBarTheme.titleTextStyle!,
           ),
         ),
         actions: _actions(context, isExtensionTab, currentTab.type),

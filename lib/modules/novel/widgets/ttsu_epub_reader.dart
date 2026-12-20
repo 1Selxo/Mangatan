@@ -5,33 +5,29 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
-import 'package:flutter_html/flutter_html.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
-import 'package:isar_community/isar.dart';
 import 'package:mangayomi/main.dart';
 import 'package:mangayomi/models/chapter.dart';
-import 'package:mangayomi/models/epub_book_progress.dart';
-import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/modules/mining/reader_lookup_trigger.dart';
 import 'package:mangayomi/modules/mining/widgets/dictionary_lookup_popup.dart';
 import 'package:mangayomi/modules/mining/widgets/reader_ocr_overlay.dart';
 import 'package:mangayomi/modules/novel/utils/novel_custom_fonts.dart';
+import 'package:mangayomi/modules/novel/utils/novel_text.dart';
 import 'package:mangayomi/modules/novel/widgets/novel_dictionary_selection.dart';
+import 'package:mangayomi/modules/widgets/reader_browser.dart';
+import 'package:mangayomi/services/download_manager/novel_images.dart';
 import 'package:mangayomi/services/epub_reader_asset_server.dart';
 import 'package:mangayomi/services/epub_chapter_metadata.dart';
-import 'package:mangayomi/services/get_html_content.dart';
 import 'package:mangayomi/services/mining/mining_models.dart';
 import 'package:mangayomi/services/mining/mining_preferences.dart';
-import 'package:mangayomi/services/mining/dictionary_profile_resolver.dart';
-import 'package:mangayomi/services/sync/chimahon_novel_progress_adapter.dart';
 import 'package:mangayomi/src/rust/api/epub.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-/// The reading surface used for a local EPUB chapter.
+/// Shared layout for online chapters, downloads and imported EPUBs.
 ///
 /// The paged layouts intentionally follow the same approach as Hoshi Reader:
 /// CSS columns create one viewport-sized page at a time while the WebView
@@ -80,21 +76,21 @@ enum EpubReadingLayout {
   };
 }
 
-/// Controller for the browser-DOM EPUB surface.
+/// Controller for the shared novel reading surface.
 ///
 /// The public API intentionally mirrors the Hoshi Reader bridge: callers ask
 /// for reader operations instead of manipulating WebView state directly.
-class TtsuEpubReaderController {
-  InAppWebViewController? _webView;
+class HoshiNovelReaderController {
+  ReaderBrowser? _webView;
 
   /// Whether the page has the keyboard. Keys then reach the page directly
   /// and it turns its own pages; until it is clicked into, they reach the
   /// app instead, which has to turn them for it.
   final pageHasKeyboardFocus = ValueNotifier<bool>(false);
 
-  void attach(InAppWebViewController controller) => _webView = controller;
+  void attach(ReaderBrowser controller) => _webView = controller;
 
-  void detach(InAppWebViewController controller) {
+  void detach(ReaderBrowser controller) {
     if (identical(_webView, controller)) {
       _webView = null;
       pageHasKeyboardFocus.value = false;
@@ -179,6 +175,19 @@ class TtsuEpubReaderController {
     );
   }
 
+  // A scroll fraction changes meaning when text reflows around illustrations.
+  Future<({int paragraph, int offset})?> visiblePassage() async {
+    final value = await _webView?.evaluateJavascript(
+      source:
+          'JSON.stringify(window.mangatanReader?.visiblePassage() ?? null);',
+    );
+    if (value is! String || value.isEmpty) return null;
+    return switch (jsonDecode(value)) {
+      [int paragraph, int offset] => (paragraph: paragraph, offset: offset),
+      _ => null,
+    };
+  }
+
   Future<double> fraction() async {
     final value = await _webView?.evaluateJavascript(
       source: 'window.mangatanReader?.fraction() ?? 0;',
@@ -205,6 +214,16 @@ class TtsuEpubReaderController {
       chapterProgress: _javascriptNumber(decoded['chapterProgress']),
       characterCount: _javascriptNumber(decoded['characterCount']).toInt(),
       spineIndex: _javascriptNumber(decoded['spineIndex']).toInt(),
+    );
+  }
+
+  /// Reuse the visible document for search and speech. In particular a word
+  /// boundary from TTS must never recreate the WebView or reset the page.
+  Future<void> showPassage(NovelTextRange? range, {bool speech = false}) async {
+    await _webView?.evaluateJavascript(
+      source:
+          'window.mangatanReader?.showPassage('
+          '${range?.paragraph ?? -1}, ${range?.start ?? -1}, ${range?.end ?? -1}, $speech);',
     );
   }
 
@@ -237,20 +256,26 @@ class EpubReaderProgressSnapshot {
   final int spineIndex;
 }
 
-/// Hoshi-style EPUB reader.
+/// Hoshi-style novel reader. Only an archive needs a spine and local assets.
 ///
 /// EPUB documents are materialized into a short-lived private directory. The
-/// reader uses a loopback HTTP origin on Windows and a file URL elsewhere.
+/// reader uses a loopback origin on Windows and Linux and a file URL elsewhere.
 /// This avoids WebView2's small `NavigateToString` limit, preserves
 /// chapter-relative CSS/images, and prevents a large image from turning the
 /// reader into an empty surface.
-class TtsuEpubReader extends StatefulWidget {
-  const TtsuEpubReader({
+class HoshiNovelReader extends StatefulWidget {
+  const HoshiNovelReader({
     super.key,
     required this.controller,
     required this.chapter,
     required this.html,
-    required this.book,
+    this.book,
+    this.chapterUri,
+    this.onHighlight,
+    this.onIllustration,
+    this.hideReadings = false,
+    this.onReady,
+    required this.onFailure,
     required this.backgroundColor,
     required this.textColor,
     required this.fontSize,
@@ -273,10 +298,16 @@ class TtsuEpubReader extends StatefulWidget {
     required this.onChapterLinkRequested,
   });
 
-  final TtsuEpubReaderController controller;
+  final HoshiNovelReaderController controller;
   final Chapter chapter;
   final String html;
-  final EpubNovel book;
+  final EpubNovel? book;
+  final Uri? chapterUri;
+  final void Function(String text, NovelTextRange? range)? onHighlight;
+  final ValueChanged<String>? onIllustration;
+  final bool hideReadings;
+  final VoidCallback? onReady;
+  final ValueChanged<String> onFailure;
   final String backgroundColor;
   final String textColor;
   final double fontSize;
@@ -310,19 +341,17 @@ class TtsuEpubReader extends StatefulWidget {
   final void Function(String chapterId) onChapterLinkRequested;
 
   @override
-  State<TtsuEpubReader> createState() => _TtsuEpubReaderState();
+  State<HoshiNovelReader> createState() => _HoshiNovelReaderState();
 }
 
-class _TtsuEpubReaderState extends State<TtsuEpubReader> {
+class _HoshiNovelReaderState extends State<HoshiNovelReader> {
   final GlobalKey _webViewKey = GlobalKey();
-  InAppWebViewController? _webView;
+  ReaderBrowser? _webView;
   _EpubRenderBundle? _bundle;
   File? _documentFile;
   int _generation = 0;
   bool _isPreparing = true;
   bool _isReady = false;
-  bool _showFallback = false;
-  String? _failure;
   double? _restoreAfterReload;
   EpubReaderProgressSnapshot? _previewRestoreAfterReload;
   int _documentRevision = 0;
@@ -344,7 +373,7 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
     if (isEpubNavigationChapter(widget.chapter)) return null;
     final chapterId = widget.chapter.url;
     if (chapterId == null || chapterId.isEmpty) return null;
-    for (final epubChapter in widget.book.chapters) {
+    for (final epubChapter in widget.book?.chapters ?? const <EpubChapter>[]) {
       if (epubChapter.path == chapterId ||
           _normalizeEpubPath(epubChapter.href) ==
               _normalizeEpubPath(chapterId)) {
@@ -387,11 +416,10 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
   }
 
   @override
-  void didUpdateWidget(covariant TtsuEpubReader oldWidget) {
+  void didUpdateWidget(covariant HoshiNovelReader oldWidget) {
     super.didUpdateWidget(oldWidget);
     final sourceChanged =
         oldWidget.chapter.id != widget.chapter.id ||
-        oldWidget.html != widget.html ||
         oldWidget.book != widget.book;
     if (sourceChanged) {
       unawaited(_prepareBundle());
@@ -399,6 +427,8 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
     }
 
     final appearanceChanged =
+        oldWidget.html != widget.html ||
+        oldWidget.hideReadings != widget.hideReadings ||
         oldWidget.backgroundColor != widget.backgroundColor ||
         oldWidget.textColor != widget.textColor ||
         oldWidget.fontSize != widget.fontSize ||
@@ -418,8 +448,6 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
       setState(() {
         _isPreparing = true;
         _isReady = false;
-        _showFallback = false;
-        _failure = null;
         _documentFile = null;
       });
     }
@@ -458,11 +486,7 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
     } catch (error) {
       await bundle?.dispose();
       if (!mounted || generation != _generation) return;
-      setState(() {
-        _isPreparing = false;
-        _showFallback = true;
-        _failure = error.toString();
-      });
+      _fail(generation, error.toString());
     }
   }
 
@@ -473,6 +497,9 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
     final previewSnapshot = widget.previewSpineIndex == null
         ? null
         : await widget.controller.currentProgressSnapshot();
+    final passage = widget.previewSpineIndex == null && _isReady
+        ? await widget.controller.visiblePassage()
+        : null;
     final previousProgress = await widget.controller.fraction();
     if (!mounted || generation != _generation) return;
     _restoreAfterReload = previousProgress;
@@ -481,14 +508,12 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
       await bundle.prepareCustomFont(widget.customFontKey, _chapterHref);
       if (!mounted || generation != _generation) return;
       final document = await bundle.writeDocument(
-        _buildDocument(),
+        _buildDocument(passage: passage),
         revision: generation,
       );
       if (!mounted || generation != _generation) return;
       setState(() {
         _isReady = false;
-        _showFallback = false;
-        _failure = null;
         _documentFile = document;
         _documentRevision = generation;
       });
@@ -497,12 +522,18 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
     }
   }
 
-  String _buildDocument({_EpubRenderBundle? bundle}) {
+  String _buildDocument({
+    _EpubRenderBundle? bundle,
+    ({int paragraph, int offset})? passage,
+  }) {
     final source = bundle ?? _bundle;
     return buildTtsuEpubDocument(
       html: widget.html,
       book: widget.book,
-      title: widget.chapter.name ?? widget.book.name,
+      title: widget.chapter.name ?? widget.book?.name ?? '',
+      chapterUri: widget.chapterUri,
+      enableHighlights: widget.onHighlight != null,
+      hideReadings: widget.hideReadings,
       backgroundColor: widget.backgroundColor,
       textColor: widget.textColor,
       fontSize: widget.fontSize,
@@ -510,6 +541,7 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
       padding: widget.padding,
       textAlign: widget.textAlign,
       initialProgress: _restoreAfterReload ?? widget.initialProgress,
+      initialPassage: passage,
       initialChapterIndex: _initialLocationPending
           ? widget.initialChapterIndex
           : null,
@@ -550,7 +582,9 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
     super.dispose();
   }
 
-  void _registerHandlers(InAppWebViewController controller) {
+  void _attach(ReaderBrowser controller) {
+    _webView = controller;
+    widget.controller.attach(controller);
     controller.addJavaScriptHandler(
       handlerName: 'readerProgress',
       callback: (arguments) {
@@ -571,25 +605,7 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
     controller.addJavaScriptHandler(
       handlerName: 'readerReady',
       callback: (_) {
-        if (!mounted) return;
-        final previewRestore = _previewRestoreAfterReload;
-        _previewRestoreAfterReload = null;
-        _restoreAfterReload = null;
-        setState(() {
-          _isReady = true;
-          _initialLocationPending = false;
-          _showFallback = false;
-          _failure = null;
-        });
-        if (previewRestore != null && widget.previewSpineIndex != null) {
-          unawaited(
-            widget.controller.restorePreviewPosition(
-              spineIndex: widget.previewSpineIndex!,
-              chapterIndex: previewRestore.chapterIndex,
-              chapterProgress: previewRestore.chapterProgress,
-            ),
-          );
-        }
+        _ready(controller);
       },
     );
     controller.addJavaScriptHandler(
@@ -651,6 +667,32 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
           ),
         );
         return true;
+      },
+    );
+    controller.addJavaScriptHandler(
+      handlerName: 'readerHighlight',
+      callback: (arguments) {
+        final payload = arguments.firstOrNull;
+        if (!mounted || payload is! Map) return;
+        final text = payload['text'];
+        if (text is! String || text.trim().isEmpty) return;
+        final anchor = payload['anchor'];
+        final range = switch (anchor) {
+          [int paragraph, int start, int end] => (
+            paragraph: paragraph,
+            start: start,
+            end: end,
+          ),
+          _ => null,
+        };
+        widget.onHighlight?.call(text.trim(), range);
+      },
+    );
+    controller.addJavaScriptHandler(
+      handlerName: 'readerIllustration',
+      callback: (arguments) {
+        final key = arguments.firstOrNull?.toString() ?? '';
+        if (mounted && key.isNotEmpty) widget.onIllustration?.call(key);
       },
     );
     controller.addJavaScriptHandler(
@@ -848,45 +890,12 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
     );
   }
 
-  MiningContext _dictionaryMiningContext(String sentence) {
-    final manga = widget.chapter.manga.value;
-    final source = manga?.sourceId == null
-        ? null
-        : isar.sources.getSync(manga!.sourceId!);
-    final archivePath = widget.chapter.archivePath ?? '';
-    final progress = manga?.id == null || archivePath.isEmpty
-        ? null
-        : isar.epubBookProgress
-              .filter()
-              .mangaIdEqualTo(manga!.id!)
-              .archivePathEqualTo(archivePath)
-              .findFirstSync();
-    final isLocalNovel = archivePath.isNotEmpty;
-    return MiningContext(
-      mediaType: MiningMediaType.novel,
-      mangaId: isLocalNovel ? null : manga?.id,
-      sourceId: isLocalNovel
-          ? null
-          : DictionaryProfileResolver.overrideIdForSource(source),
-      sourceLanguage: isLocalNovel
-          ? progress?.lang ?? widget.book.language ?? ''
-          : DictionaryProfileResolver.sourceLanguageForSource(
-              source,
-              fallback: manga?.lang ?? '',
-            ),
-      novelId: isLocalNovel
-          ? const ChimahonNovelProgressAdapter().stableLocalIdOrNull(
-              progress,
-              fallbackTitle: widget.book.name,
-              fallbackAuthor: widget.book.author,
-            )
-          : null,
-      sourceTitle: manga?.name ?? widget.book.name,
-      chapterTitle: widget.chapter.name ?? '',
-      sentence: sentence,
-      sourceUri: Uri.tryParse(widget.chapter.archivePath ?? ''),
-    );
-  }
+  MiningContext _dictionaryMiningContext(String sentence) => novelMiningContext(
+    widget.chapter,
+    sentence,
+    chapterUri: widget.chapterUri,
+    book: widget.book,
+  );
 
   Future<void> _handleLink(String href) async {
     final trimmed = href.trim();
@@ -895,16 +904,17 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
       return;
     }
 
-    final absolute = Uri.tryParse(trimmed);
-    if (absolute != null &&
-        (absolute.scheme == 'http' || absolute.scheme == 'https')) {
+    final ref = Uri.tryParse(trimmed);
+    if (ref == null) return;
+    final absolute = widget.chapterUri?.resolveUri(ref) ?? ref;
+    if (absolute.scheme == 'http' || absolute.scheme == 'https') {
       await launchUrl(absolute, mode: LaunchMode.externalApplication);
       return;
     }
 
     final parts = trimmed.split('#');
     final target = _resolveEpubPath(parts.first, _chapterHref);
-    for (final epubChapter in widget.book.chapters) {
+    for (final epubChapter in widget.book?.chapters ?? const <EpubChapter>[]) {
       if (_normalizeEpubPath(epubChapter.href) == target) {
         widget.onChapterLinkRequested(epubChapter.path);
         return;
@@ -912,8 +922,31 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
     }
   }
 
+  void _ready(ReaderBrowser controller) {
+    if (_isReady) return;
+    if (!mounted) return;
+    if (controller != _webView) return;
+    final previewRestore = _previewRestoreAfterReload;
+    _previewRestoreAfterReload = null;
+    _restoreAfterReload = null;
+    setState(() {
+      _isReady = true;
+      _initialLocationPending = false;
+    });
+    widget.onReady?.call();
+    if (previewRestore != null && widget.previewSpineIndex != null) {
+      unawaited(
+        widget.controller.restorePreviewPosition(
+          spineIndex: widget.previewSpineIndex!,
+          chapterIndex: previewRestore.chapterIndex,
+          chapterProgress: previewRestore.chapterProgress,
+        ),
+      );
+    }
+  }
+
   Future<void> _verifyLoadedDocument(
-    InAppWebViewController controller,
+    ReaderBrowser controller,
     String documentIdentity,
   ) async {
     // A page can finish navigating while its fonts/images are still changing
@@ -927,12 +960,7 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
         source: 'Boolean(window.mangatanReader?.isReady?.());',
       );
       if (_javascriptBool(readerReady)) {
-        if (mounted && (!_isReady || _initialLocationPending)) {
-          setState(() {
-            _isReady = true;
-            _initialLocationPending = false;
-          });
-        }
+        _ready(controller);
         return;
       }
       final hasRenderableContent = await controller.evaluateJavascript(
@@ -943,10 +971,7 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
           setState(() => _isReady = true);
         }
       } else {
-        _fail(
-          _generation,
-          'The EPUB document did not contain renderable content.',
-        );
+        _fail(_generation, 'The novel did not contain renderable content.');
       }
     } catch (error) {
       _fail(_generation, error.toString());
@@ -955,11 +980,7 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
 
   void _fail(int generation, String message) {
     if (!mounted || generation != _generation) return;
-    setState(() {
-      _isReady = false;
-      _showFallback = true;
-      _failure = message;
-    });
+    widget.onFailure(message);
   }
 
   String get _documentIdentity =>
@@ -968,22 +989,6 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
   @override
   Widget build(BuildContext context) {
     final documentFile = _documentFile;
-    if (_showFallback) {
-      return _EpubFallback(
-        chapter: widget.chapter,
-        html: widget.html,
-        book: widget.book,
-        chapterHref: _chapterHref,
-        backgroundColor: _color(
-          widget.backgroundColor,
-          const Color(0xFF292832),
-        ),
-        textColor: _color(widget.textColor, Colors.white),
-        padding: widget.padding,
-        error: _failure,
-        onRetry: _prepareBundle,
-      );
-    }
     if (_isPreparing || documentFile == null) {
       return ColoredBox(
         color: _color(widget.backgroundColor, const Color(0xFF292832)),
@@ -1010,71 +1015,103 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
             onExit: isDesktop ? (_) => _handlePointerExit() : null,
             child: SizedBox.expand(
               key: _webViewKey,
-              child: InAppWebView(
-                key: ValueKey(documentUri.toString()),
-                webViewEnvironment: webViewEnvironment,
-                initialUrlRequest: URLRequest(
-                  url: WebUri(documentUri.toString()),
-                ),
-                initialSettings: InAppWebViewSettings(
-                  transparentBackground: true,
-                  underPageBackgroundColor: _color(
-                    widget.backgroundColor,
-                    const Color(0xFF292832),
-                  ),
-                  supportZoom: false,
-                  horizontalScrollBarEnabled: false,
-                  verticalScrollBarEnabled: !widget.layout.usesHorizontalScroll,
-                  disableHorizontalScroll: !widget.layout.usesHorizontalScroll,
-                  disableVerticalScroll: widget.layout.usesHorizontalScroll,
-                  isInspectable: kDebugMode,
-                  allowFileAccessFromFileURLs: !Platform.isWindows,
-                  allowUniversalAccessFromFileURLs: false,
-                ),
-                onWebViewCreated: (controller) {
-                  _webView = controller;
-                  widget.controller.attach(controller);
-                  _registerHandlers(controller);
-                },
-                onLoadStop: (controller, _) {
-                  unawaited(
-                    _verifyLoadedDocument(controller, documentIdentity),
-                  );
-                },
-                onReceivedError: (_, request, error) {
-                  if (request.isForMainFrame != false &&
-                      documentIdentity == _documentIdentity) {
-                    _fail(_generation, 'WebView error: ${error.description}');
-                  }
-                },
-                onReceivedHttpError: (_, request, response) {
-                  if (request.isForMainFrame != false &&
-                      documentIdentity == _documentIdentity) {
-                    _fail(
-                      _generation,
-                      'WebView HTTP error ${response.statusCode ?? ''}: ${response.reasonPhrase ?? ''}',
-                    );
-                  }
-                },
-                shouldOverrideUrlLoading: (_, navigationAction) async {
-                  final url = navigationAction.request.url;
-                  if (url == null) return NavigationActionPolicy.CANCEL;
-                  final uri = Uri.tryParse(url.toString());
-                  if (uri != null && _sameReaderDocument(uri, documentUri)) {
-                    // WebView2 describes a cancelled initial navigation as a
-                    // stopped connection. Permit only this generated chapter
-                    // document; EPUB links still use the JS bridge.
-                    return NavigationActionPolicy.ALLOW;
-                  }
-                  if (uri != null &&
-                      (uri.scheme == 'http' || uri.scheme == 'https')) {
-                    await launchUrl(uri, mode: LaunchMode.externalApplication);
-                  }
-                  // EPUB links are handled by the DOM bridge. Never let a link
-                  // replace the controlled reader document with a blank page.
-                  return NavigationActionPolicy.CANCEL;
-                },
-              ),
+              child: Platform.isLinux
+                  ? LinuxReaderView(
+                      key: ValueKey(documentUri.toString()),
+                      uri: documentUri,
+                      onCreated: _attach,
+                      onFailure: (message) {
+                        if (documentIdentity == _documentIdentity) {
+                          _fail(_generation, message);
+                        }
+                      },
+                    )
+                  : InAppWebView(
+                      key: ValueKey(documentUri.toString()),
+                      webViewEnvironment: webViewEnvironment,
+                      initialUrlRequest: URLRequest(
+                        url: WebUri(documentUri.toString()),
+                      ),
+                      initialSettings: InAppWebViewSettings(
+                        transparentBackground: true,
+                        underPageBackgroundColor: _color(
+                          widget.backgroundColor,
+                          const Color(0xFF292832),
+                        ),
+                        supportZoom: false,
+                        horizontalScrollBarEnabled: false,
+                        verticalScrollBarEnabled:
+                            !widget.layout.usesHorizontalScroll,
+                        disableHorizontalScroll:
+                            !widget.layout.usesHorizontalScroll,
+                        disableVerticalScroll:
+                            widget.layout.usesHorizontalScroll,
+                        isInspectable: kDebugMode,
+                        allowFileAccessFromFileURLs:
+                            !Platform.isWindows && widget.book != null,
+                        allowUniversalAccessFromFileURLs: false,
+                      ),
+                      onWebViewCreated: (controller) {
+                        _attach(
+                          ReaderBrowser(
+                            (source) =>
+                                controller.evaluateJavascript(source: source),
+                            (name, callback) => controller.addJavaScriptHandler(
+                              handlerName: name,
+                              callback: callback,
+                            ),
+                          ),
+                        );
+                      },
+                      onLoadStop: (controller, _) {
+                        final browser = _webView;
+                        if (browser != null) {
+                          unawaited(
+                            _verifyLoadedDocument(browser, documentIdentity),
+                          );
+                        }
+                      },
+                      onReceivedError: (_, request, error) {
+                        if (request.isForMainFrame != false &&
+                            documentIdentity == _documentIdentity) {
+                          _fail(
+                            _generation,
+                            'WebView error: ${error.description}',
+                          );
+                        }
+                      },
+                      onReceivedHttpError: (_, request, response) {
+                        if (request.isForMainFrame != false &&
+                            documentIdentity == _documentIdentity) {
+                          _fail(
+                            _generation,
+                            'WebView HTTP error ${response.statusCode ?? ''}: ${response.reasonPhrase ?? ''}',
+                          );
+                        }
+                      },
+                      shouldOverrideUrlLoading: (_, navigationAction) async {
+                        final url = navigationAction.request.url;
+                        if (url == null) return NavigationActionPolicy.CANCEL;
+                        final uri = Uri.tryParse(url.toString());
+                        if (uri != null &&
+                            _sameReaderDocument(uri, documentUri)) {
+                          // WebView2 describes a cancelled initial navigation as a
+                          // stopped connection. Permit only this generated chapter
+                          // document; EPUB links still use the JS bridge.
+                          return NavigationActionPolicy.ALLOW;
+                        }
+                        if (uri != null &&
+                            (uri.scheme == 'http' || uri.scheme == 'https')) {
+                          await launchUrl(
+                            uri,
+                            mode: LaunchMode.externalApplication,
+                          );
+                        }
+                        // EPUB links are handled by the DOM bridge. Never let a link
+                        // replace the controlled reader document with a blank page.
+                        return NavigationActionPolicy.CANCEL;
+                      },
+                    ),
             ),
           ),
         ),
@@ -1098,98 +1135,6 @@ class _TtsuEpubReaderState extends State<TtsuEpubReader> {
   }
 }
 
-class _EpubFallback extends StatelessWidget {
-  const _EpubFallback({
-    required this.chapter,
-    required this.html,
-    required this.book,
-    required this.chapterHref,
-    required this.backgroundColor,
-    required this.textColor,
-    required this.padding,
-    required this.error,
-    required this.onRetry,
-  });
-
-  final Chapter chapter;
-  final String html;
-  final EpubNovel book;
-  final String? chapterHref;
-  final Color backgroundColor;
-  final Color textColor;
-  final double padding;
-  final String? error;
-  final Future<void> Function() onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    final paddingPixels = MediaQuery.sizeOf(context).height * padding / 100;
-    return ColoredBox(
-      color: backgroundColor,
-      child: Column(
-        children: [
-          Material(
-            color: backgroundColor,
-            child: ListTile(
-              leading: const Icon(Icons.warning_amber_rounded),
-              title: const Text('Using the compatible EPUB renderer'),
-              subtitle: error == null ? null : Text(error!, maxLines: 2),
-              trailing: IconButton(
-                tooltip: 'Retry browser reader',
-                icon: const Icon(Icons.refresh),
-                onPressed: () => unawaited(onRetry()),
-              ),
-            ),
-          ),
-          Expanded(
-            child: NovelDictionarySelection(
-              chapter: chapter,
-              child: SingleChildScrollView(
-                padding: EdgeInsets.all(paddingPixels),
-                child: Html(
-                  data: buildReaderHtml(html),
-                  style: {
-                    'body': Style(color: textColor, margin: Margins.zero),
-                  },
-                  extensions: [
-                    TagExtension(
-                      tagsToExtend: {'img', 'source'},
-                      builder: (extensionContext) {
-                        final node = extensionContext.node;
-                        if (node is! dom.Element) {
-                          return const SizedBox.shrink();
-                        }
-                        return _fallbackImage(node) ??
-                            const Icon(Icons.broken_image_outlined);
-                      },
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget? _fallbackImage(dom.Element element) {
-    final attribute = _imageSourceAttribute(element);
-    final source = attribute == null ? null : element.attributes[attribute];
-    if (source == null || _isExternalResource(source)) return null;
-    final image = _findImage(book.images, source, chapterHref: chapterHref);
-    if (image == null) return null;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Image.memory(
-        image.content,
-        fit: BoxFit.contain,
-        errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined),
-      ),
-    );
-  }
-}
-
 class _EpubRenderBundle {
   _EpubRenderBundle._(this.root, this._resourceUrls, this._assetServer);
 
@@ -1198,14 +1143,14 @@ class _EpubRenderBundle {
   final EpubReaderAssetServer? _assetServer;
 
   static Future<_EpubRenderBundle> create({
-    required EpubNovel book,
+    EpubNovel? book,
     required String? chapterHref,
   }) async {
     final temporary = await getTemporaryDirectory();
     final base = await Directory(p.join(temporary.path, 'mangatan-epub-reader'))
         .create(recursive: true);
     final root = await base.createTemp('book-');
-    final resources = <EpubResource>[...book.images, ...book.stylesheets];
+    final resources = <EpubResource>[...?book?.images, ...?book?.stylesheets];
     final urls = <String, String>{};
 
     try {
@@ -1222,7 +1167,7 @@ class _EpubRenderBundle {
         );
         urls[_resourceKey(resource)] = _relativeUrl(relative, chapterHref);
       }
-      final assetServer = Platform.isWindows
+      final assetServer = Platform.isWindows || Platform.isLinux
           ? await EpubReaderAssetServer.start(root)
           : null;
       return _EpubRenderBundle._(root, urls, assetServer);
@@ -1304,7 +1249,7 @@ String renderedEpubDocumentHref(String document, int revision) {
 @visibleForTesting
 String buildTtsuEpubDocument({
   required String html,
-  required EpubNovel book,
+  EpubNovel? book,
   required String title,
   required String backgroundColor,
   required String textColor,
@@ -1313,6 +1258,7 @@ String buildTtsuEpubDocument({
   required double padding,
   required String textAlign,
   required double initialProgress,
+  ({int paragraph, int offset})? initialPassage,
   int? initialChapterIndex,
   double? initialChapterProgress,
   int? initialSpineIndex,
@@ -1325,21 +1271,45 @@ String buildTtsuEpubDocument({
   String? chapterHref,
   String? Function(EpubResource resource)? resourceUrlFor,
   String? customFontUrl,
+  Uri? chapterUri,
+  bool enableHighlights = false,
+  bool hideReadings = false,
 }) {
   final document = html_parser.parse(html);
   _sanitizeEpubDocument(document);
-  _rewriteEpubResourceUrls(
-    document,
-    book.images,
-    chapterHref: chapterHref,
-    resourceUrlFor: resourceUrlFor,
-  );
+  if (book != null) {
+    _rewriteEpubResourceUrls(
+      document,
+      book.images,
+      chapterHref: chapterHref,
+      resourceUrlFor: resourceUrlFor,
+    );
+  } else {
+    // Extension and offline chapters have no archive origin. Never resolve
+    // their relative image paths against the reader's temporary directory.
+    for (final image in document.querySelectorAll('img')) {
+      final key = novelImageSource(image);
+      image.attributes.remove('srcset');
+      image.attributes.remove('src');
+      if (key == null) continue;
+      final ref = Uri.tryParse(key);
+      if (ref == null) continue;
+      final uri = chapterUri?.resolveUri(ref) ?? ref;
+      if ((uri.scheme == 'data' && key.startsWith('data:image/')) ||
+          ((uri.scheme == 'https' || uri.scheme == 'http') &&
+              uri.host.isNotEmpty &&
+              uri.userInfo.isEmpty)) {
+        image.attributes['src'] = uri.toString();
+        image.attributes['data-novel-image'] = uri.scheme == 'data' ? '' : key;
+      }
+    }
+  }
   _markFullPageMediaCandidates(document);
 
   final content = document.body?.innerHtml ?? html;
   final links = _preservedStylesheetLinks(
     document,
-    book.stylesheets,
+    book?.stylesheets ?? const [],
     chapterHref,
     resourceUrlFor,
   );
@@ -1437,6 +1407,10 @@ String buildTtsuEpubDocument({
     }
     #reader-content ruby { ruby-position: over; }
     #reader-content rt { font-size: 0.55em; user-select: none; }
+    ${hideReadings ? '#reader-content rt, #reader-content rp, #reader-content rtc { display: none !important; }' : ''}
+    #reader-content img[data-novel-image] { cursor: zoom-in; }
+    ::highlight(reader-passage) { background: rgba(255, 190, 50, .55); }
+    ::highlight(reader-speech) { background: rgba(96, 165, 250, .4); }
     #reader-content img, #reader-content svg {
       display: block;
       max-width: 100%;
@@ -1615,17 +1589,24 @@ String buildTtsuEpubDocument({
     }
     #dictionary-action {
       position: fixed; z-index: 2147483647; display: none; transform: translate(-50%, -100%);
-      border: 0; border-radius: 999px; padding: 8px 14px; color: white; background: #1769c2;
+      border-radius: 18px; padding: 2px; color: white; background: #1769c2;
+    }
+    #dictionary-action button {
+      border: 0; border-radius: 16px; padding: 8px 12px; color: inherit; background: transparent;
       font: 600 13px system-ui, sans-serif; box-shadow: 0 4px 16px rgba(0,0,0,.35); cursor: pointer;
     }
   </style>
 </head>
 <body>
   <main id="reader-content">$content</main>
-  <button id="dictionary-action" type="button">Dictionary</button>
+  <div id="dictionary-action">
+    <button type="button">Dictionary</button>
+    ${enableHighlights ? '<button type="button" data-highlight>Highlight</button>' : ''}
+  </div>
   <script>
     (() => {
       const initialProgress = $progress;
+      const initialPassage = ${initialPassage == null ? 'null' : jsonEncode([initialPassage.paragraph, initialPassage.offset])};
       const initialChapterIndex = $initialChapterIndexValue;
       const initialChapterProgress = $initialChapterProgressValue;
       const initialSpineIndex = $initialSpineIndexValue;
@@ -1637,6 +1618,7 @@ String buildTtsuEpubDocument({
       const additionalLeftClick = $additionalLeftClickValue;
       const lookupOnHover = $lookupOnHoverValue;
       const leftClickLookupEnabled = (event) =>
+        event.pointerType === 'touch' || event.pointerType === 'pen' ||
         lookupTrigger === 'leftClick' ||
         (additionalLeftClick &&
           (!event.pointerType || event.pointerType === 'mouse'));
@@ -1662,7 +1644,9 @@ String buildTtsuEpubDocument({
       let measuredPageMax = null;
 
       const call = (name, payload) => {
-        if (window.flutter_inappwebview?.callHandler) {
+        if (window.webkit?.messageHandlers?.mangatanReader) {
+          window.webkit.messageHandlers.mangatanReader.postMessage(JSON.stringify([name, payload]));
+        } else if (window.flutter_inappwebview?.callHandler) {
           window.flutter_inappwebview.callHandler(name, payload);
         }
       };
@@ -2194,14 +2178,18 @@ String buildTtsuEpubDocument({
       };
       const isIgnored = (node) => {
         const element = node?.nodeType === Node.TEXT_NODE ? node.parentElement : node;
-        return !!element?.closest?.('rt, rp, script, style, textarea');
+        return !!element?.closest?.('rt, rp, rtc, script, style, textarea');
       };
-      const walker = (root = content) => document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-        acceptNode: (node) => isIgnored(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+      const walker = root => document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+        acceptNode: node => {
+          if (isIgnored(node)) return NodeFilter.FILTER_REJECT;
+          if (node.nodeType === Node.TEXT_NODE || node.localName === 'br') return NodeFilter.FILTER_ACCEPT;
+          return NodeFilter.FILTER_SKIP;
+        },
       });
       const isLookupChar = (character) => /[\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Han}\\p{Script=Hangul}A-Za-z0-9々〆ヶー]/u.test(character || '');
       const sentenceBoundary = (character) => /[。！？!?\\n\\r]/u.test(character || '');
-      const textContainer = (node) => node?.parentElement?.closest?.('p, li, blockquote, td, th, figcaption, .glossary-content') || content;
+      const textContainer = (node) => node?.parentElement?.closest?.('p, li, blockquote, td, th, figcaption, div, section, h1, h2, h3, h4, h5, h6, .glossary-content') || content;
       const caretAt = (x, y) => {
         if (document.caretPositionFromPoint) {
           const position = document.caretPositionFromPoint(x, y);
@@ -2237,7 +2225,7 @@ String buildTtsuEpubDocument({
         const before = []; const after = [];
         let node = startNode; let offset = startOffset;
         const tree = walker(textContainer(startNode)); tree.currentNode = node;
-        while (node) {
+        while (node && node.nodeType === Node.TEXT_NODE) {
           const value = node.textContent || ''; let found = -1;
           for (let index = Math.min(offset - 1, value.length - 1); index >= 0; index--) {
             if (sentenceBoundary(value[index])) { found = index; break; }
@@ -2247,13 +2235,13 @@ String buildTtsuEpubDocument({
           node = tree.previousNode(); offset = node ? (node.textContent || '').length : 0;
         }
         node = startNode; offset = startOffset; tree.currentNode = node;
-        while (node) {
+        while (node && node.nodeType === Node.TEXT_NODE) {
           const value = node.textContent || ''; let end = value.length;
           for (let index = offset; index < value.length; index++) {
             if (sentenceBoundary(value[index])) { end = index + 1; break; }
           }
           after.push(value.slice(offset, end));
-          if (end < value.length) break;
+          if (end && sentenceBoundary(value[end - 1])) break;
           node = tree.nextNode(); offset = 0;
         }
         return (before.reverse().join('') + after.join('')).trim();
@@ -2266,7 +2254,7 @@ String buildTtsuEpubDocument({
         let text = '';
         let length = 0;
         const ranges = [];
-        while (node && length < 32) {
+        while (node && node.nodeType === Node.TEXT_NODE && length < 32) {
           const value = node.textContent || '';
           const start = offset;
           while (offset < value.length && length < 32) {
@@ -2364,10 +2352,12 @@ String buildTtsuEpubDocument({
             ? sentenceFor(range.startContainer, range.startOffset)
             : text,
           left: rect.left,
+          top: rect.top,
           right: rect.right,
           bottom: rect.bottom,
         };
-        action.style.left = Math.max(56, Math.min(window.innerWidth - 56, rect.left + rect.width / 2)) + 'px';
+        const half = ${enableHighlights ? 106 : 60};
+        action.style.left = Math.max(half, Math.min(window.innerWidth - half, rect.left + rect.width / 2)) + 'px';
         action.style.top = Math.max(42, rect.top - 8) + 'px'; action.style.display = 'block';
       };
       const clearLookup = (expectedToken) => {
@@ -2499,7 +2489,120 @@ String buildTtsuEpubDocument({
         lastHeldLookupKey = null;
         return triggerHeldLookupAt(lastPointerX, lastPointerY);
       };
+      // Match NovelText's UTF-16 offsets even when inline tags divide a
+      // paragraph. Build this index lazily for search, speech and reflow.
+      let passages;
+      const indexPassages = () => {
+        const blocks = new Set(${jsonEncode(NovelText.blockTags.toList())});
+        const ignored = new Set(${jsonEncode(NovelText.ignoredTags.toList())});
+        passages = [];
+        let nodes = [];
+        const flush = () => {
+          if (!nodes.length) return;
+          const raw = nodes.map(n => n.data).join('');
+          if (raw.trim()) passages.push({
+            nodes, leading: raw.length - raw.trimStart().length, length: raw.trim().length,
+          });
+          nodes = [];
+        };
+        const visit = node => {
+          if (node.nodeType === Node.TEXT_NODE) { nodes.push(node); return; }
+          if (node.nodeType !== Node.ELEMENT_NODE || ignored.has(node.localName) ||
+              node.hidden || node.getAttribute('aria-hidden') === 'true' ||
+              node.style?.display === 'none' || node.style?.visibility === 'hidden') return;
+          const block = blocks.has(node.localName);
+          if (block) flush();
+          node.childNodes.forEach(visit);
+          if (block) flush();
+        };
+        visit(content);
+        flush();
+      };
+      // Remember the first visible line, even in the middle of a long
+      // paragraph. Ignore ruby readings just as search and speech do.
+      const visiblePassage = () => {
+        if (!passages) indexPassages();
+        const range = new Range();
+        for (let index = 0; index < passages.length; index++) {
+          const line = passages[index];
+          let offset = -line.leading;
+          for (const node of line.nodes) {
+            range.selectNodeContents(node);
+            for (const rect of range.getClientRects()) {
+              if (!rect.width || !rect.height || rect.right <= 0 || rect.bottom <= 0 ||
+                  rect.left >= innerWidth || rect.top >= innerHeight) continue;
+              const hit = caretAt(
+                verticalWriting ? (rect.left + rect.right) / 2 : rect.left + 1,
+                verticalWriting ? rect.top + 1 : (rect.top + rect.bottom) / 2,
+              );
+              const at = offset + (hit?.node === node ? hit.offset : 0);
+              return [index, Math.max(0, Math.min(line.length - 1, at))];
+            }
+            offset += node.length;
+          }
+        }
+        return null;
+      };
+      // Resolve text offsets using the same ruby-free runs as search and TTS.
+      // Keep the exact occurrence even if the same word is repeated on a page.
+      const selectionAnchor = (range, text) => {
+        if (!passages) indexPassages();
+        for (let i = 0; i < passages.length; i++) {
+          const line = passages[i];
+          let offset = -line.leading;
+          for (const node of line.nodes) {
+            if (range.intersectsNode(node)) {
+              const local = node === range.startContainer ? range.startOffset : 0;
+              const raw = line.nodes.map(n => n.data).join('');
+              const tail = raw.slice(offset + local + line.leading);
+              const start = offset + local + tail.length - tail.trimStart().length;
+              if (start >= 0 && tail.trimStart().startsWith(text)) {
+                return [i, start, start + text.length];
+              }
+              return null;
+            }
+            offset += node.length;
+          }
+        }
+        return null;
+      };
+      const showPassage = (index, start, end, speech, restoring = false) => {
+        const name = speech ? 'reader-speech' : 'reader-passage';
+        window.CSS?.highlights?.delete(name);
+        if (index < 0) return;
+        if (!passages) indexPassages();
+        const line = passages[index];
+        if (!line) return;
+        const ranges = [];
+        let at = -line.leading;
+        for (const node of line.nodes) {
+          const from = Math.max(0, Math.max(0, start) - at);
+          const to = Math.min(node.length, (end < 0 ? line.length : end) - at);
+          if (from < to) {
+            const range = new Range();
+            range.setStart(node, from);
+            range.setEnd(node, to);
+            ranges.push(range);
+          }
+          at += node.length;
+        }
+        if (!ranges.length) return;
+        if (!restoring && window.CSS?.highlights && window.Highlight) {
+          CSS.highlights.set(name, new Highlight(...ranges));
+        }
+        const rect = ranges[0].getClientRects()[0];
+        if (!rect) return;
+        const context = readerLocationContext();
+        const delta = context.axis === 'y' ? rect.top :
+            (verticalWriting ? window.innerWidth - rect.right : rect.left);
+        if (delta < 0 || delta >= context.pageSize || !speech) {
+          const inset = pageMode ? 0 : (restoring ? 4 : context.pageSize * .3);
+          jumpToAbsolute(context.offset + delta - inset);
+        }
+      };
       window.mangatanReader = {
+        visiblePassage,
+        showPassage,
         fraction,
         calculateProgress,
         restoreProgress,
@@ -2543,7 +2646,21 @@ String buildTtsuEpubDocument({
       document.addEventListener('selectionchange', () => setTimeout(updateSelection, 0));
       document.addEventListener('mouseup', () => setTimeout(updateSelection, 0));
       document.addEventListener('touchend', () => setTimeout(updateSelection, 0), { passive: true });
-      action.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); if (selected) call('readerDictionary', selected); });
+      action.addEventListener('pointerdown', (event) => event.preventDefault());
+      action.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!selected) return;
+        if (event.target.closest('[data-highlight]')) {
+          const selection = window.getSelection();
+          const anchor = selection?.rangeCount ? selectionAnchor(selection.getRangeAt(0), selected.text) : null;
+          call('readerHighlight', {text: selected.text, anchor});
+        } else {
+          call('readerDictionary', selected);
+        }
+        window.getSelection()?.removeAllRanges();
+        hideAction();
+      });
       document.addEventListener('pointermove', (event) => {
         if (event.pointerType && event.pointerType !== 'mouse') return;
         handlePointerAt(event.clientX, event.clientY, event.shiftKey);
@@ -2591,10 +2708,12 @@ String buildTtsuEpubDocument({
         middleLookupActive = false;
       }, true);
       document.addEventListener('click', (event) => {
-        if (event.target === action) return;
+        if (action.contains(event.target)) return;
         const selection = window.getSelection(); if (selectionText(selection)) return;
         const link = event.target.closest?.('a[href]');
         if (link) { event.preventDefault(); clearLookup(); const href = link.getAttribute('href') || ''; if (href.startsWith('#')) jumpToFragment(href); else call('readerLink', href); return; }
+        const image = event.target.closest?.('img[data-novel-image]');
+        if (image) { clearLookup(); call('readerIllustration', image.dataset.novelImage || image.getAttribute('src')); return; }
         const hadActiveLookup = activeLookup != null;
         if (lookupOnHover && (!event.pointerType || event.pointerType === 'mouse')) {
           // Hovering already opened the word under the pointer; a click
@@ -2621,6 +2740,37 @@ String buildTtsuEpubDocument({
         clearLookup();
         call('readerTap', { x: event.clientX, y: event.clientY, width: window.innerWidth, height: window.innerHeight, tapZones });
       });
+      // A short one-finger swipe turns exactly one page. Leave continuous
+      // scrolling and long-press selection to the platform.
+      if (pageMode) {
+        let swipe = null;
+        content.addEventListener('touchstart', event => {
+          const t = event.touches[0];
+          swipe = event.touches.length === 1 && !selectionText(window.getSelection())
+            ? {x:t.clientX,y:t.clientY,time:event.timeStamp} : null;
+        }, {passive:true});
+        content.addEventListener('touchmove', event => {
+          if (!swipe || event.touches.length !== 1 || selectionText(window.getSelection())) {
+            swipe = null;
+            return;
+          }
+          const t = event.touches[0];
+          if (Math.hypot(t.clientX-swipe.x,t.clientY-swipe.y)>8 && event.cancelable) event.preventDefault();
+        }, {passive:false});
+        content.addEventListener('touchcancel', () => { swipe = null; });
+        content.addEventListener('touchend', event => {
+          const start = swipe;
+          swipe = null;
+          if (!start || event.touches.length || selectionText(window.getSelection())) return;
+          const t = event.changedTouches[0];
+          const dx = t.clientX-start.x, dy = t.clientY-start.y;
+          if (Math.max(Math.abs(dx),Math.abs(dy))<36 || event.timeStamp-start.time>750) return;
+          if (event.cancelable) event.preventDefault();
+          const direction = Math.sign(Math.abs(dx)>Math.abs(dy) ? (verticalWriting ? dx : -dx) : -dy);
+          if (activeLookup) dismissReaderDictionary();
+          if (!scrollPage(direction) && !epubSections().length) call('readerChapter', direction);
+        }, {passive:false});
+      }
       let pageSnapTimer = 0;
       document.addEventListener('wheel', (event) => {
         if (pageMode) {
@@ -2814,7 +2964,8 @@ String buildTtsuEpubDocument({
 
       for (const image of document.images) image.addEventListener('error', () => image.classList.add('mangatan-hidden-style'), { once: true });
       const imagesReady = Promise.all(Array.from(document.images).map((image) => image.complete ? Promise.resolve() : new Promise((resolve) => { image.addEventListener('load', resolve, { once: true }); image.addEventListener('error', resolve, { once: true }); })));
-      imagesReady
+      // A slow remote illustration must not block a readable chapter.
+      ${book == null ? 'Promise.race([imagesReady, new Promise(resolve => setTimeout(resolve, 800))])' : 'imagesReady'}
         .then(() => classifyFullPageMedia())
         .then(() => new Promise((resolve) => setTimeout(resolve, 50)))
         .then(() => document.fonts?.ready)
@@ -2828,7 +2979,10 @@ String buildTtsuEpubDocument({
             resizedBeforeReady = false;
             measuredPageMax = measureLastContentPage();
             await restoreProgress(initialProgress);
-            if (initialSpineIndex !== null) {
+            if (initialPassage) {
+              const [paragraph, offset] = initialPassage;
+              showPassage(paragraph, offset, offset + 1, false, true);
+            } else if (initialSpineIndex !== null) {
               await jumpToLogicalSpine(initialSpineIndex);
             } else if (
               initialChapterIndex !== null &&

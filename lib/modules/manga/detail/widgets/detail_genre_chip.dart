@@ -44,9 +44,9 @@ class DetailGenreChip extends StatelessWidget {
             ),
           ],
           builder: (context, controller, _) => Material(
-            color: context.shiori.color.ink2,
-            shape: StadiumBorder(
-              side: BorderSide(color: context.shiori.color.hairline),
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8),
             ),
             clipBehavior: Clip.antiAlias,
             child: InkWell(

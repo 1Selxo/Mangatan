@@ -2,11 +2,87 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:html/parser.dart' as html_parser;
+import 'package:mangayomi/modules/widgets/reader_browser.dart';
 import 'package:mangayomi/modules/novel/widgets/ttsu_epub_reader.dart';
 import 'package:mangayomi/services/mining/mining_preferences.dart';
+import 'package:mangayomi/services/get_html_content.dart';
 import 'package:mangayomi/src/rust/api/epub.dart';
 
 void main() {
+  test(
+    'reader captures the first visible line before changing layout',
+    () async {
+      final controller = HoshiNovelReaderController();
+      expect(await controller.visiblePassage(), isNull);
+      var response = '[42,17]';
+      final browser = ReaderBrowser((script) async {
+        expect(script, contains('visiblePassage()'));
+        return response;
+      }, (_, _) {});
+      controller.attach(browser);
+      expect(await controller.visiblePassage(), (paragraph: 42, offset: 17));
+      // An illustration without any visible text falls back to scroll progress.
+      response = 'null';
+      expect(await controller.visiblePassage(), isNull);
+      controller.detach(browser);
+    },
+  );
+
+  for (final layout in EpubReadingLayout.values) {
+    test(
+      'extension and downloaded chapters use the shared ${layout.label} surface',
+      () {
+        final data = buildExtensionReaderHtml(
+          '<p>犬だ。<ruby>食<rt>た</rt></ruby>べた。</p>'
+          '<img data-src="../book.jpg" onload="bad()">'
+          '<img src="file:///private">'
+          '<script>bad()</script>',
+        );
+        final html = buildTtsuEpubDocument(
+          html: data,
+          title: 'Chapter',
+          backgroundColor: '#000000',
+          textColor: '#ffffff',
+          fontSize: 22,
+          lineHeight: 1.6,
+          padding: 4,
+          textAlign: 'left',
+          initialProgress: .4,
+          initialPassage: (paragraph: 0, offset: 3),
+          tapToScroll: true,
+          layout: layout,
+          enableHighlights: true,
+          hideReadings: true,
+          chapterUri: Uri.parse('https://example.org/novel/chapter/1'),
+        );
+        final document = html_parser.parse(html);
+        expect(
+          document.documentElement!.attributes['data-mangatan-reader-layout'],
+          layout.documentValue,
+        );
+        expect(document.querySelector('#reader-content ruby')?.text, '食た');
+        expect(
+          document.querySelector('img')!.attributes['src'],
+          'https://example.org/novel/book.jpg',
+        );
+        expect(document.querySelectorAll('img').last.attributes['src'], isNull);
+        expect(html, isNot(contains('bad()')));
+        expect(document.querySelector('[data-highlight]'), isNotNull);
+        expect(html, contains('readerDictionary'));
+        expect(html, contains('readerHighlight'));
+        expect(html, contains('reader-speech'));
+        expect(html, contains('reader-passage'));
+        expect(html, contains('const initialProgress = 0.4'));
+        expect(html, contains('const initialPassage = [0,3]'));
+        expect(
+          html,
+          contains('showPassage(paragraph, offset, offset + 1, false, true)'),
+        );
+        expect(html, contains("event.pointerType === 'touch'"));
+      },
+    );
+  }
+
   final book = EpubNovel(
     name: 'Reader fixture',
     chapters: const [],

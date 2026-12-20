@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/testing.dart';
+import 'package:mangayomi/services/extension_server_installer.dart';
 import 'package:mangayomi/modules/more/settings/browse/extension_server/extension_server_utils.dart';
 import 'package:mangayomi/services/m_extension_server.dart';
 import 'package:path/path.dart' as path;
@@ -43,24 +45,28 @@ void main() {
       if (await temp.exists()) await temp.delete(recursive: true);
     });
 
-    test('resolves a JAR and a symlinked java from a packaged layout', () async {
-      final root = await _writeManagedInstall(temp);
+    test(
+      'resolves a JAR and a symlinked java from a packaged layout',
+      () async {
+        final root = await _writeManagedInstall(temp);
 
-      final resolved = await findSystemExtensionServer(
-        directories: [root.path],
-      );
+        final resolved = await findSystemExtensionServer(
+          directories: [root.path],
+        );
 
-      expect(resolved, isNotNull);
-      expect(
-        resolved!.jrePath,
-        path.join(root.path, 'jre', 'jre', 'bin', 'java'),
-        reason: 'the packaged java lives at the preferred path, as a symlink',
-      );
-      expect(
-        resolved.jarPath,
-        path.join(root.path, 'MExtensionServer-v1.0.6.0.jar'),
-      );
-    }, skip: !Platform.isLinux);
+        expect(resolved, isNotNull);
+        expect(
+          resolved!.jrePath,
+          path.join(root.path, 'jre', 'jre', 'bin', 'java'),
+          reason: 'the packaged java lives at the preferred path, as a symlink',
+        );
+        expect(
+          resolved.jarPath,
+          path.join(root.path, 'MExtensionServer-v1.0.6.0.jar'),
+        );
+      },
+      skip: !Platform.isLinux,
+    );
 
     test('reports the packaged version rather than the fallback', () async {
       final root = await _writeManagedInstall(temp);
@@ -75,26 +81,27 @@ void main() {
       );
     }, skip: !Platform.isLinux);
 
-    test('skips a partially removed package instead of half-adopting it', () async {
-      final noJar = await _writeManagedInstall(
-        temp,
-        withJar: false,
-      );
-      expect(
-        await findSystemExtensionServer(directories: [noJar.path]),
-        isNull,
-      );
+    test(
+      'skips a partially removed package instead of half-adopting it',
+      () async {
+        final noJar = await _writeManagedInstall(temp, withJar: false);
+        expect(
+          await findSystemExtensionServer(directories: [noJar.path]),
+          isNull,
+        );
 
-      final other = await Directory.systemTemp.createTemp('managed-nojre-');
-      addTearDown(() async {
-        if (await other.exists()) await other.delete(recursive: true);
-      });
-      final noJava = await _writeManagedInstall(other, withJava: false);
-      expect(
-        await findSystemExtensionServer(directories: [noJava.path]),
-        isNull,
-      );
-    }, skip: !Platform.isLinux);
+        final other = await Directory.systemTemp.createTemp('managed-nojre-');
+        addTearDown(() async {
+          if (await other.exists()) await other.delete(recursive: true);
+        });
+        final noJava = await _writeManagedInstall(other, withJava: false);
+        expect(
+          await findSystemExtensionServer(directories: [noJava.path]),
+          isNull,
+        );
+      },
+      skip: !Platform.isLinux,
+    );
 
     test('falls through to a later candidate directory', () async {
       final root = await _writeManagedInstall(temp);
@@ -137,7 +144,9 @@ void main() {
     test('leaves user-chosen directories writable', () {
       expect(isManagedExtensionServerDirectory(''), isFalse);
       expect(
-        isManagedExtensionServerDirectory('/home/user/Mangatan/extension_server'),
+        isManagedExtensionServerDirectory(
+          '/home/user/Mangatan/extension_server',
+        ),
         isFalse,
       );
       expect(
@@ -175,27 +184,30 @@ void main() {
       );
     });
 
-    test('the installer refuses to wipe a package-managed directory', () {
-      final screenSource = File(
-        'lib/modules/more/settings/browse/extension_server_screen.dart',
-      ).readAsStringSync().replaceAll('\r\n', '\n');
-
-      expect(
-        screenSource,
-        contains('_resolveDownloadDirectory(l10n)'),
-        reason: 'the download path must redirect away from /usr',
-      );
-      expect(
-        screenSource,
-        contains(
-          'Future<void> _prepareInstallDirectory(Directory installDir) async {\n'
-          '    // Last line of defence for the recursive delete below: callers are expected\n'
-          '    // to have gone through _resolveDownloadDirectory already.\n'
-          '    if (isManagedExtensionServerDirectory(installDir.path)) {',
-        ),
-        reason: 'delete(recursive: true) must be unreachable for /usr paths',
-      );
-    });
+    test(
+      'the installer refuses to write to a package-managed directory',
+      () async {
+        final installer = ExtensionServerInstaller(
+          MockClient((_) async => throw StateError('unexpected download')),
+        );
+        for (final directory in extensionServerSystemDirectories) {
+          expect(canAutoUpdateServer(Directory(directory), '', ''), isFalse);
+          await expectLater(
+            installer.prepare(
+              Directory(directory),
+              asset: 'linux-x64-bundle.zip',
+              installedVersion: '',
+            ),
+            throwsA(isA<FileSystemException>()),
+          );
+        }
+        final screen = File(
+          'lib/modules/more/settings/browse/extension_server_screen.dart',
+        ).readAsStringSync();
+        expect(screen, contains('_resolveDownloadDirectory(l10n)'));
+        expect(screen, isNot(contains('delete(recursive: true)')));
+      },
+    );
   });
 
   group('JRE version pre-flight', () {
@@ -220,10 +232,7 @@ void main() {
         17,
       );
       // The legacy scheme puts the feature version second: 1.8 means Java 8.
-      expect(
-        parseJreMajorVersion('java version "1.8.0_452"'),
-        8,
-      );
+      expect(parseJreMajorVersion('java version "1.8.0_452"'), 8);
     });
 
     test('returns null on unparseable output so a probe never blocks', () {
@@ -232,9 +241,9 @@ void main() {
     });
 
     test('the service refuses to launch an unsupported runtime', () {
-      final serviceSource = File(
-        'lib/services/m_extension_server.dart',
-      ).readAsStringSync().replaceAll('\r\n', '\n');
+      final serviceSource = File('lib/services/m_extension_server.dart')
+          .readAsStringSync()
+          .replaceAll('\r\n', '\n');
 
       expect(
         serviceSource,
@@ -255,7 +264,7 @@ void main() {
       );
       expect(
         serviceSource,
-        contains('_persistResolvedServerPaths(jrePath, serverJarPath);'),
+        contains('_persistResolvedServerPaths(java, jar);'),
         reason: 'the Settings screen must reflect the adopted paths',
       );
     });
@@ -284,7 +293,9 @@ void main() {
     });
 
     test('the server package installs the layout the app probes', () {
-      final template = read('packaging/arch/PKGBUILD-extension-server.template');
+      final template = read(
+        'packaging/arch/PKGBUILD-extension-server.template',
+      );
 
       expect(
         template,
@@ -313,7 +324,9 @@ void main() {
     });
 
     test('the server package extracts exactly one JAR', () {
-      final template = read('packaging/arch/PKGBUILD-extension-server.template');
+      final template = read(
+        'packaging/arch/PKGBUILD-extension-server.template',
+      );
 
       // `bsdtar --extract` exits 0 when a pattern matches two entries and
       // concatenates them into one corrupt file, so the size floor below it

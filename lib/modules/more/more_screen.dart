@@ -39,19 +39,19 @@ class MoreScreenState extends ConsumerState<MoreScreen> {
         child: Column(
           children: [
             SizedBox(height: MediaQuery.paddingOf(context).top),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                ShioriSpace.s16,
-                ShioriSpace.s16,
-                ShioriSpace.s16,
-                ShioriSpace.s8,
-              ),
-              child: Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: Text(
-                  l10n.more,
-                  style: context.shiori.text.screenTitle.copyWith(
-                    color: context.shiori.color.fg,
+            Semantics(
+              header: true,
+              label: l10n.more,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 24),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(18),
+                  child: Image.asset(
+                    'assets/app_icons/icon-red.png',
+                    height: 72,
+                    width: 72,
+                    cacheWidth: 216,
+                    excludeFromSemantics: true,
                   ),
                 ),
               ),
@@ -71,6 +71,12 @@ class MoreScreenState extends ConsumerState<MoreScreen> {
                   icon: Symbols.monitor_heart_rounded,
                   title: "Activity and diagnostics",
                 ),
+                if (hiddenItems.contains('/dictionaryLookup'))
+                  ListTileWidget(
+                    onTap: () => context.push('/dictionaryLookup'),
+                    icon: Symbols.menu_book_rounded,
+                    title: l10n.dictionary_lookup,
+                  ),
                 if (hiddenItems.contains("/history"))
                   ListTileWidget(
                     onTap: () => context.push('/history'),

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/models/settings.dart';
+import 'package:mangayomi/services/volume_keys.dart';
 import 'package:mangayomi/providers/reader_state_provider.dart';
 import 'package:mangayomi/modules/novel/novel_reader_controller_provider.dart';
 import 'package:mangayomi/modules/more/settings/appearance/providers/app_font_family.dart';
@@ -14,11 +15,10 @@ import 'package:mangayomi/modules/novel/widgets/ttsu_epub_reader.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 
 class ReaderSettingsTab extends ConsumerWidget {
-  const ReaderSettingsTab({super.key, this.epubLayout});
+  const ReaderSettingsTab({super.key, this.readingLayout});
 
-  /// Only supplied by the browser EPUB reader; web novels retain their normal
-  /// scroll view. The selected EPUB layout is persisted globally.
-  final ValueNotifier<EpubReadingLayout>? epubLayout;
+  /// One persisted layout for web chapters, downloads and imported books.
+  final ValueNotifier<EpubReadingLayout>? readingLayout;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -181,19 +181,19 @@ class ReaderSettingsTab extends ConsumerWidget {
             ),
           ),
 
-          if (epubLayout != null) ...[
+          if (readingLayout != null) ...[
             const SizedBox(height: 16),
             _SettingSection(
-              title: 'EPUB layout',
+              title: 'Reading layout',
               child: ValueListenableBuilder<EpubReadingLayout>(
-                valueListenable: epubLayout!,
+                valueListenable: readingLayout!,
                 builder: (context, layout, _) {
                   void setLayout({bool? vertical, bool? paged}) {
                     final next = EpubReadingLayout.fromAxes(
                       vertical: vertical ?? layout.isVerticalWriting,
                       paged: paged ?? layout.isPaged,
                     );
-                    epubLayout!.value = next;
+                    readingLayout!.value = next;
                     ref
                         .read(novelEpubReadingLayoutStateProvider.notifier)
                         .set(next.index);
@@ -800,6 +800,22 @@ class GeneralSettingsTab extends ConsumerWidget {
               ref.read(novelTapToScrollStateProvider.notifier).set(value);
             },
           ),
+          if (VolumeKeys.isSupported) ...[
+            _SwitchListTileSetting(
+              title: context.l10n.volume_keys_paging,
+              value: ref.watch(volumeKeysPagingStateProvider),
+              onChanged: (value) =>
+                  ref.read(volumeKeysPagingStateProvider.notifier).set(value),
+            ),
+            if (ref.watch(volumeKeysPagingStateProvider))
+              _SwitchListTileSetting(
+                title: context.l10n.volume_keys_inverted,
+                value: ref.watch(volumeKeysInvertedStateProvider),
+                onChanged: (value) => ref
+                    .read(volumeKeysInvertedStateProvider.notifier)
+                    .set(value),
+              ),
+          ],
           if (isEpubReader)
             _SwitchListTileSetting(
               title: 'Show return-to-saved-position button',

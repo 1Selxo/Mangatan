@@ -149,6 +149,11 @@ bool desktopShaderPresetSupported(String command, {required bool isLinux}) =>
   required double logicalWidth,
   required double logicalHeight,
   required double devicePixelRatio,
+  int videoWidth = 0,
+  int videoHeight = 0,
+  bool cover = false,
+  bool allowUpscale = false,
+  bool software = false,
 }) {
   if (!logicalWidth.isFinite ||
       !logicalHeight.isFinite ||
@@ -159,13 +164,27 @@ bool desktopShaderPresetSupported(String command, {required bool isLinux}) =>
     return null;
   }
 
-  int evenPhysicalPixels(double logicalPixels) {
-    final pixels = (logicalPixels * devicePixelRatio).ceil();
-    return pixels.isEven ? pixels : pixels + 1;
+  final width = logicalWidth * devicePixelRatio;
+  final height = logicalHeight * devicePixelRatio;
+  if (!width.isFinite || !height.isFinite) return null;
+  final known = videoWidth > 0 && videoHeight > 0;
+  final sourceWidth = known ? videoWidth.toDouble() : width;
+  final sourceHeight = known ? videoHeight.toDouble() : height;
+  final x = width / sourceWidth;
+  final y = height / sourceHeight;
+  var scale = cover ? (x > y ? x : y) : (x < y ? x : y);
+  // Let Flutter scale a smaller source unless the user runs mpv shaders.
+  if (!allowUpscale && scale > 1) scale = 1;
+  if (software) {
+    // The plugin's fixed-size software buffer clamps each axis independently.
+    // Scale both axes together so a tall stream keeps its aspect ratio.
+    scale = scale.clamp(0, 1920 / sourceWidth).toDouble();
+    scale = scale.clamp(0, 1080 / sourceHeight).toDouble();
+  }
+  int even(double pixels) {
+    final rounded = pixels.ceil();
+    return rounded.isEven ? rounded : rounded + 1;
   }
 
-  return (
-    width: evenPhysicalPixels(logicalWidth),
-    height: evenPhysicalPixels(logicalHeight),
-  );
+  return (width: even(sourceWidth * scale), height: even(sourceHeight * scale));
 }

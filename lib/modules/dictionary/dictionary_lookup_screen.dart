@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mangayomi/modules/mining/widgets/dictionary_lookup_popup.dart';
@@ -10,10 +9,6 @@ import 'package:mangayomi/services/hoshidicts/dictionary_storage.dart';
 import 'package:mangayomi/services/mining/anki_markers.dart';
 import 'package:mangayomi/services/mining/mining_models.dart';
 import 'package:mangayomi/services/mining/mining_preferences.dart';
-
-@visibleForTesting
-bool dictionaryLookupUsesNativeRenderer(TargetPlatform platform) =>
-    platform == TargetPlatform.linux;
 
 class DictionaryLookupScreen extends StatefulWidget {
   const DictionaryLookupScreen({super.key, this.dataLoader});
@@ -86,13 +81,10 @@ class _DictionaryLookupScreenState extends State<DictionaryLookupScreen> {
     setState(() {
       _lookupText = query;
       if (force) _lookupRevision++;
-      _loading = query.isNotEmpty && !_usesNativeRenderer;
+      _loading = query.isNotEmpty;
       _navigation = HoshiDictionaryNavigationState.empty;
     });
   }
-
-  bool get _usesNativeRenderer =>
-      dictionaryLookupUsesNativeRenderer(defaultTargetPlatform);
 
   void _clearLookup() {
     _debounce?.cancel();
@@ -178,7 +170,6 @@ class _DictionaryLookupScreenState extends State<DictionaryLookupScreen> {
                               dictionaryCount: data.dictionaries.length,
                               ankiProfile: data.ankiProfile,
                               navigation: _navigation,
-                              showNavigation: !_usesNativeRenderer,
                               onBack: _popupController.goBack,
                               onForward: _popupController.goForward,
                             ),
@@ -195,13 +186,14 @@ class _DictionaryLookupScreenState extends State<DictionaryLookupScreen> {
                                           l10n.dictionary_empty_description,
                                     )
                                   : Material(
-                                      color: Theme.of(
-                                        context,
-                                      ).colorScheme.surface,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .surface,
                                       borderRadius: BorderRadius.circular(12),
                                       clipBehavior: Clip.antiAlias,
-                                      child: _usesNativeRenderer
-                                          ? DictionaryLookupResultsView(
+                                      child: HoshiDictionaryPopup(
+                                        linuxFallback: (_) =>
+                                            DictionaryLookupResultsView(
                                               key: ValueKey((
                                                 data.preferences,
                                                 _lookupRevision,
@@ -217,38 +209,32 @@ class _DictionaryLookupScreenState extends State<DictionaryLookupScreen> {
                                                   ),
                                               showAnkiButton:
                                                   data.ankiProfile.ankiEnabled,
-                                            )
-                                          : HoshiDictionaryPopup(
-                                              key: ValueKey((
-                                                data.preferences,
-                                                _lookupRevision,
-                                              )),
-                                              text: _lookupText,
-                                              miningContext: MiningContext(
-                                                sentence: _lookupText,
-                                              ),
-                                              controller: _popupController,
-                                              preferences: data.preferences,
-                                              onMatchChanged: (_) {},
-                                              onDismiss: _clearLookup,
-                                              onLoadingChanged: (loading) {
-                                                if (!mounted ||
-                                                    _loading == loading) {
-                                                  return;
-                                                }
-                                                setState(
-                                                  () => _loading = loading,
-                                                );
-                                              },
-                                              onNavigationChanged:
-                                                  (navigation) {
-                                                    if (!mounted) return;
-                                                    setState(
-                                                      () => _navigation =
-                                                          navigation,
-                                                    );
-                                                  },
                                             ),
+                                        key: ValueKey((
+                                          data.preferences,
+                                          _lookupRevision,
+                                        )),
+                                        text: _lookupText,
+                                        miningContext: MiningContext(
+                                          sentence: _lookupText,
+                                        ),
+                                        controller: _popupController,
+                                        preferences: data.preferences,
+                                        onMatchChanged: (_) {},
+                                        onDismiss: _clearLookup,
+                                        onLoadingChanged: (loading) {
+                                          if (!mounted || _loading == loading) {
+                                            return;
+                                          }
+                                          setState(() => _loading = loading);
+                                        },
+                                        onNavigationChanged: (navigation) {
+                                          if (!mounted) return;
+                                          setState(
+                                            () => _navigation = navigation,
+                                          );
+                                        },
+                                      ),
                                     ),
                             ),
                           ],
@@ -319,7 +305,6 @@ class _DictionaryContextBar extends StatelessWidget {
     required this.dictionaryCount,
     required this.ankiProfile,
     required this.navigation,
-    required this.showNavigation,
     required this.onBack,
     required this.onForward,
   });
@@ -327,16 +312,14 @@ class _DictionaryContextBar extends StatelessWidget {
   final int dictionaryCount;
   final AnkiMiningProfile ankiProfile;
   final HoshiDictionaryNavigationState navigation;
-  final bool showNavigation;
   final VoidCallback onBack;
   final VoidCallback onForward;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final textStyle = Theme.of(context).textTheme.bodySmall?.copyWith(
-      color: Theme.of(context).colorScheme.onSurfaceVariant,
-    );
+    final textStyle = Theme.of(context).textTheme.bodySmall
+        ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant);
     return SizedBox(
       height: 48,
       child: Row(
@@ -359,20 +342,18 @@ class _DictionaryContextBar extends StatelessWidget {
               style: textStyle,
             ),
           ),
-          if (showNavigation) ...[
-            IconButton(
-              tooltip: l10n.previous_lookup,
-              visualDensity: VisualDensity.compact,
-              onPressed: navigation.canGoBack ? onBack : null,
-              icon: const Icon(Icons.arrow_back, size: 20),
-            ),
-            IconButton(
-              tooltip: l10n.next_lookup,
-              visualDensity: VisualDensity.compact,
-              onPressed: navigation.canGoForward ? onForward : null,
-              icon: const Icon(Icons.arrow_forward, size: 20),
-            ),
-          ],
+          IconButton(
+            tooltip: l10n.previous_lookup,
+            visualDensity: VisualDensity.compact,
+            onPressed: navigation.canGoBack ? onBack : null,
+            icon: const Icon(Icons.arrow_back, size: 20),
+          ),
+          IconButton(
+            tooltip: l10n.next_lookup,
+            visualDensity: VisualDensity.compact,
+            onPressed: navigation.canGoForward ? onForward : null,
+            icon: const Icon(Icons.arrow_forward, size: 20),
+          ),
         ],
       ),
     );
@@ -416,9 +397,8 @@ class _DictionaryMessage extends StatelessWidget {
               Text(
                 description,
                 textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: colors.onSurfaceVariant,
-                ),
+                style: Theme.of(context).textTheme.bodyMedium
+                    ?.copyWith(color: colors.onSurfaceVariant),
               ),
               if (actionLabel != null && onAction != null) ...[
                 const SizedBox(height: 20),

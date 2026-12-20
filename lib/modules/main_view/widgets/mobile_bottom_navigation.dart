@@ -68,9 +68,10 @@ class MainMobileBottomNavigation extends StatelessWidget {
           labelTextStyle: const WidgetStatePropertyAll(
             TextStyle(overflow: TextOverflow.ellipsis),
           ),
-          indicatorShape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(ShioriShape.sheet),
-          ),
+          backgroundColor: Theme.of(context).colorScheme.surfaceContainer,
+          indicatorShape: const StadiumBorder(),
+          indicatorColor: Theme.of(context).colorScheme.secondaryContainer,
+          elevation: 0,
         ),
         child: NavigationBar(
           animationDuration: ShioriMotion.exitSlow,

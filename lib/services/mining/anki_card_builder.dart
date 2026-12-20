@@ -2,14 +2,43 @@ import 'dart:convert';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:image/image.dart' as image;
+import 'package:mangayomi/services/hoshidicts/dictionary_names.dart';
+import 'package:mangayomi/services/hoshidicts/dictionary_storage.dart';
 import 'package:mangayomi/services/mining/anki_markers.dart';
+import 'package:mangayomi/services/mining/dictionary_profile.dart';
 import 'package:mangayomi/services/mining/media_file_name.dart';
 import 'package:mangayomi/services/mining/mining_models.dart';
 import 'package:mangayomi/src/rust/api/hoshidicts.dart';
 
 class AnkiCardBuilder {
-  const AnkiCardBuilder();
+  const AnkiCardBuilder({
+    this.dictionaryProfile,
+    this.dictionaryTitles = const {},
+  });
+
+  final DictionaryProfile? dictionaryProfile;
+  final Map<String, String> dictionaryTitles;
+
+  /// Categories use install folder names. HoshiDicts reports the original
+  /// title from index.json, which may change when a folder is updated.
+  static Future<AnkiCardBuilder> forProfile(DictionaryProfile profile) async {
+    if (profile.dictionaryCategories.isEmpty) {
+      return AnkiCardBuilder(dictionaryProfile: profile);
+    }
+    final installed = await DictionaryStorage.instance.installedReadOnly(
+      order: profile.dictionaryOrder,
+    );
+    return AnkiCardBuilder(
+      dictionaryProfile: profile,
+      dictionaryTitles: {
+        for (final item in installed)
+          if (item.hasTerms && item.sourceTitle?.isNotEmpty == true)
+            item.name: item.sourceTitle!,
+      },
+    );
+  }
 
   Future<AnkiCardDraft> build({
     required HoshiLookupResult result,
@@ -212,7 +241,32 @@ class AnkiCardBuilder {
                 fallbackSource: AnkiMediaSource.bytes(screenshot.bytes!),
               );
 
-    final selectedGlossary = result.term.glossaries.take(1).toList();
+    final groups = <String, List<HoshiGlossaryEntry>>{};
+    for (final entry in result.term.glossaries) {
+      if (entry.glossary.trim().isEmpty) continue;
+      (groups[entry.dictName] ??= []).add(entry);
+    }
+    final settings = dictionaryProfile;
+    final order = alignDictionaryOrder(
+      settings?.dictionaryOrder ?? const [],
+      dictionaryTitles.keys,
+    );
+    final byTitle = <String, String>{};
+    for (final folder in [...order, ...dictionaryTitles.keys]) {
+      byTitle.putIfAbsent(dictionaryTitles[folder] ?? folder, () => folder);
+    }
+    final priorities = alignDictionaryOrder(byTitle.keys.toList(), groups.keys);
+    final ordered = {...priorities.where(groups.containsKey), ...groups.keys};
+    final categories = settings?.categoriesFor([
+      ...dictionaryTitles.keys,
+      for (final title in groups.keys) byTitle[title] ?? title,
+    ]);
+    DictionaryCategory category(String title) =>
+        DictionaryCategory.parse(categories?[byTitle[title] ?? title]);
+    final included = ordered
+        .where((name) => category(name) != DictionaryCategory.exclude)
+        .toList();
+    final general = included.expand((name) => groups[name]!).toList();
     String rendered(String key, String fallback) {
       final value = renderedContent[key];
       return value is String && value.isNotEmpty ? value : fallback;
@@ -224,24 +278,40 @@ class AnkiCardBuilder {
     final selectedText = _escape(
       renderedContent['popupSelectionText']?.toString() ?? '',
     );
-    final glossary = rendered('glossary', _glossary(result.term.glossaries));
-    final glossaryPlain = _glossaryPlain(result.term.glossaries);
-    final selectedDictionary =
-        renderedContent['selectedDictionary']?.toString().trim() ?? '';
-    final selectedGlossaryEntries = selectedDictionary.isEmpty
-        ? selectedGlossary
-        : _filterGlossaries(result.term.glossaries, selectedDictionary);
-    final effectiveSelectedGlossary = selectedGlossaryEntries.isEmpty
-        ? selectedGlossary
-        : selectedGlossaryEntries;
-    final selectedGlossaryHtml = selectedDictionary.isEmpty
-        ? rendered('glossaryFirst', _glossary(selectedGlossary))
-        : _renderedGlossaryForSingleDictionary(
-                effectiveSelectedGlossary,
-                renderedSingleGlossaries,
-              ) ??
-              _glossary(effectiveSelectedGlossary);
-    final selectedGlossaryPlain = _glossaryPlain(effectiveSelectedGlossary);
+    String renderGroup(String? name) {
+      if (name == null) return '';
+      final entries = groups[name]!;
+      return _renderedGlossaryForSingleDictionary(
+            entries,
+            renderedSingleGlossaries,
+          ) ??
+          _glossary(entries);
+    }
+
+    String definition(DictionaryCategory kind) => renderGroup(
+      included.where((name) => category(name) == kind).firstOrNull,
+    );
+    // A popup can send pre-rendered HTML for all dictionaries. Reuse it
+    // only when it has the same order and membership as the export.
+    final unchanged = listEquals(included, groups.keys.toList());
+    final glossary = unchanged
+        ? rendered('glossary', _glossary(general))
+        : included.map(renderGroup).join();
+    final glossaryPlain = _glossaryPlain(general);
+    final first = included.firstOrNull;
+    final firstHtml = unchanged
+        ? rendered('glossaryFirst', renderGroup(first))
+        : renderGroup(first);
+    final selectedDictionary = renderedContent['selectedDictionary']
+        ?.toString()
+        .trim();
+    final selected = groups.containsKey(selectedDictionary)
+        ? selectedDictionary
+        : first;
+    final selectedGlossaryHtml = selected == first
+        ? firstHtml
+        : renderGroup(selected);
+    final selectedGlossaryPlain = _glossaryPlain(groups[selected] ?? const []);
     final frequencySummary = rendered(
       'freqHarmonicRank',
       _frequencySummary(result.term.frequencies),
@@ -266,9 +336,13 @@ class AnkiCardBuilder {
       ),
       AnkiMarker.audio: wordAudioTag,
       AnkiMarker.glossary: glossary,
-      AnkiMarker.glossaryBrief: selectedGlossaryHtml,
+      AnkiMarker.glossaryBrief: firstHtml,
       AnkiMarker.glossaryPlain: glossaryPlain,
-      AnkiMarker.glossaryFirst: selectedGlossaryHtml,
+      AnkiMarker.glossaryFirst: firstHtml,
+      AnkiMarker.monolingualDefinition: definition(
+        DictionaryCategory.monolingual,
+      ),
+      AnkiMarker.bilingualDefinition: definition(DictionaryCategory.bilingual),
       AnkiMarker.selectedGlossary: selectedGlossaryHtml,
       AnkiMarker.singleGlossary: selectedGlossaryPlain,
       AnkiMarker.sentence: _escape(context.sentence),
@@ -283,13 +357,13 @@ class AnkiCardBuilder {
       AnkiMarker.conjugation: _escape(
         result.trace.map((t) => t.name).join(' '),
       ),
-      AnkiMarker.dictionary: result.term.glossaries
+      AnkiMarker.dictionary: general
           .map((entry) => entry.dictName)
           .where((name) => name.trim().isNotEmpty)
           .toSet()
           .map(_escape)
           .join(', '),
-      AnkiMarker.dictionaryAlias: result.term.glossaries
+      AnkiMarker.dictionaryAlias: general
           .map((entry) => entry.dictName)
           .where((name) => name.trim().isNotEmpty)
           .toSet()

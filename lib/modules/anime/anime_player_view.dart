@@ -268,6 +268,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   ({double width, double height})? _videoViewport;
   ({int width, int height})? _videoOutputSize;
   bool _videoResizeScheduled = false;
+  Timer? _videoResizeTimer;
   late final GlobalKey<VideoState> _key = GlobalKey<VideoState>();
   late final useLibass = ref.read(useLibassStateProvider);
   late final useMpvConfig = ref.read(useMpvConfigStateProvider);
@@ -2380,6 +2381,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     _subDelayController.removeListener(_onSubDelayChanged);
     _subSpeedController.removeListener(_onSubSpeedChanged);
     _fit.removeListener(_scheduleVideoOutputResize);
+    _videoResizeTimer?.cancel();
     _nativeSubtitlePaintTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _setCurrentPosition(true, saveWatchTime: true);
@@ -3628,11 +3630,23 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     final skipIntroLength = ref.read(defaultSkipIntroLengthStateProvider);
     return LayoutBuilder(
       builder: (context, constraints) {
-        _videoViewport = (
+        final viewport = (
           width: constraints.maxWidth,
           height: constraints.maxHeight,
         );
-        _scheduleVideoOutputResize();
+        final changed = _videoViewport != viewport;
+        _videoViewport = viewport;
+        if (Platform.isLinux && changed && _videoOutputSize != null) {
+          // Avoid reallocating three EGL buffers on every window drag event.
+          _videoResizeTimer?.cancel();
+          _videoResizeTimer = Timer(const Duration(milliseconds: 90), () {
+            if (!mounted) return;
+            _scheduleVideoOutputResize();
+            WidgetsBinding.instance.ensureVisualUpdate();
+          });
+        } else if (_videoResizeTimer?.isActive != true) {
+          _scheduleVideoOutputResize();
+        }
         return Listener(
           onPointerDown: _handleVideoOcrGestureDown,
           onPointerMove: _handleVideoOcrGestureMove,
@@ -3861,7 +3875,16 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
       final ({int width, int height})? outputSize;
       if (Platform.isLinux) {
+        final fit = _fit.value;
         outputSize = linuxVideoOutputSize(
+          videoWidth: _player.state.width ?? 0,
+          videoHeight: _player.state.height ?? 0,
+          cover:
+              fit != BoxFit.contain &&
+              fit != BoxFit.scaleDown &&
+              fit != BoxFit.none,
+          software: !_gpuVideoOutput,
+          allowUpscale: useMpvConfig && _gpuVideoOutput,
           logicalWidth: viewport.width,
           logicalHeight: viewport.height,
           devicePixelRatio: devicePixelRatio,

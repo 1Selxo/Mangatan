@@ -246,6 +246,10 @@ void main() {
         id: 'japanese',
         name: 'Japanese',
         dictionaryOrder: ['JMdict [2026-11-20]', 'Daijisen'],
+        dictionaryCategories: {
+          'JMdict [2026-11-20]': 'bilingual',
+          'Daijisen': 'monolingual',
+        },
         enabledDictionaries: {'JMdict [2026-11-20]'},
       ),
     ], activeId: 'japanese');
@@ -289,6 +293,10 @@ void main() {
     // revision name; the local-only dictionary keeps its local state (off).
     expect(restored['japanese']!.effectiveEnabledDictionaries(installed), {
       'JMdict [2026-11-06]',
+    });
+    expect(restored['japanese']!.categoriesFor(installed), {
+      'JMdict [2026-11-06]': 'bilingual',
+      'Daijisen': 'monolingual',
     });
     expect(restored['japanese']!.dictionaryOrder, [
       'JMdict [2026-11-06]',

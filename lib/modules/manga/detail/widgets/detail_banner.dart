@@ -1,12 +1,11 @@
 import 'dart:typed_data';
+import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
-import 'package:shiori/shiori.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/utils/cached_network.dart';
 import 'package:mangayomi/utils/constant.dart';
-import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 import 'package:mangayomi/utils/headers.dart';
 
 /// The collapsing header banner behind the detail page's app bar: the
@@ -16,86 +15,76 @@ import 'package:mangayomi/utils/headers.dart';
 /// page.
 class DetailBanner extends ConsumerWidget {
   final Manga manga;
-  final NotifierProvider<Notifier<double>, double> offsetProvider;
-
-  const DetailBanner({
-    super.key,
-    required this.manga,
-    required this.offsetProvider,
-  });
+  const DetailBanner({super.key, required this.manga});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    return Positioned(
+    final ground = Theme.of(context).scaffoldBackgroundColor;
+    final width = MediaQuery.sizeOf(context).width;
+    final image = manga.customCoverImage != null
+        ? Image.memory(
+            manga.customCoverImage as Uint8List,
+            width: width,
+            height: 300,
+            fit: BoxFit.cover,
+          )
+        // The banner renders at 300 px behind an overlay;
+        // decode it resized instead of at full cover
+        // resolution.
+        : cachedCompressedNetworkImage(
+            headers: (manga.isLocalArchive ?? false)
+                ? null
+                : ref.watch(
+                    headersProvider(
+                      source: manga.source ?? '',
+                      lang: manga.lang ?? '',
+                      sourceId: manga.sourceId,
+                    ),
+                  ),
+            imageUrl: toImgUrl(
+              manga.customCoverFromTracker ?? manga.imageUrl ?? "",
+            ),
+            width: width,
+            height: 300,
+            fit: BoxFit.cover,
+            maxBytes: 512 << 10,
+          );
+    return PositionedDirectional(
+      start: 0,
+      end: 0,
       top: 0,
-      child: ref.watch(offsetProvider.select((val) => val == 0.0))
-          ? Stack(
-              children: [
-                manga.customCoverImage != null
-                    ? Image.memory(
-                        manga.customCoverImage as Uint8List,
-                        width: context.width(1),
-                        height: 300,
-                        fit: BoxFit.cover,
-                      )
-                    // The banner renders at 300 px behind an overlay;
-                    // decode it resized instead of at full cover
-                    // resolution.
-                    : cachedCompressedNetworkImage(
-                        headers: manga.isLocalArchive!
-                            ? null
-                            : ref.watch(
-                                headersProvider(
-                                  source: manga.source!,
-                                  lang: manga.lang!,
-                                  sourceId: manga.sourceId,
-                                ),
-                              ),
-                        imageUrl: toImgUrl(
-                          manga.customCoverFromTracker ?? manga.imageUrl ?? "",
-                        ),
-                        width: context.width(1),
-                        height: 300,
-                        fit: BoxFit.cover,
-                        maxBytes: 512 << 10,
-                      ),
-                Stack(
-                  children: [
-                    Column(
-                      children: [
-                        Container(
-                          width: context.width(1),
-                          height: AppBar().preferredSize.height,
-                          color: context.isTablet
-                              ? context.shiori.color.ink0
-                              : context.shiori.color.ink0.withValues(
-                                  alpha: 0.9,
-                                ),
-                        ),
-                        Container(
-                          width: context.width(1),
-                          height: 465,
-                          color: context.isTablet
-                              ? context.shiori.color.ink0
-                              : context.shiori.color.ink0.withValues(
-                                  alpha: 0.9,
-                                ),
-                        ),
-                      ],
-                    ),
-                    Positioned(
-                      bottom: 0,
-                      child: Container(
-                        width: context.width(1),
-                        height: 100,
-                        color: context.shiori.color.ink0,
-                      ),
-                    ),
-                  ],
+      height: 300,
+      child: ExcludeSemantics(
+        child: ClipRect(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              ImageFiltered(
+                imageFilter: ImageFilter.blur(
+                  sigmaX: 18,
+                  sigmaY: 18,
+                  tileMode: TileMode.clamp,
                 ),
-              ],
-            )
-          : Container(),
+                child: image,
+              ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      ground.withValues(alpha: .62),
+                      ground.withValues(alpha: .72),
+                      ground,
+                    ],
+                    stops: const [0, .48, .9],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

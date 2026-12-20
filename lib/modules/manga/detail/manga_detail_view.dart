@@ -38,7 +38,6 @@ import 'package:mangayomi/utils/extensions/chapter_extensions.dart';
 import 'package:mangayomi/modules/more/providers/algorithm_weights_state_provider.dart';
 import 'package:mangayomi/modules/more/settings/appearance/providers/pure_black_dark_mode_state_provider.dart';
 import 'package:mangayomi/modules/more/settings/track/widgets/track_listile.dart';
-import 'package:mangayomi/modules/tracker_library/tracker_library_screen.dart';
 import 'package:mangayomi/modules/widgets/bottom_select_bar.dart';
 import 'package:mangayomi/modules/library/widgets/category_selection_dialog.dart';
 import 'package:mangayomi/modules/widgets/custom_draggable_tabbar.dart';
@@ -58,7 +57,7 @@ import 'package:mangayomi/services/webview_url.dart';
 import 'package:mangayomi/utils/riverpod.dart';
 import 'package:mangayomi/utils/share.dart';
 import 'package:mangayomi/utils/utils.dart';
-import 'package:mangayomi/utils/cached_network.dart';
+import 'package:mangayomi/modules/manga/detail/widgets/detail_banner.dart';
 import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 import 'package:mangayomi/utils/extensions/others.dart';
 import 'package:mangayomi/utils/global_style.dart';
@@ -476,80 +475,11 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
     return Stack(
       children: [
         Consumer(
-          builder: (context, ref, child) {
-            return Positioned(
-              top: 0,
-              child: ref.watch(offetProvider) == 0.0
-                  ? Stack(
-                      children: [
-                        widget.manga!.customCoverImage != null
-                            ? Image.memory(
-                                widget.manga!.customCoverImage as Uint8List,
-                                width: context.width(1),
-                                height: 300,
-                                fit: BoxFit.cover,
-                              )
-                            : cachedNetworkImage(
-                                headers: widget.manga!.isLocalArchive!
-                                    ? null
-                                    : ref.watch(
-                                        headersProvider(
-                                          source: widget.manga!.source!,
-                                          lang: widget.manga!.lang!,
-                                          sourceId: widget.manga!.sourceId,
-                                        ),
-                                      ),
-                                imageUrl: toImgUrl(
-                                  widget.manga!.customCoverFromTracker ??
-                                      widget.manga!.imageUrl ??
-                                      "",
-                                ),
-                                width: context.width(1),
-                                height: 300,
-                                fit: BoxFit.cover,
-                              ),
-                        Stack(
-                          children: [
-                            Column(
-                              children: [
-                                Container(
-                                  width: context.width(1),
-                                  height: AppBar().preferredSize.height,
-                                  color: context.isTablet
-                                      ? Theme.of(context)
-                                            .scaffoldBackgroundColor
-                                      : Theme.of(context)
-                                            .scaffoldBackgroundColor
-                                            .withValues(alpha: 0.9),
-                                ),
-                                Container(
-                                  width: context.width(1),
-                                  height: 465,
-                                  color: context.isTablet
-                                      ? Theme.of(context)
-                                            .scaffoldBackgroundColor
-                                      : Theme.of(context)
-                                            .scaffoldBackgroundColor
-                                            .withValues(alpha: 0.9),
-                                ),
-                              ],
-                            ),
-                            Positioned(
-                              bottom: 0,
-                              child: Container(
-                                width: context.width(1),
-                                height: 100,
-                                color: Theme.of(context)
-                                    .scaffoldBackgroundColor,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    )
-                  : Container(),
-            );
-          },
+          builder: (context, ref, child) =>
+              ref.watch(offetProvider.select((offset) => offset == 0.0))
+              ? child!
+              : const SizedBox.shrink(),
+          child: DetailBanner(manga: widget.manga!),
         ),
         Scaffold(
           backgroundColor: Colors.transparent,
@@ -1711,21 +1641,6 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
     final l10n = l10nLocalizations(context)!;
     return Stack(
       children: [
-        Container(
-          height: 300,
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Theme.of(context).scaffoldBackgroundColor
-                    .withValues(alpha: 0.05),
-                Theme.of(context).scaffoldBackgroundColor,
-              ],
-              stops: const [0, .3],
-            ),
-          ),
-        ),
         Column(
           children: [
             Stack(
@@ -2054,8 +1969,8 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
           _openImage(imageProvider);
         },
         child: SizedBox(
-          width: 65 * 1.5,
-          height: 65 * 2.3,
+          width: 100,
+          height: 150,
           child: Container(
             decoration: BoxDecoration(
               borderRadius: const BorderRadius.all(Radius.circular(5)),
@@ -2074,7 +1989,8 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
       children: [
         SelectableText(
           widget.manga!.name!,
-          style: const TextStyle(fontSize: 20),
+          style: Theme.of(context).textTheme.titleLarge
+              ?.copyWith(fontWeight: FontWeight.w500),
         ),
         widget.titleDescription!,
       ],

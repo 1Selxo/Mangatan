@@ -43,10 +43,16 @@ List<String> groupDestinations(List<String> destinations) {
     final g = NavGroup.of(d);
     if (g != null) counts[g] = (counts[g] ?? 0) + 1;
   }
+  // Give Updates and History their own destinations whenever they fit.
+  // A custom layout with extra pinned destinations can still use Activity.
+  final libraries = counts[NavGroup.library] ?? 0;
+  if (destinations.length - (libraries > 1 ? libraries - 1 : 0) <= 5) {
+    counts.remove(NavGroup.activity);
+  }
   final out = <String>[];
   for (final d in destinations) {
     final g = NavGroup.of(d);
-    if (g == null || counts[g]! < 2) {
+    if (g == null || (counts[g] ?? 0) < 2) {
       out.add(d);
     } else if (!out.contains(g)) {
       out.add(g);

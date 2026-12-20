@@ -15,9 +15,41 @@ import 'package:mangayomi/utils/platform_utils.dart';
 /// [ThemeData.focusColor], and the default is nearly invisible on a TV
 /// across a room. Tinting it with the scheme's primary makes every focusable
 /// built on an InkResponse legible with a remote: popup menu buttons and
-/// their items, list tiles, icon buttons. Off-TV the theme is untouched.
-ThemeData _tvFocus(ThemeData theme) {
-  if (!isTv) return theme;
+/// their items, list tiles, icon buttons.
+ThemeData _platformTheme(ThemeData theme) {
+  if (!isTv) {
+    final colors = theme.colorScheme;
+    final text = theme.textTheme;
+    return theme.copyWith(
+      appBarTheme: theme.appBarTheme.copyWith(
+        centerTitle: false,
+        titleSpacing: 16,
+        titleTextStyle: text.titleLarge?.copyWith(
+          color: colors.onSurface,
+          fontWeight: FontWeight.w400,
+        ),
+        elevation: 0,
+        scrolledUnderElevation: 2,
+      ),
+      tabBarTheme: TabBarThemeData(
+        labelColor: colors.primary,
+        unselectedLabelColor: colors.onSurfaceVariant,
+        labelStyle: text.titleSmall,
+        unselectedLabelStyle: text.titleSmall,
+        indicatorSize: TabBarIndicatorSize.label,
+        dividerColor: colors.outlineVariant,
+        indicator: UnderlineTabIndicator(
+          borderSide: BorderSide(width: 3, color: colors.primary),
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(3)),
+        ),
+      ),
+      floatingActionButtonTheme: theme.floatingActionButtonTheme.copyWith(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        extendedTextStyle: text.labelLarge,
+        elevation: 3,
+      ),
+    );
+  }
   // A focused button drew only a faint focusColor overlay, which is invisible on
   // a filled button (e.g. a dialog's Add/OK) — you can't tell it is focused.
   // Add a high-contrast ring on the focused state so any button reads clearly on
@@ -58,7 +90,7 @@ final lightThemeProvider = Provider<ThemeData>((ref) {
     flexSchemeColorStateProvider.select((theme) => theme.$2),
   );
   final fontFamily = ref.watch(appFontFamilyProvider.select((t) => t.$2));
-  return _tvFocus(
+  return _platformTheme(
     // Japanese UI text falls back to a CJK font the theme's font lacks.
     applyAppFontFallback(
       buildShioriTheme(
@@ -80,7 +112,7 @@ final darkThemeProvider = Provider<ThemeData>((ref) {
     flexSchemeColorStateProvider.select((theme) => theme.$2),
   );
   final fontFamily = ref.watch(appFontFamilyProvider.select((t) => t.$2));
-  return _tvFocus(
+  return _platformTheme(
     applyAppFontFallback(
       buildShioriTheme(
         brightness: Brightness.dark,

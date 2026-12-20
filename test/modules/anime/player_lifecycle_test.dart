@@ -204,6 +204,36 @@ void main() {
     );
   });
 
+  test(
+    'Linux renders only the visible aspect and preserves shader scaling',
+    () {
+      ({int width, int height})? size(
+        int w,
+        int h, {
+        bool software = false,
+        bool cover = false,
+        bool shaders = false,
+      }) => linuxVideoOutputSize(
+        logicalWidth: 1280,
+        logicalHeight: 800,
+        devicePixelRatio: 1,
+        videoWidth: w,
+        videoHeight: h,
+        software: software,
+        cover: cover,
+        allowUpscale: shaders,
+      );
+      expect(size(3840, 2160), (width: 1280, height: 720));
+      expect(size(640, 360), (width: 640, height: 360));
+      expect(size(640, 360, shaders: true), (width: 1280, height: 720));
+      expect(size(2160, 3840, software: true, cover: true), (
+        width: 608,
+        height: 1080,
+      ));
+      expect(size(1920, 1080, cover: true), (width: 1424, height: 800));
+    },
+  );
+
   test('Linux video output rejects an unbounded viewport', () {
     expect(
       linuxVideoOutputSize(

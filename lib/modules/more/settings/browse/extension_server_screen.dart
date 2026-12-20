@@ -1,8 +1,6 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
-import 'package:archive/archive.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -53,10 +51,28 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
   @override
   void initState() {
     super.initState();
+    MExtensionServerPlatform.setupProgress.addListener(_syncProgress);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_refreshStatus());
+      _syncProgress();
       unawaited(_refreshRuntimeStatus());
     });
+  }
+
+  @override
+  void dispose() {
+    MExtensionServerPlatform.setupProgress.removeListener(_syncProgress);
+    super.dispose();
+  }
+
+  void _syncProgress() {
+    if (!mounted) return;
+    final progress = MExtensionServerPlatform.setupProgress.value;
+    setState(() {
+      _isDownloading = progress != null;
+      _receivedBytes = progress?.received ?? 0;
+      _totalBytes = progress?.total ?? 0;
+    });
+    if (progress == null) unawaited(_refreshStatus());
   }
 
   bool get _requiresJre => !Platform.isIOS;
@@ -458,27 +474,22 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
     final l10n = l10nLocalizations(context)!;
     final release = _validateDownloadAction(l10n);
     if (release == null) return;
-    _setDownloadState(isDownloading: true, receivedBytes: 0, totalBytes: 0);
-    final tempDir = await Directory.systemTemp.createTemp('extension-server-');
-    final bundleZip = File(path.join(tempDir.path, release.assetName));
-    final wasInstalled = _isInstalled;
+    final server = MExtensionServerPlatform(ref);
+    setState(() => _isDownloading = true);
     try {
-      await _downloadReleaseBundle(release, bundleZip, l10n);
-      final installDir = await _resolveDownloadDirectory(l10n);
-      await MExtensionServerPlatform(ref).stopServer();
-      await _installDownloadedBundle(bundleZip, installDir, l10n);
-      await _startServerAndRefresh();
-      botToast(l10n.extension_server_files_ready);
-    } catch (e) {
-      if (wasInstalled) {
-        await _startServerAndRefresh();
-      } else {
-        await _refreshStatus();
-      }
-      botToast(e.toString(), second: 5);
+      final root = await _resolveDownloadDirectory(l10n);
+      await server.stopServer();
+      await server.startServer(install: (root: root, release: release));
+      if (!mounted) return;
+      final actual = _readConfiguredPaths().extensionServerPath;
+      botToast(
+        resolveInstalledExtensionServerVersion(actual) == release.version &&
+                await server.check()
+            ? l10n.extension_server_files_ready
+            : l10n.could_not_check_proxy_server_updates,
+      );
     } finally {
-      await _cleanupTempDirectory(tempDir);
-      _setDownloadState(isDownloading: false);
+      if (mounted) _syncProgress();
     }
   }
 
@@ -551,25 +562,6 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
     botToast(l10n.extension_server_jar_imported);
   }
 
-  Future<void> _extractArchive(File archiveFile, Directory installDir) async {
-    final bytes = await archiveFile.readAsBytes();
-    final archive = ZipDecoder().decodeBytes(bytes);
-    for (final file in archive.files) {
-      final outputPath = path.normalize(path.join(installDir.path, file.name));
-      if (!path.isWithin(installDir.path, outputPath) &&
-          outputPath != installDir.path) {
-        continue;
-      }
-      if (file.isFile) {
-        final extractedFile = File(outputPath);
-        await extractedFile.parent.create(recursive: true);
-        await extractedFile.writeAsBytes(file.content as List<int>);
-      } else {
-        await Directory(outputPath).create(recursive: true);
-      }
-    }
-  }
-
   Future<void> _saveResolvedPaths({
     required String? jrePath,
     required String extensionServerPath,
@@ -599,11 +591,7 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
     return _defaultInstallDirectory();
   }
 
-  /// Like [_resolveInstallDirectory], but never returns a package-managed
-  /// directory: installing there would wipe a pacman-owned tree (the install
-  /// clears the target first) and the files would be lost on the next upgrade.
-  /// The selected directory becomes package-managed whenever the bridge adopted
-  /// a distro install, so this is the normal case, not an edge case.
+  /// Package-owned paths must stay under the package manager’s control.
   Future<Directory> _resolveDownloadDirectory(dynamic l10n) async {
     final installDir = await _resolveInstallDirectory();
     if (!isManagedExtensionServerDirectory(installDir.path)) {
@@ -627,9 +615,7 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
     if (assetName == null) return null;
     final client = http.Client();
     try {
-      final response = await _fetchReleaseResponse(client);
-      final releases = jsonDecode(response.body) as List;
-      return _matchReleaseForAsset(releases, assetName);
+      return await ExtensionServerRelease.latest(client, assetName);
     } finally {
       client.close();
     }
@@ -646,23 +632,6 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
     if (!mounted) return;
     setState(() {
       _isChecking = value;
-    });
-  }
-
-  void _setDownloadState({
-    required bool isDownloading,
-    int? receivedBytes,
-    int? totalBytes,
-  }) {
-    if (!mounted) return;
-    setState(() {
-      _isDownloading = isDownloading;
-      if (receivedBytes != null) {
-        _receivedBytes = receivedBytes;
-      }
-      if (totalBytes != null) {
-        _totalBytes = totalBytes;
-      }
     });
   }
 
@@ -731,6 +700,11 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
     if (Platform.isIOS) {
       return (await _defaultInstallDirectory()).path;
     }
+    final installed = File(paths.extensionServerPath).parent;
+    if (path.basename(installed.path).startsWith('mangatan-runtime-') &&
+        await File(path.join(installed.path, '.mangatan-runtime')).exists()) {
+      return installed.parent.path;
+    }
     return extensionServerDirectoryFromPaths(
           jrePath: paths.jrePath,
           extensionServerPath: paths.extensionServerPath,
@@ -771,86 +745,6 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
     return release;
   }
 
-  Future<void> _downloadReleaseBundle(
-    ExtensionServerRelease release,
-    File bundleZip,
-    dynamic l10n,
-  ) async {
-    final client = http.Client();
-    try {
-      final request = http.Request('GET', Uri.parse(release.downloadUrl));
-      final response = await client.send(request);
-      _throwIfDownloadFailed(response, l10n);
-      _updateTotalBytes(response.contentLength ?? 0);
-      await _writeBundleToFile(response, bundleZip);
-    } finally {
-      client.close();
-    }
-  }
-
-  void _throwIfDownloadFailed(http.StreamedResponse response, dynamic l10n) {
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      return;
-    }
-    throw HttpException(l10n.failed_to_download_bundle(response.statusCode));
-  }
-
-  void _updateTotalBytes(int totalBytes) {
-    _totalBytes = totalBytes;
-    if (mounted) {
-      setState(() {});
-    }
-  }
-
-  Future<void> _writeBundleToFile(
-    http.StreamedResponse response,
-    File bundleZip,
-  ) async {
-    final sink = bundleZip.openWrite();
-    await for (final chunk in response.stream) {
-      sink.add(chunk);
-      _incrementReceivedBytes(chunk.length);
-    }
-    await sink.flush();
-    await sink.close();
-  }
-
-  void _incrementReceivedBytes(int chunkLength) {
-    if (!mounted) return;
-    setState(() {
-      _receivedBytes += chunkLength;
-    });
-  }
-
-  Future<void> _installDownloadedBundle(
-    File bundleZip,
-    Directory installDir,
-    dynamic l10n,
-  ) async {
-    await _prepareInstallDirectory(installDir);
-    await _extractArchive(bundleZip, installDir);
-    final resolvedPaths = await _resolvePathsInDirectory(installDir);
-    if (!_hasResolvedPaths(resolvedPaths)) {
-      throw Exception(l10n.downloaded_bundle_missing_expected_files);
-    }
-    await _persistResolvedPaths(resolvedPaths, installDir.path);
-  }
-
-  Future<void> _prepareInstallDirectory(Directory installDir) async {
-    // Last line of defence for the recursive delete below: callers are expected
-    // to have gone through _resolveDownloadDirectory already.
-    if (isManagedExtensionServerDirectory(installDir.path)) {
-      throw Exception(
-        'Refusing to install into the package-managed directory '
-        '"${installDir.path}".',
-      );
-    }
-    if (await installDir.exists()) {
-      await _deleteDirectoryWithRetry(installDir);
-    }
-    await installDir.create(recursive: true);
-  }
-
   Future<_ResolvedPaths> _resolvePathsInDirectory(Directory installDir) async {
     return _ResolvedPaths(
       jrePath: await findExtensionServerJavaExecutable(installDir),
@@ -887,27 +781,6 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
     await _refreshStatus();
   }
 
-  Future<void> _deleteDirectoryWithRetry(Directory directory) async {
-    const retryCount = 5;
-    for (var attempt = 0; attempt < retryCount; attempt++) {
-      try {
-        await directory.delete(recursive: true);
-        break;
-      } catch (e) {
-        if (!Platform.isWindows || attempt == retryCount - 1) {
-          rethrow;
-        }
-        await Future.delayed(Duration(milliseconds: 500 * (attempt + 1)));
-      }
-    }
-  }
-
-  Future<void> _cleanupTempDirectory(Directory tempDir) async {
-    if (await tempDir.exists()) {
-      await tempDir.delete(recursive: true);
-    }
-  }
-
   Future<Directory?> _selectedInstallDirectoryOrNull() async {
     if (_selectedInstallDirectory.isEmpty) {
       return null;
@@ -927,59 +800,6 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
       return null;
     }
     return File(filePath);
-  }
-
-  Future<http.Response> _fetchReleaseResponse(http.Client client) async {
-    final response = await client.get(
-      Uri.parse(extensionServerReleaseApiUrl),
-      headers: const {'Accept': 'application/vnd.github+json'},
-    );
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      return response;
-    }
-    throw HttpException(
-      'Failed to check extension server releases (${response.statusCode}).',
-    );
-  }
-
-  ExtensionServerRelease? _matchReleaseForAsset(
-    List releases,
-    String assetName,
-  ) {
-    for (final item in releases) {
-      final release = item as Map<String, dynamic>;
-      if (_isDraftOrPrerelease(release)) {
-        continue;
-      }
-      final matchedRelease = _releaseForAsset(release, assetName);
-      if (matchedRelease != null) {
-        return matchedRelease;
-      }
-    }
-    return null;
-  }
-
-  bool _isDraftOrPrerelease(Map<String, dynamic> release) {
-    return (release['draft'] as bool? ?? false) ||
-        (release['prerelease'] as bool? ?? false);
-  }
-
-  ExtensionServerRelease? _releaseForAsset(
-    Map<String, dynamic> release,
-    String assetName,
-  ) {
-    final assets = (release['assets'] as List?) ?? const [];
-    for (final assetItem in assets) {
-      final asset = assetItem as Map<String, dynamic>;
-      if (asset['name'] == assetName) {
-        return ExtensionServerRelease(
-          version: resolveExtensionServerReleaseVersion(release),
-          assetName: assetName,
-          downloadUrl: asset['browser_download_url'].toString(),
-        );
-      }
-    }
-    return null;
   }
 }
 

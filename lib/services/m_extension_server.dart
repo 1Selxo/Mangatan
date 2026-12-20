@@ -10,6 +10,9 @@ import 'package:http/http.dart' as http;
 import 'package:isar_community/isar.dart';
 import 'package:m_extension_server/m_extension_server.dart';
 import 'package:mangayomi/services/perf/perf_metrics.dart';
+import 'package:mangayomi/providers/storage_provider.dart';
+import 'package:mangayomi/services/extension_server_installer.dart';
+import 'package:mangayomi/modules/more/settings/browse/extension_server/extension_server_release.dart';
 import 'package:mangayomi/eval/mihon/image_proxy.dart';
 import 'package:mangayomi/main.dart';
 import 'package:mangayomi/models/settings.dart';
@@ -70,6 +73,12 @@ class MExtensionServerPlatform {
   static const _launchAttempts = 3;
   static const _embeddedIosLaunchAttempts = 2;
   static Future<void>? _pendingStart;
+  static bool _checkedForUpdate = false;
+  static http.Client? _installerClient;
+  static final setupProgress = ValueNotifier<({int received, int total})?>(
+    null,
+  );
+
   static Future<void> _iosLifecycleTransition = Future<void>.value();
   static Process? _windowsProcess;
   static StreamSubscription<String>? _windowsStdout;
@@ -151,6 +160,7 @@ class MExtensionServerPlatform {
   Future<void> startServer({
     int? preferredPort,
     bool foregroundRequest = false,
+    ({Directory root, ExtensionServerRelease release})? install,
   }) {
     if (Platform.isIOS) {
       _iosBridgeWasRequested = true;
@@ -180,7 +190,7 @@ class MExtensionServerPlatform {
     late final Future<void> operation;
     final startOperation = Platform.isIOS
         ? _startEmbeddedIosBridge(generation, requestedPort)
-        : _startServer(generation, requestedPort);
+        : _startServer(generation, requestedPort, install);
     operation = startOperation.whenComplete(() {
       if (identical(_pendingStart, operation)) {
         _pendingStart = null;
@@ -387,7 +397,11 @@ class MExtensionServerPlatform {
     return queued;
   }
 
-  Future<void> _startServer(int generation, int? preferredPort) async {
+  Future<void> _startServer(
+    int generation,
+    int? preferredPort,
+    ({Directory root, ExtensionServerRelease release})? install,
+  ) async {
     try {
       final currentBaseUrl = _baseUrl;
       var isRunning = await _checkHealth(currentBaseUrl);
@@ -407,79 +421,90 @@ class MExtensionServerPlatform {
       if (_isCancelled(generation)) return;
       if (isRunning) return;
 
+      // Preserve an external bridge configuration even if it is temporarily offline.
+      if (isDesktop && install == null && !_isLoopbackServer(currentBaseUrl)) {
+        return;
+      }
       _setBaseUrl(_unavailableBaseUrl);
       final settings = isar.settings.getSync(227);
-      var jrePath = settings?.jrePath ?? '';
-      var serverJarPath = settings?.extensionServerPath ?? '';
-      if (isDesktop &&
-          (!await _isFile(jrePath) || !await _isFile(serverJarPath))) {
-        // Nothing configured (or the configured files went away). A distro
-        // package may have installed the server system-wide, in which case
-        // adopt it instead of making the user pick the folder by hand.
+      var java = settings?.jrePath ?? '';
+      var jar = settings?.extensionServerPath ?? '';
+      if (!isDesktop) {
+        await _tryLaunch(generation, preferredPort, java, jar);
+        return;
+      }
+
+      var installed = await _isFile(java) && await _isFile(jar);
+      if (!installed && install == null) {
         final system = await findSystemExtensionServer();
-        if (system == null) {
-          _log(
-            'Mihon bridge was not started because the configured JRE or JAR '
-            'does not exist. JRE: "$jrePath", JAR: "$serverJarPath".',
-            level: LogLevel.error,
-          );
-          return;
-        }
-        jrePath = system.jrePath;
-        serverJarPath = system.jarPath;
-        _log(
-          'Adopted the package-managed Mihon extension server at '
-          '"${path.dirname(serverJarPath)}".',
-        );
-        _persistResolvedServerPaths(jrePath, serverJarPath);
-      }
-
-      if (Platform.isLinux) {
-        final incompatibility = await _describeJreIncompatibility(jrePath);
-        if (incompatibility != null) {
-          _log(incompatibility, level: LogLevel.error);
-          return;
+        if (system != null) {
+          java = system.jrePath;
+          jar = system.jarPath;
+          installed = true;
+          _persistResolvedServerPaths(java, jar);
         }
       }
-
-      for (var attempt = 1; attempt <= _launchAttempts; attempt++) {
-        if (_isCancelled(generation)) return;
-        final port = attempt == 1 && preferredPort != null
-            ? preferredPort
-            : await _allocatePort();
-        final baseUrl = 'http://127.0.0.1:$port';
+      if (_isCancelled(generation)) return;
+      final asset = extensionServerAssetNameForCurrentPlatform();
+      if (asset != null &&
+          (install != null || !_checkedForUpdate || !installed)) {
         try {
-          await _launchServer(port, jrePath, serverJarPath);
-          final isReady =
-              !isDesktop ||
-              await _waitForMangatanMihonBridge(baseUrl, generation);
-          if (_isCancelled(generation)) {
-            await _stopDesktopServer(baseUrl);
-            return;
+          final root =
+              install?.root ??
+              await StorageProvider().getExtensionServerDirectory();
+          if (install != null || canAutoUpdateServer(root, java, jar)) {
+            _checkedForUpdate = true;
+            final client = _installerClient = http.Client();
+            setupProgress.value = (received: 0, total: 0);
+            final candidate = await ExtensionServerInstaller(client).prepare(
+              root,
+              asset: asset,
+              release: install?.release,
+              installedVersion: installed
+                  ? resolveInstalledExtensionServerVersion(jar)
+                  : '',
+              onProgress: (received, total) {
+                final previous = setupProgress.value?.received ?? 0;
+                if (received == total || received - previous >= 256 * 1024) {
+                  setupProgress.value = (received: received, total: total);
+                }
+              },
+            );
+            if (candidate != null) {
+              if (!_isCancelled(generation) &&
+                  await _tryLaunch(
+                    generation,
+                    preferredPort,
+                    candidate.jrePath,
+                    candidate.jarPath,
+                  )) {
+                _persistResolvedServerPaths(
+                  candidate.jrePath,
+                  candidate.jarPath,
+                );
+                await ExtensionServerInstaller.discard(root, jar);
+                return;
+              }
+              await ExtensionServerInstaller.discard(root, candidate.jarPath);
+            }
           }
-          if (isReady) {
-            _desktopServerStartedThisSession = baseUrl;
-            _setBaseUrl(baseUrl);
-            _log('Mihon bridge is ready at $baseUrl.');
-            return;
-          }
+        } catch (error) {
           _log(
-            'Mihon bridge did not become ready at $baseUrl '
-            '(attempt $attempt of $_launchAttempts).',
+            'Extension server setup failed: $error',
             level: LogLevel.warning,
           );
-        } catch (error, stackTrace) {
-          _log(
-            'Mihon bridge launch failed on attempt $attempt of '
-            '$_launchAttempts: $error\n$stackTrace',
-            level: LogLevel.error,
-          );
+        } finally {
+          _installerClient?.close();
+          _installerClient = null;
+          setupProgress.value = null;
         }
-        await _stopDesktopServer(baseUrl);
-        if (_isCancelled(generation)) return;
       }
 
-      _setBaseUrl(_unavailableBaseUrl);
+      // A failed release, an interrupted connection or a bad JRE must leave
+      // the last known working pair available for this session.
+      if (installed && !_isCancelled(generation)) {
+        await _tryLaunch(generation, preferredPort, java, jar);
+      }
     } catch (error, stackTrace) {
       _setBaseUrl(_unavailableBaseUrl);
       _log(
@@ -489,8 +514,63 @@ class MExtensionServerPlatform {
     }
   }
 
+  Future<bool> _tryLaunch(
+    int generation,
+    int? preferredPort,
+    String jrePath,
+    String serverJarPath,
+  ) async {
+    if (Platform.isLinux) {
+      final incompatibility = await _describeJreIncompatibility(jrePath);
+      if (incompatibility != null) {
+        _log(incompatibility, level: LogLevel.error);
+        return false;
+      }
+    }
+
+    for (var attempt = 1; attempt <= _launchAttempts; attempt++) {
+      if (_isCancelled(generation)) return false;
+      final port = attempt == 1 && preferredPort != null
+          ? preferredPort
+          : await _allocatePort();
+      final baseUrl = 'http://127.0.0.1:$port';
+      try {
+        await _launchServer(port, jrePath, serverJarPath);
+        final isReady =
+            !isDesktop ||
+            await _waitForMangatanMihonBridge(baseUrl, generation);
+        if (_isCancelled(generation)) {
+          await _stopDesktopServer(baseUrl);
+          return false;
+        }
+        if (isReady) {
+          _desktopServerStartedThisSession = baseUrl;
+          _setBaseUrl(baseUrl);
+          _log('Mihon bridge is ready at $baseUrl.');
+          return true;
+        }
+        _log(
+          'Mihon bridge did not become ready at $baseUrl '
+          '(attempt $attempt of $_launchAttempts).',
+          level: LogLevel.warning,
+        );
+      } catch (error, stackTrace) {
+        _log(
+          'Mihon bridge launch failed on attempt $attempt of '
+          '$_launchAttempts: $error\n$stackTrace',
+          level: LogLevel.error,
+        );
+      }
+      await _stopDesktopServer(baseUrl);
+      if (_isCancelled(generation)) return false;
+    }
+
+    return false;
+  }
+
   Future<void> stopServer() async {
     _lifecycleGeneration++;
+    _installerClient?.close();
     _preferredRestartPort = null;
     _restartTimer?.cancel();
     _restartTimer = null;

@@ -171,9 +171,7 @@ class LibraryAppBar extends ConsumerWidget implements PreferredSizeWidget {
                               !collapsed
                           ? navGroupTitle(context, libraryRouteFor(itemType))
                           : itemType.localized(l10n),
-                      style: context.shiori.text.screenTitle.copyWith(
-                        color: context.shiori.color.fg,
-                      ),
+                      style: Theme.of(context).appBarTheme.titleTextStyle!,
                     ),
                   ),
                 ),

@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:mangayomi/modules/widgets/reading_activity_row.dart';
+import 'package:mangayomi/modules/novel/novel_reader_progress.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:mangayomi/modules/main_view/nav_groups.dart';
 import 'package:mangayomi/eval/model/m_bridge.dart';
@@ -28,6 +31,8 @@ import 'package:mangayomi/modules/widgets/error_state.dart';
 import 'package:mangayomi/modules/widgets/tv_row_button.dart';
 import 'package:shiori/shiori.dart';
 
+enum HistoryFilter { all, read, unread, bookmarked, library }
+
 class HistoryScreen extends ConsumerStatefulWidget {
   const HistoryScreen({super.key});
 
@@ -36,6 +41,8 @@ class HistoryScreen extends ConsumerStatefulWidget {
 }
 
 class _HistoryScreenState extends BaseLibraryTabScreenState<HistoryScreen> {
+  HistoryFilter _filter = HistoryFilter.all;
+
   @override
   void initState() {
     super.initState();
@@ -71,7 +78,11 @@ class _HistoryScreenState extends BaseLibraryTabScreenState<HistoryScreen> {
 
   @override
   Widget buildTab(ItemType type) {
-    return HistoryTab(itemType: type, query: textEditingController.text);
+    return HistoryTab(
+      itemType: type,
+      filter: _filter,
+      query: textEditingController.text,
+    );
   }
 
   @override
@@ -79,6 +90,33 @@ class _HistoryScreenState extends BaseLibraryTabScreenState<HistoryScreen> {
     final l10n = l10nLocalizations(context)!;
 
     return [
+      if (!isTv)
+        PopupMenuButton<HistoryFilter>(
+          tooltip: l10n.filter,
+          initialValue: _filter,
+          icon: Icon(
+            Icons.filter_list_rounded,
+            color: _filter == HistoryFilter.all
+                ? null
+                : Theme.of(context).colorScheme.primary,
+          ),
+          onSelected: (filter) => setState(() => _filter = filter),
+          itemBuilder: (_) => [
+            for (final entry in {
+              HistoryFilter.unread: l10n.unread,
+              HistoryFilter.read: l10n.read,
+              HistoryFilter.bookmarked: l10n.bookmarked,
+              HistoryFilter.library: l10n.in_library,
+            }.entries)
+              CheckedPopupMenuItem(
+                value: entry.key,
+                checked: _filter == entry.key,
+                child: Text(entry.value),
+              ),
+            const PopupMenuDivider(),
+            PopupMenuItem(value: HistoryFilter.all, child: Text(l10n.reset)),
+          ],
+        ),
       IconButton(
         splashRadius: 20,
         focusColor: tvIconFocusColor(context),
@@ -111,7 +149,13 @@ class _HistoryScreenState extends BaseLibraryTabScreenState<HistoryScreen> {
 class HistoryTab extends ConsumerStatefulWidget {
   final String query;
   final ItemType itemType;
-  const HistoryTab({required this.itemType, required this.query, super.key});
+  final HistoryFilter filter;
+  const HistoryTab({
+    this.filter = HistoryFilter.all,
+    required this.itemType,
+    required this.query,
+    super.key,
+  });
 
   @override
   ConsumerState<HistoryTab> createState() => _HistoryTabState();
@@ -121,6 +165,37 @@ class _HistoryTabState extends ConsumerState<HistoryTab>
     with AutomaticKeepAliveClientMixin {
   @override
   bool get wantKeepAlive => true;
+
+  final _selected = <int>{};
+
+  @override
+  void didUpdateWidget(HistoryTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.query != oldWidget.query ||
+        widget.filter != oldWidget.filter ||
+        widget.itemType != oldWidget.itemType) {
+      _selected.clear();
+    }
+  }
+
+  void _toggle(int id) => setState(() {
+    if (!_selected.remove(id)) _selected.add(id);
+  });
+
+  Future<void> _deleteSelected(AppLocalizations l10n) async {
+    final ids = _selected.toList();
+    final confirmed = await showShioriConfirm(
+      context,
+      title: l10n.remove,
+      message: l10n.n_selected(ids.length),
+      confirmLabel: l10n.remove,
+      cancelLabel: l10n.cancel,
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    await historyRepository.deleteAll(ids);
+    if (mounted) setState(() => _selected.removeAll(ids));
+  }
 
   /// Rows removed but not yet deleted, so "Undo" can bring them back: the
   /// deletion is only written once the toast has gone, or the screen has.
@@ -173,10 +248,22 @@ class _HistoryTabState extends ConsumerState<HistoryTab>
         final entries = allEntries.where((e) {
           if (_pendingRemoval.contains(e.id)) return false;
           final c = chapterById[e.chapterId];
-          return c != null && mangaById[c.mangaId] != null;
+          if (c == null) return false;
+          final manga = mangaById[c.mangaId];
+          if (manga == null) return false;
+          return switch (widget.filter) {
+            HistoryFilter.all => true,
+            HistoryFilter.read => c.isRead == true,
+            HistoryFilter.unread => c.isRead != true,
+            HistoryFilter.bookmarked => c.isBookmarked == true,
+            HistoryFilter.library => manga.isVisibleInLibrary,
+          };
         }).toList();
+        final ids = entries.map((e) => e.id).whereType<int>().toSet();
+        _selected.retainAll(ids);
         if (entries.isNotEmpty) {
-          return CustomScrollView(
+          final selecting = _selected.isNotEmpty;
+          final list = CustomScrollView(
             slivers: [
               CustomSliverGroupedListView<History, String>(
                 elements: entries,
@@ -188,8 +275,7 @@ class _HistoryTabState extends ConsumerState<HistoryTab>
                   useRelativeTimesTamps: false,
                 ),
                 groupSeparatorBuilder: (String groupByValue) =>
-                    ShioriSectionHeader(
-                      overline: true,
+                    ReadingDayHeader(
                       title: dateFormat(
                         null,
                         context: context,
@@ -227,17 +313,64 @@ class _HistoryTabState extends ConsumerState<HistoryTab>
                       ],
                     );
                   }
-                  return _row(
-                    manga,
-                    chapter.name!,
-                    element.date!,
-                    openDetail: true,
-                    onTap: () => chapter.pushToReaderView(context),
-                    trailing: IconButton(
-                      tooltip: remove,
-                      onPressed: () => _remove(l10n, element.id),
-                      icon: const Icon(Symbols.delete_rounded),
+                  final id = element.id!;
+                  final saved = chapter.lastPageRead ?? '';
+                  final value = double.tryParse(saved);
+                  final progress =
+                      chapter.isRead == true ||
+                          value == null ||
+                          !value.isFinite ||
+                          value <= 0 ||
+                          saved == '1'
+                      ? null
+                      : switch (widget.itemType) {
+                          ItemType.anime => l10n.episode_progress(
+                            Duration(milliseconds: value.toInt())
+                                .toString()
+                                .split('.')
+                                .first,
+                          ),
+                          ItemType.manga => l10n.page(saved),
+                          ItemType.novel => formatNovelProgressPercentage(
+                            value,
+                          ),
+                        };
+                  return ReadingActivityRow(
+                    key: ValueKey(id),
+                    cover: ShioriThumbnail(
+                      height: _thumbHeight,
+                      semanticLabel: manga.name,
+                      onTap: selecting
+                          ? null
+                          : () => context.push(
+                              '/manga-reader/detail',
+                              extra: manga.id,
+                            ),
+                      child: _getCoverImage(manga),
                     ),
+                    series: manga.name ?? '',
+                    chapter: chapter.name ?? '',
+                    read: chapter.isRead ?? false,
+                    bookmarked: chapter.isBookmarked ?? false,
+                    detail: [
+                      dateFormatHour(element.date!, context),
+                      ?progress,
+                    ].join(' • '),
+                    selected: _selected.contains(id),
+                    onLongPress: () => _toggle(id),
+                    onTap: selecting
+                        ? () => _toggle(id)
+                        : () => chapter.pushToReaderView(context),
+                    trailing: selecting
+                        ? Checkbox(
+                            value: _selected.contains(id),
+                            onChanged: (_) => _toggle(id),
+                          )
+                        : IconButton(
+                            tooltip: remove,
+                            onPressed: () => _remove(l10n, id),
+                            icon: const Icon(Symbols.delete_rounded),
+                          ),
                   );
                 },
                 itemComparator: (item1, item2) =>
@@ -245,6 +378,59 @@ class _HistoryTabState extends ConsumerState<HistoryTab>
                 order: GroupedListOrder.DESC,
               ),
             ],
+          );
+          return PopScope(
+            canPop: !selecting || !TickerMode.valuesOf(context).enabled,
+            onPopInvokedWithResult: (popped, _) {
+              if (!popped && selecting) setState(_selected.clear);
+            },
+            child: Column(
+              children: [
+                if (selecting)
+                  Material(
+                    color: Theme.of(context).colorScheme.secondaryContainer,
+                    child: Row(
+                      children: [
+                        IconButton(
+                          tooltip: l10n.deselect_all,
+                          onPressed: () => setState(_selected.clear),
+                          icon: const Icon(Icons.close),
+                        ),
+                        Expanded(
+                          child: Text(
+                            l10n.n_selected(_selected.length),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: MaterialLocalizations.of(context)
+                              .selectAllButtonLabel,
+                          onPressed: () =>
+                              setState(() => _selected.addAll(ids)),
+                          icon: const Icon(Icons.select_all_rounded),
+                        ),
+                        IconButton(
+                          tooltip: l10n.invert_selection,
+                          onPressed: () => setState(() {
+                            final remaining = ids.difference(_selected);
+                            _selected
+                              ..clear()
+                              ..addAll(remaining);
+                          }),
+                          icon: const Icon(Icons.flip_to_back_rounded),
+                        ),
+                        IconButton(
+                          tooltip: l10n.remove,
+                          onPressed: () => _deleteSelected(l10n),
+                          icon: const Icon(Symbols.delete_rounded),
+                        ),
+                      ],
+                    ),
+                  ),
+                Expanded(child: list),
+              ],
+            ),
           );
         }
         return ShioriEmptyState(
@@ -268,30 +454,17 @@ class _HistoryTabState extends ConsumerState<HistoryTab>
 
   /// History rows carry a larger cover than other lists: the series is
   /// what a reader scans this screen for.
-  static const _thumbHeight = 72.0;
+  static const _thumbHeight = 80.0;
 
-  Widget _row(
-    Manga manga,
-    String chapterName,
-    String date, {
-    bool openDetail = false,
-    VoidCallback? onTap,
-    Widget? trailing,
-  }) {
+  Widget _row(Manga manga, String chapterName, String date) {
     return ShioriListRow(
       leading: ShioriThumbnail(
         height: _thumbHeight,
-        semanticLabel: openDetail ? manga.name : null,
-        onTap: openDetail
-            ? () => context.push('/manga-reader/detail', extra: manga.id)
-            : null,
         child: _getCoverImage(manga),
       ),
       title: manga.name!,
       titleMaxLines: 2,
       subtitle: '$chapterName · ${dateFormatHour(date, context)}',
-      onTap: onTap,
-      trailing: trailing,
     );
   }
 

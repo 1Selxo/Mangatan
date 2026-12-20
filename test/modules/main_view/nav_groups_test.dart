@@ -13,10 +13,30 @@ void main() {
   ];
 
   group('groupDestinations', () {
-    test('folds seven destinations into four, in the user order', () {
+    test('the default bar has five direct destinations', () {
       expect(groupDestinations(all), [
         NavGroup.library,
+        '/updates',
+        '/history',
+        '/browse',
+        '/more',
+      ]);
+    });
+
+    test('extra pinned destinations retain the compact Activity group', () {
+      expect(groupDestinations([...all, '/dictionaryLookup']), [
+        NavGroup.library,
         NavGroup.activity,
+        '/browse',
+        '/more',
+        '/dictionaryLookup',
+      ]);
+    });
+
+    test('activity stays separate if only one library is visible', () {
+      expect(groupDestinations(['/updates', '/history', '/browse', '/more']), [
+        '/updates',
+        '/history',
         '/browse',
         '/more',
       ]);
@@ -32,7 +52,7 @@ void main() {
           '/updates',
           '/MangaLibrary',
         ]),
-        ['/browse', NavGroup.activity, NavGroup.library, '/more'],
+        ['/browse', '/history', NavGroup.library, '/more', '/updates'],
       );
     });
 

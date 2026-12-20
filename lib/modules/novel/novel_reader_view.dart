@@ -1,3 +1,5 @@
+import 'package:mangayomi/modules/reader_common/volume_page_turns.dart';
+
 import 'utils/reading_time.dart';
 
 import 'package:mangayomi/services/reading_profiles.dart';
@@ -28,6 +30,7 @@ import 'package:mangayomi/modules/reader_common/mixins/reader_gestures.dart';
 import 'package:mangayomi/modules/reader_common/widgets/auto_scroll_button.dart';
 import 'package:mangayomi/modules/reader_common/widgets/reader_app_bar.dart';
 import 'package:mangayomi/modules/mining/reader_lookup_trigger.dart';
+import 'package:mangayomi/modules/mining/widgets/reader_ocr_overlay.dart';
 import 'package:mangayomi/modules/mining/widgets/dictionary_lookup_popup.dart';
 import 'package:mangayomi/providers/reader_state_provider.dart';
 import 'package:mangayomi/modules/novel/novel_reader_controller_provider.dart';
@@ -272,8 +275,8 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
     initialScrollOffset: 0,
     keepScrollOffset: true,
   );
-  final _epubReaderController = TtsuEpubReaderController();
-  late final _epubLayout = ValueNotifier(
+  final _readerSurface = HoshiNovelReaderController();
+  late final _readingLayout = ValueNotifier(
     EpubReadingLayout.values[ref.read(novelEpubReadingLayoutStateProvider)],
   );
   Timer? _progressPersistDebounce;
@@ -281,7 +284,12 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
   bool _chapterTransitionInProgress = false;
   bool _backNavigationInProgress = false;
   bool _dictionaryPopupPrewarmed = false;
-  bool _usingTtsuReader = false;
+  // Renderer availability is independent of where the chapter came from.
+  String? _browserError;
+  bool get _usingBrowserReader => _browserError == null;
+  bool get _readingArchive => _usingBrowserReader && epubBook != null;
+  Uri? _chapterUri;
+  final _nativeDictionary = GlobalKey<NovelDictionarySelectionState>();
   bool _appIsActive = true;
   bool scrolled = false;
   double offset = 0;
@@ -501,9 +509,7 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
   void dispose() {
     _isDisposed = true;
     HardwareKeyboard.instance.removeHandler(_handleHiddenEpubEscape);
-    _epubReaderController.pageHasKeyboardFocus.removeListener(
-      _onEpubLayoutChanged,
-    );
+    _readerSurface.pageHasKeyboardFocus.removeListener(_onReaderLayoutChanged);
     DictionaryLookupPopup.dismissActive();
     _readingStopwatch.stop();
     WidgetsBinding.instance.removeObserver(this);
@@ -528,8 +534,8 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
     _autoScroll.value = false;
     _autoScroll.dispose();
     _autoScrollPage.dispose();
-    _epubLayout.removeListener(_onEpubLayoutChanged);
-    _epubLayout.dispose();
+    _readingLayout.removeListener(_onReaderLayoutChanged);
+    _readingLayout.dispose();
     _keyboardFocusNode.dispose();
     _ttsIndexSub?.cancel();
     _ttsStateSub?.cancel();
@@ -597,11 +603,10 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
     );
     unawaited(_initStatsTracker());
     HardwareKeyboard.instance.addHandler(_handleHiddenEpubEscape);
+    unawaited(ReaderOcrState.initialize());
     unawaited(ReaderLookupTriggerState.initialize());
-    _epubLayout.addListener(_onEpubLayoutChanged);
-    _epubReaderController.pageHasKeyboardFocus.addListener(
-      _onEpubLayoutChanged,
-    );
+    _readingLayout.addListener(_onReaderLayoutChanged);
+    _readerSurface.pageHasKeyboardFocus.addListener(_onReaderLayoutChanged);
     WidgetsBinding.instance.addObserver(this);
     _savedEpubPositionExists = widget.initialEpubHasSavedPosition;
     _savedEpubChapterIndex = widget.initialEpubChapterIndex ?? 0;
@@ -626,10 +631,22 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
     });
     _ttsStateSub = NovelTtsService.instance.stateStream.listen((s) {
       if (s == TtsState.stopped) {
+        if (_usingBrowserReader) {
+          unawaited(_readerSurface.showPassage(null, speech: true));
+        }
         _ttsProgress.value = (paragraph: -1, wordStart: -1, wordEnd: -1);
       }
     });
     _ttsWordSub = NovelTtsService.instance.wordProgressStream.listen((wp) {
+      if (_usingBrowserReader && _showTts) {
+        unawaited(
+          _readerSurface.showPassage((
+            paragraph: wp.paragraphIndex,
+            start: wp.startOffset,
+            end: wp.endOffset,
+          ), speech: true),
+        );
+      }
       _ttsProgress.value = (
         paragraph: wp.paragraphIndex,
         wordStart: wp.startOffset,
@@ -646,7 +663,7 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
     unawaited(DictionaryLookupPopup.prewarm(context));
   }
 
-  void _onEpubLayoutChanged() {
+  void _onReaderLayoutChanged() {
     if (mounted) setState(() {});
   }
 
@@ -657,7 +674,7 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
         _currentEpubSpineIndex ??
         widget.initialEpubSpineIndex ??
         epubChapterSpineIndex(chapter);
-    if (!_usingTtsuReader || spineIndex == null) return chapter;
+    if (!_readingArchive || spineIndex == null) return chapter;
     return epubNavigationChapterForSpine(
           chapter.manga.value!.chapters.where(
             (candidate) => candidate.archivePath == chapter.archivePath,
@@ -683,14 +700,17 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
     'novel',
     widget.chapter.mangaId,
   );
-  late final _notebook = NovelNotebook(_bookProfile);
+  NovelNotebook get _notebook => NovelNotebook(
+    _bookProfile,
+    archive: _readingArchive ? chapter.archivePath ?? epubBook?.name : null,
+  );
   (String, String)? get _bookColors =>
       novelThemes[_bookProfile.get('theme', 'Default')];
   String? _annotated;
   bool _alignInitial = true;
   bool _alignPending = false;
   void _alignChapter() {
-    if (_usingTtsuReader || !_alignInitial || _alignPending) return;
+    if (_usingBrowserReader || !_alignInitial || _alignPending) return;
     _alignPending = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _alignPending = false;
@@ -774,18 +794,37 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
     if (mounted && hits != null) _jumpToPassage(hits);
   }
 
-  Future<void> _addNote(String query) async {
-    final text = _novelText!;
-    final hit = await choosePassage(context, text, query);
+  Future<void> _addNote(String query, [NovelTextRange? exact]) async {
+    final text = _novelText ??= NovelText(_currentHtmlContent!);
+    final anchored =
+        exact != null &&
+        exact.paragraph >= 0 &&
+        exact.paragraph < text.paragraphs.length &&
+        exact.start >= 0 &&
+        exact.end > exact.start &&
+        exact.end <= text.paragraphs[exact.paragraph].length &&
+        text.paragraphs[exact.paragraph].substring(exact.start, exact.end) ==
+            query;
+    final hit = anchored ? exact : await choosePassage(context, text, query);
     if (!mounted || hit == null) return;
     final quote = text.paragraphs[hit.paragraph].substring(hit.start, hit.end);
     final existing = _notebook.entries
-        .where((n) => n.chapter == chapter.id && n.range == hit)
+        .where(
+          (n) => (_readingArchive || n.chapter == chapter.id) && n.range == hit,
+        )
         .firstOrNull;
     await editNote(
       context,
       _notebook,
-      existing ?? NovelNote(chapter.id!, chapter.name ?? '', hit, quote, '', 0),
+      existing ??
+          NovelNote(
+            chapter.id!,
+            _activeBookmarkChapter().name ?? '',
+            hit,
+            quote,
+            '',
+            0,
+          ),
       existing: existing != null,
     );
     if (mounted) {
@@ -797,12 +836,21 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
   }
 
   Future<void> _notes() async {
+    _novelText ??= NovelText(_currentHtmlContent!);
     final hit = await showModalBottomSheet<BookHit>(
       context: context,
       useSafeArea: true,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, refresh) {
           final entries = _notebook.entries;
+          if (_readingArchive) {
+            entries.sort((a, b) {
+              final order = a.range.paragraph.compareTo(b.range.paragraph);
+              return order == 0
+                  ? a.range.start.compareTo(b.range.start)
+                  : order;
+            });
+          }
           if (entries.isEmpty) {
             return const SafeArea(
               child: Padding(
@@ -837,7 +885,7 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
                     ].where((v) => v.isNotEmpty).join(' · '),
                   ),
                   onTap: () => Navigator.pop(ctx, (
-                    chapter: note.chapter,
+                    chapter: _readingArchive ? chapter.id! : note.chapter,
                     range: note.range,
                     quote: note.quote,
                   )),
@@ -865,12 +913,18 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
   }
 
   Future<void> _paragraphs() async {
-    final doc = _novelText!;
+    final doc = _novelText ??= NovelText(_currentHtmlContent!);
+    if (doc.paragraphs.isEmpty) return;
     if (NovelTtsService.instance.state == TtsState.playing) {
       await NovelTtsService.instance.pause();
       if (!mounted) return;
     }
+    final visible = _usingBrowserReader
+        ? await _readerSurface.visiblePassage()
+        : null;
+    if (!mounted) return;
     final start =
+        visible?.paragraph ??
         _match?.paragraph ??
         (maxOffset > 0
             ? (offset / maxOffset * (doc.paragraphs.length - 1)).round()
@@ -890,23 +944,32 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
     final bg = _parseNovelReaderColor(
       _bookColors?.$1 ?? ref.read(novelReaderThemeStateProvider),
     );
-    final choice = await Navigator.push<int>(
+    final choice = await Navigator.push<NovelTextRange>(
       context,
       MaterialPageRoute(
         builder: (_) => ParagraphReader(
+          profile: _bookProfile,
+          initialOffset: visible?.offset ?? _match?.start ?? 0,
           text: doc,
           initial: start.clamp(0, doc.paragraphs.length - 1),
           background: bg,
           style: style,
+          chapter: chapter,
+          chapterUri: _chapterUri,
+          book: epubBook,
+          onHighlight: _addNote,
+          backwards: _readingLayout.value.isVerticalWriting,
         ),
       ),
     );
     if (!mounted || choice == null) return;
-    final text = doc.paragraphs[choice];
     _jumpToPassage((
       chapter: chapter.id!,
-      range: (paragraph: choice, start: 0, end: text.length),
-      quote: text,
+      range: choice,
+      quote: doc.paragraphs[choice.paragraph].substring(
+        choice.start,
+        choice.end,
+      ),
     ));
   }
 
@@ -942,22 +1005,28 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
   String? _withoutReadings;
   NovelTextRange? _match;
 
-  String get _displayHtml =>
-      _annotated ??= _notebook.annotate(_rawDisplayHtml, chapter.id);
+  String get _displayHtml => _annotated ??= _notebook.annotate(
+    _readingArchive ? _currentHtmlContent! : _rawDisplayHtml,
+    chapter.id,
+    fullDocument: _readingArchive,
+  );
   String get _rawDisplayHtml => _hideReadings
       ? (_withoutReadings ??= withoutNovelReadings(_currentHtmlContent!))
       : _currentHtmlContent!;
 
   void _updateMatch(NovelTextRange? match) {
     _match = match;
+    if (_usingBrowserReader) {
+      unawaited(_readerSurface.showPassage(match));
+      return;
+    }
     _searchHtml = match == null
         ? null
         : NovelText(_displayHtml).highlight(match);
   }
 
   Future<void> _searchChapter() async {
-    final text = _novelText;
-    if (text == null) return;
+    final text = _novelText ??= NovelText(_currentHtmlContent!);
     _alignInitial = false;
     _autoScroll.value = false;
     final result =
@@ -979,7 +1048,42 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
     if (result.match != null) _revealText();
   }
 
+  void _onReaderReady() {
+    if (!mounted) return;
+    if (_alignInitial && widget.passage != null) {
+      _jumpToPassage(widget.passage!);
+    } else if (_match != null) {
+      unawaited(_readerSurface.showPassage(_match));
+    }
+    if (_alignInitial) {
+      _alignInitial = false;
+      if (_autoScroll.value) _autoPagescroll();
+    }
+  }
+
+  void _onReaderFailure(String message) {
+    if (!mounted || _browserError != null) return;
+    setState(() {
+      _browserError = message;
+      _alignInitial = true;
+      _epubExploring = false;
+      _pendingSeekFraction = null;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Text('Using the compatible novel layout.'),
+        action: SnackBarAction(
+          label: 'Retry',
+          onPressed: () {
+            if (mounted) setState(() => _browserError = null);
+          },
+        ),
+      ),
+    );
+  }
+
   void _revealText() {
+    if (_usingBrowserReader) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final target = _textAnchor.currentContext;
       if (!mounted || target == null) return;
@@ -996,7 +1100,7 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
 
   final ValueNotifier<({int paragraph, int wordStart, int wordEnd})>
   _ttsProgress = ValueNotifier((paragraph: -1, wordStart: -1, wordEnd: -1));
-  int _ttsTotalBlocks = 0;
+
   StreamSubscription<int>? _ttsIndexSub;
   StreamSubscription<TtsState>? _ttsStateSub;
   StreamSubscription<TtsWordProgress>? _ttsWordSub;
@@ -1009,11 +1113,14 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
       Theme.of(context).scaffoldBackgroundColor.withValues(alpha: 0.9);
 
   void _setFullScreen({bool? value}) async {
+    bool isFullScreen = value ?? ref.read(fullScreenReaderStateProvider);
     if (isDesktop) {
-      value = await windowManager.isFullScreen();
-      setFullScreen(value: !value);
+      isFullScreen = await windowManager.isFullScreen();
+      setFullScreen(value: !isFullScreen);
     }
-    ref.read(fullScreenReaderStateProvider.notifier).set(!value!);
+    if (mounted) {
+      ref.read(fullScreenReaderStateProvider.notifier).set(!isFullScreen);
+    }
   }
 
   late final _autoScroll = ValueNotifier(
@@ -1029,8 +1136,9 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
       if (!_autoScroll.value) {
         return;
       }
-      if (_usingTtsuReader) {
-        final moved = await _epubReaderController.scrollBy(_pageOffset.value);
+      if (!mounted) return;
+      if (_usingBrowserReader) {
+        final moved = await _readerSurface.scrollBy(_pageOffset.value);
         if (moved == false && mounted) {
           _autoScroll.value = false;
           return;
@@ -1054,12 +1162,14 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
 
   void _scrollToTtsParagraph(int index) {
     if (!_showTts || NovelTtsService.instance.state == TtsState.stopped) return;
-    if (_usingTtsuReader) {
-      if (_ttsTotalBlocks > 0) {
-        unawaited(
-          _epubReaderController.jumpToFraction(index / _ttsTotalBlocks),
-        );
-      }
+    if (_usingBrowserReader) {
+      unawaited(
+        _readerSurface.showPassage((
+          paragraph: index,
+          start: -1,
+          end: -1,
+        ), speech: true),
+      );
     } else {
       _revealText();
     }
@@ -1075,8 +1185,8 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
   /// the direction), the method returns without navigating.
   Future<void> _goToChapter(bool next) async {
     if (_chapterTransitionInProgress || !mounted) return;
-    if (epubBook != null) {
-      unawaited(_epubReaderController.jumpToAdjacentChapter(next ? 1 : -1));
+    if (_readingArchive) {
+      unawaited(_readerSurface.jumpToAdjacentChapter(next ? 1 : -1));
       return;
     }
     if (next && !_readerController.hasNextChapter) return;
@@ -1111,7 +1221,7 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
         .firstOrNull;
     if (target != null) {
       unawaited(
-        _epubReaderController.jumpToEpubSpine(
+        _readerSurface.jumpToEpubSpine(
           target.spineIndex,
           isolateChapter: false,
         ),
@@ -1206,7 +1316,7 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
       if (_epubExploring) {
         await _returnToSavedEpubPosition();
       } else {
-        await _epubReaderController.jumpToBookmark(
+        await _readerSurface.jumpToBookmark(
           _savedEpubChapterIndex,
           _savedEpubChapterProgress,
         );
@@ -1216,7 +1326,7 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
 
     if (!_epubExploring &&
         ref.read(novelShowReturnToSavedPositionButtonStateProvider)) {
-      final snapshot = await _epubReaderController.currentProgressSnapshot();
+      final snapshot = await _readerSurface.currentProgressSnapshot();
       if (!mounted || _isDisposed) return;
       if (snapshot != null && _snapshotHasProgress(snapshot)) {
         _progressPersistDebounce?.cancel();
@@ -1234,7 +1344,7 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
     }
     _explorationTargetSpineIndex = targetSpine;
     if (mounted) setState(() {});
-    await _epubReaderController.jumpToEpubSpine(targetSpine);
+    await _readerSurface.jumpToEpubSpine(targetSpine);
   }
 
   Future<void> _returnToSavedEpubPosition() async {
@@ -1247,12 +1357,12 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
     if (mounted) setState(() {});
     EpubReaderProgressSnapshot? snapshot;
     try {
-      await _epubReaderController.jumpToBookmark(
+      await _readerSurface.jumpToBookmark(
         _savedEpubChapterIndex,
         _savedEpubChapterProgress,
       );
       await Future<void>.delayed(const Duration(milliseconds: 180));
-      snapshot = await _epubReaderController.currentProgressSnapshot();
+      snapshot = await _readerSurface.currentProgressSnapshot();
     } catch (_) {
       if (mounted) {
         setState(() => _epubRestoring = false);
@@ -1277,12 +1387,12 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
 
   Future<void> _continueReadingAtPreviewPosition() async {
     if (!_epubExploring || _epubRestoring) return;
-    final snapshot = await _epubReaderController.currentProgressSnapshot();
+    final snapshot = await _readerSurface.currentProgressSnapshot();
     if (snapshot == null || !mounted || _isDisposed) return;
     _progressPersistDebounce?.cancel();
     _writeEpubSnapshot(snapshot, updateSavedPosition: true);
     try {
-      await _epubReaderController.clearLogicalChapterIsolation();
+      await _readerSurface.clearLogicalChapterIsolation();
     } catch (_) {
       // The position tuple is already committed. The isolation class only
       // affects the temporary viewport padding, so leaving it is safe.
@@ -1317,6 +1427,9 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
   Widget build(BuildContext context) {
     final backgroundColor = ref.watch(backgroundColorStateProvider);
     final fullScreenReader = ref.watch(fullScreenReaderStateProvider);
+    final readerTextColor = _parseNovelReaderColor(
+      _bookColors?.$2 ?? ref.watch(novelReaderTextColorStateProvider),
+    );
     final readerBackgroundColor = _parseNovelReaderColor(
       _bookColors?.$1 ?? ref.watch(novelReaderThemeStateProvider),
       fallback: const Color(0xFF292832),
@@ -1332,622 +1445,144 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
     // The page turns its own pages for the horizontal keys, but only while it
     // has the keyboard: before it is clicked into, they reach the app.
     final delegateHorizontalPageKeysToChild =
-        widget.result.asData?.value.$2 != null &&
-        !Platform.isLinux &&
-        _epubReaderController.pageHasKeyboardFocus.value;
-    return ReaderKeyboardHandler(
-      onBack: () => _goBack(context),
-      onFullScreen: () => _setFullScreen(),
-      onPreviousPage: () => _onBtnTapped(-100),
-      onNextPage: () => _onBtnTapped(100),
-      onNextChapter: () => _goToChapter(true),
-      bindings: ref.watch(keyBindingsStateProvider),
-      onPreviousChapter: () => _goToChapter(false),
-      onLookupTrigger: (event) {
-        if (!_usingTtsuReader ||
-            !readerLookupTriggerMatchesKey(
+        _usingBrowserReader && _readerSurface.pageHasKeyboardFocus.value;
+    final reader =
+        ReaderKeyboardHandler(
+          onBack: () => _goBack(context),
+          onFullScreen: () => _setFullScreen(),
+          onToggleUI: _isViewFunction,
+          onShowShortcuts: () => showReaderShortcuts(
+            context,
+            isReverseHorizontal:
+                _usingBrowserReader && _readingLayout.value.isVerticalWriting,
+            zoom: false,
+            bindings: ref.read(keyBindingsStateProvider),
+          ),
+          onPreviousPage: () => _onBtnTapped(-100),
+          onNextPage: () => _onBtnTapped(100),
+          onNextChapter: () => _goToChapter(true),
+          bindings: ref.watch(keyBindingsStateProvider),
+          onPreviousChapter: () => _goToChapter(false),
+          onLookupTrigger: (event) {
+            if (!readerLookupTriggerMatchesKey(
               ReaderLookupTriggerState.trigger.value,
               event,
             )) {
-          return false;
-        }
-        unawaited(
-          _epubReaderController.setShiftLookupActive(event is KeyDownEvent),
-        );
-        return true;
-      },
-      pageKeysNavigatePages: true,
-      delegateHorizontalPageKeysToChild: delegateHorizontalPageKeysToChild,
-    ).wrapWithKeyboardListener(
-      isReverseHorizontal: _epubLayout.value.isVerticalWriting,
-      child: NotificationListener<ScrollMetricsNotification>(
-        onNotification: (notification) {
-          if (notification.depth == 0) _alignChapter();
-          return false;
-        },
-        child: NotificationListener<UserScrollNotification>(
-          onNotification: (notification) {
-            if (notification.direction != ScrollDirection.idle) {
-              _alignInitial = false;
+              return false;
             }
-            if (notification.direction == ScrollDirection.idle) {
-              if (_isView) {
-                _isViewFunction();
-              }
+            if (!_usingBrowserReader) {
+              return _nativeDictionary.currentState?.shiftLookup(
+                    event is KeyDownEvent,
+                  ) ??
+                  false;
             }
+            unawaited(
+              _readerSurface.setShiftLookupActive(event is KeyDownEvent),
+            );
             return true;
           },
-          child: Material(
-            color: readerBackgroundColor,
-            child: SafeArea(
-              top: !fullScreenReader,
-              bottom: false,
-              child: widget.result.when(
-                data: (data) {
-                  _usingTtsuReader = data.$2 != null && !Platform.isLinux;
-                  epubBook = data.$2;
-                  if (epubBook != null) {
-                    _initializeSavedEpubSpine(epubBook!);
-                    _updateStatsCharacterBounds(epubBook!);
+          pageKeysNavigatePages: true,
+          delegateHorizontalPageKeysToChild: delegateHorizontalPageKeysToChild,
+        ).wrapWithKeyboardListener(
+          isReverseHorizontal:
+              _usingBrowserReader && _readingLayout.value.isVerticalWriting,
+          child: NotificationListener<ScrollMetricsNotification>(
+            onNotification: (notification) {
+              if (notification.depth == 0) _alignChapter();
+              return false;
+            },
+            child: NotificationListener<UserScrollNotification>(
+              onNotification: (notification) {
+                if (notification.direction != ScrollDirection.idle) {
+                  _alignInitial = false;
+                }
+                if (notification.direction == ScrollDirection.idle) {
+                  if (_isView) {
+                    _isViewFunction();
                   }
-                  final renderedHtml = data.$2 != null && Platform.isLinux
-                      ? selectEpubLogicalSectionContent(
-                          data.$2!,
-                          epubChapterSpineIndex(chapter),
-                        )
-                      : data.$1;
-                  if (_currentHtmlContent != renderedHtml) {
-                    if (!_readerController.incognitoMode &&
-                        chapter.id != null) {
-                      final minutes = readingMinutes(renderedHtml);
-                      unawaited(
-                        _bookProfile.set('minutes.${chapter.id}', minutes),
-                      );
-                    }
-                    _currentHtmlContent = renderedHtml;
-                    _hideReadings = _bookProfile.get('hideReadings', false);
-                    _annotated = null;
-                    _novelText = _usingTtsuReader
-                        ? null
-                        : NovelText(renderedHtml);
-                    _match = null;
-                    _searchHtml = null;
-                    _withoutReadings = null;
-                    _illustrations = null;
-                  }
-                  if (!_usingTtsuReader && renderedHtml.contains('<img')) {
-                    _illustrations ??= _loadIllustrations(renderedHtml);
-                  }
-                  final chapterCharacterCount = _usingTtsuReader
-                      ? 0
-                      : chimahonChapterCharacterCount(renderedHtml);
-                  return Stack(
-                    children: [
-                      Column(
-                        children: [
-                          Flexible(
-                            child: Builder(
-                              builder: (context) {
-                                final padding = ref.watch(
-                                  novelReaderPaddingStateProvider,
-                                );
-                                final lineHeight = ref.watch(
-                                  novelReaderLineHeightStateProvider,
-                                );
-                                final textAlign = ref.watch(
-                                  novelTextAlignStateProvider,
-                                );
-                                final paragraphSpacing = ref.watch(
-                                  novelReaderParagraphSpacingStateProvider,
-                                );
-                                final String customBackgroundColor =
-                                    _bookColors?.$1 ??
-                                    ref.watch(novelReaderThemeStateProvider);
-                                final String customTextColor =
-                                    _bookColors?.$2 ??
-                                    ref.watch(
-                                      novelReaderTextColorStateProvider,
-                                    );
-
-                                TextAlign getTextAlign() {
-                                  switch (textAlign) {
-                                    case NovelTextAlign.left:
-                                      return TextAlign.left;
-                                    case NovelTextAlign.center:
-                                      return TextAlign.center;
-                                    case NovelTextAlign.right:
-                                      return TextAlign.right;
-                                    case NovelTextAlign.block:
-                                      return TextAlign.justify;
-                                  }
-                                }
-
-                                _alignChapter();
-                                return Consumer(
-                                  builder: (context, ref, _) {
-                                    final fontSize =
-                                        (ref.watch(novelFontSizeStateProvider) +
-                                                _bookProfile.get('size', 0))
-                                            .clamp(4, 120);
-                                    final fontKey = ref.watch(
-                                      novelFontFamilyStateProvider,
-                                    );
-                                    // "Default" is the font picked in Appearance.
-                                    final fontFamily =
-                                        resolveNovelFontFamily(fontKey) ??
-                                        ref.watch(
-                                          appFontFamilyProvider.select(
-                                            (t) => t.$2,
-                                          ),
-                                        );
-                                    unawaited(
-                                      ensureNovelCustomFontLoaded(fontKey),
-                                    );
-                                    final usePageTapZones = ref.watch(
-                                      novelTapToScrollStateProvider,
-                                    );
-                                    if (_usingTtsuReader) {
-                                      _ttsTotalBlocks = NovelTtsService.instance
-                                          .extractParagraphs(data.$1)
-                                          .length;
-                                      return ValueListenableBuilder<
-                                        EpubReadingLayout
-                                      >(
-                                        valueListenable: _epubLayout,
-                                        builder: (context, layout, _) {
-                                          return TtsuEpubReader(
-                                            controller: _epubReaderController,
-                                            chapter: chapter,
-                                            html: data.$1,
-                                            book: data.$2!,
-                                            backgroundColor:
-                                                customBackgroundColor,
-                                            textColor: customTextColor,
-                                            fontSize: fontSize.toDouble(),
-                                            customFontKey: fontKey,
-                                            lineHeight: lineHeight,
-                                            padding: padding.toDouble(),
-                                            textAlign: switch (textAlign) {
-                                              NovelTextAlign.left => 'left',
-                                              NovelTextAlign.center => 'center',
-                                              NovelTextAlign.right => 'right',
-                                              NovelTextAlign.block => 'justify',
-                                            },
-                                            initialProgress:
-                                                widget.initialProgress ??
-                                                double.tryParse(
-                                                  chapter.lastPageRead ?? '0',
-                                                ) ??
-                                                0,
-                                            initialChapterIndex:
-                                                widget.initialEpubChapterIndex,
-                                            initialChapterProgress: widget
-                                                .initialEpubChapterProgress,
-                                            initialSpineIndex:
-                                                _effectiveInitialEpubSpineIndex,
-                                            previewSpineIndex: _epubExploring
-                                                ? _explorationTargetSpineIndex
-                                                : null,
-                                            tapToScroll: usePageTapZones,
-                                            paragraphSpacing: paragraphSpacing,
-                                            layout: layout,
-                                            onProgress:
-                                                (
-                                                  newOffset,
-                                                  newMaxOffset,
-                                                  chapterIndex,
-                                                  chapterProgress,
-                                                  characterCount,
-                                                  spineIndex,
-                                                ) {
-                                                  _reportProgress(
-                                                    newOffset,
-                                                    newMaxOffset,
-                                                    epubChapterIndex:
-                                                        chapterIndex,
-                                                    epubChapterProgress:
-                                                        chapterProgress,
-                                                    epubCharacterCount:
-                                                        characterCount,
-                                                    epubSpineIndex: spineIndex,
-                                                  );
-                                                },
-                                            onReaderTap: (position, viewport) =>
-                                                _handleReaderTap(
-                                                  position,
-                                                  viewport,
-                                                  usePageTapZones,
-                                                  reverseHorizontal:
-                                                      layout.isVerticalWriting,
-                                                ),
-                                            onBackRequested: () =>
-                                                _goBack(context),
-                                            onChapterRequested: (direction) =>
-                                                _goToChapter(direction > 0),
-                                            onChapterLinkRequested:
-                                                _goToEpubChapter,
-                                          );
-                                        },
-                                      );
-                                    }
-                                    return Scrollbar(
-                                      controller: _scrollController,
-                                      interactive: true,
-                                      child: LayoutBuilder(
-                                        builder: (context, constraints) {
-                                          return GestureDetector(
-                                            behavior:
-                                                HitTestBehavior.translucent,
-                                            onTapUp: (details) =>
-                                                _handleReaderTap(
-                                                  details.localPosition,
-                                                  constraints.biggest,
-                                                  usePageTapZones,
-                                                ),
-                                            child: CustomScrollView(
-                                              controller: _scrollController,
-                                              physics:
-                                                  const BouncingScrollPhysics(),
-                                              slivers: [
-                                                SliverToBoxAdapter(
-                                                  child: ValueListenableBuilder<({int paragraph, int wordStart, int wordEnd})>(
-                                                    valueListenable:
-                                                        _ttsProgress,
-                                                    builder: (context, tts, _) {
-                                                      String htmlData =
-                                                          _searchHtml ??
-                                                          _displayHtml;
-                                                      if (_showTts &&
-                                                          tts.paragraph >= 0) {
-                                                        final result =
-                                                            NovelTtsService
-                                                                .instance
-                                                                .highlightHtml(
-                                                                  _displayHtml,
-                                                                  tts.paragraph,
-                                                                  wordStart: tts
-                                                                      .wordStart,
-                                                                  wordEnd: tts
-                                                                      .wordEnd,
-                                                                );
-                                                        htmlData = result.$1;
-                                                        _ttsTotalBlocks =
-                                                            result.$2;
-                                                      }
-                                                      return NovelDictionarySelection(
-                                                        chapter: chapter,
-                                                        text: _novelText,
-                                                        onHighlight:
-                                                            epubBook == null
-                                                            ? _addNote
-                                                            : null,
-                                                        contextFor: (query) async {
-                                                          final doc =
-                                                              _novelText!;
-                                                          if (doc
-                                                                  .find(query)
-                                                                  .length <
-                                                              2) {
-                                                            return doc
-                                                                .sentenceFor(
-                                                                  query,
-                                                                );
-                                                          }
-                                                          final hit =
-                                                              await choosePassage(
-                                                                context,
-                                                                doc,
-                                                                query,
-                                                              );
-                                                          return hit == null
-                                                              ? null
-                                                              : doc.sentenceAt(
-                                                                  hit,
-                                                                );
-                                                        },
-                                                        child: Html(
-                                                          data: htmlData,
-                                                          style: {
-                                                            "body": Style(
-                                                              fontFamily:
-                                                                  fontFamily,
-                                                              fontSize: FontSize(
-                                                                fontSize
-                                                                    .toDouble(),
-                                                              ),
-                                                              color: _parseNovelReaderColor(
-                                                                customTextColor,
-                                                                fallback: Colors
-                                                                    .white,
-                                                              ),
-                                                              backgroundColor:
-                                                                  _parseNovelReaderColor(
-                                                                    customBackgroundColor,
-                                                                    fallback:
-                                                                        const Color(
-                                                                          0xFF292832,
-                                                                        ),
-                                                                  ),
-                                                              margin:
-                                                                  Margins.zero,
-                                                              padding:
-                                                                  HtmlPaddings.all(
-                                                                    padding
-                                                                        .toDouble(),
-                                                                  ),
-                                                              lineHeight:
-                                                                  LineHeight(
-                                                                    lineHeight,
-                                                                  ),
-                                                              textAlign:
-                                                                  getTextAlign(),
-                                                            ),
-                                                            "p": Style(
-                                                              fontFamily:
-                                                                  fontFamily,
-                                                              margin: Margins.only(
-                                                                bottom:
-                                                                    fontSize *
-                                                                    paragraphSpacing,
-                                                              ),
-                                                              fontSize: FontSize(
-                                                                fontSize
-                                                                    .toDouble(),
-                                                              ),
-                                                              lineHeight:
-                                                                  LineHeight(
-                                                                    lineHeight,
-                                                                  ),
-                                                              textAlign:
-                                                                  getTextAlign(),
-                                                            ),
-                                                            "div": Style(
-                                                              fontFamily:
-                                                                  fontFamily,
-                                                              fontSize: FontSize(
-                                                                fontSize
-                                                                    .toDouble(),
-                                                              ),
-                                                              lineHeight:
-                                                                  LineHeight(
-                                                                    lineHeight,
-                                                                  ),
-                                                              textAlign:
-                                                                  getTextAlign(),
-                                                            ),
-                                                            "span": Style(
-                                                              fontFamily:
-                                                                  fontFamily,
-                                                              fontSize: FontSize(
-                                                                fontSize
-                                                                    .toDouble(),
-                                                              ),
-                                                              lineHeight:
-                                                                  LineHeight(
-                                                                    lineHeight,
-                                                                  ),
-                                                            ),
-                                                            "h1, h2, h3, h4, h5, h6": Style(
-                                                              color: _parseNovelReaderColor(
-                                                                customTextColor,
-                                                                fallback: Colors
-                                                                    .white,
-                                                              ),
-                                                              lineHeight:
-                                                                  LineHeight(
-                                                                    lineHeight,
-                                                                  ),
-                                                              textAlign:
-                                                                  getTextAlign(),
-                                                            ),
-                                                            "a": Style(
-                                                              color:
-                                                                  Colors.blue,
-                                                              textDecoration:
-                                                                  TextDecoration
-                                                                      .underline,
-                                                            ),
-                                                            "img": Style(
-                                                              width: Width(
-                                                                100,
-                                                                Unit.percent,
-                                                              ),
-                                                              height:
-                                                                  Height.auto(),
-                                                            ),
-                                                            "table": Style(
-                                                              border: Border.all(
-                                                                color:
-                                                                    Colors.grey,
-                                                                width: 1,
-                                                              ),
-                                                              margin:
-                                                                  Margins.symmetric(
-                                                                    vertical:
-                                                                        10,
-                                                                  ),
-                                                            ),
-                                                            "td, th": Style(
-                                                              border: Border.all(
-                                                                color:
-                                                                    Colors.grey,
-                                                                width: 0.5,
-                                                              ),
-                                                              padding:
-                                                                  HtmlPaddings.all(
-                                                                    8,
-                                                                  ),
-                                                            ),
-                                                            "th": Style(
-                                                              fontWeight:
-                                                                  FontWeight
-                                                                      .bold,
-                                                              backgroundColor:
-                                                                  Colors.grey
-                                                                      .withValues(
-                                                                        alpha:
-                                                                            0.2,
-                                                                      ),
-                                                            ),
-                                                            "blockquote": Style(
-                                                              border: Border(
-                                                                left: BorderSide(
-                                                                  color: Colors
-                                                                      .grey,
-                                                                  width: 4,
-                                                                ),
-                                                              ),
-                                                              padding:
-                                                                  HtmlPaddings.only(
-                                                                    left: 15,
-                                                                  ),
-                                                              margin:
-                                                                  Margins.symmetric(
-                                                                    vertical:
-                                                                        10,
-                                                                  ),
-                                                              fontStyle:
-                                                                  FontStyle
-                                                                      .italic,
-                                                            ),
-                                                            "pre, code": Style(
-                                                              backgroundColor:
-                                                                  Colors.grey
-                                                                      .withValues(
-                                                                        alpha:
-                                                                            0.2,
-                                                                      ),
-                                                              padding:
-                                                                  HtmlPaddings.all(
-                                                                    8,
-                                                                  ),
-                                                              fontFamily:
-                                                                  'monospace',
-                                                            ),
-                                                            "hr": Style(
-                                                              margin:
-                                                                  Margins.symmetric(
-                                                                    vertical:
-                                                                        20,
-                                                                  ),
-                                                            ),
-                                                            "[data-novel-match]":
-                                                                Style(
-                                                                  color: Colors
-                                                                      .black,
-                                                                  backgroundColor:
-                                                                      Colors
-                                                                          .amber
-                                                                          .shade200,
-                                                                ),
-                                                            "[data-tts-active]": Style(
-                                                              backgroundColor:
-                                                                  Theme.of(
-                                                                        context,
-                                                                      )
-                                                                      .colorScheme
-                                                                      .primary
-                                                                      .withValues(
-                                                                        alpha:
-                                                                            .10,
-                                                                      ),
-                                                            ),
-                                                            if (_showTts &&
-                                                                tts.paragraph >=
-                                                                    0)
-                                                              "[data-tts-word]": Style(
-                                                                backgroundColor:
-                                                                    Theme.of(
-                                                                          context,
-                                                                        )
-                                                                        .colorScheme
-                                                                        .primary
-                                                                        .withValues(
-                                                                          alpha:
-                                                                              0.35,
-                                                                        ),
-                                                                textDecoration:
-                                                                    TextDecoration
-                                                                        .underline,
-                                                                textDecorationColor:
-                                                                    Theme.of(
-                                                                          context,
-                                                                        )
-                                                                        .colorScheme
-                                                                        .primary,
-                                                              ),
-                                                          },
-                                                          extensions: [
-                                                            novelRubyExtension(
-                                                              _textAnchor,
-                                                            ),
-                                                            TagExtension(
-                                                              tagsToExtend:
-                                                                  const {'img'},
-                                                              builder: (ext) =>
-                                                                  _illustrations
-                                                                      ?.inline(
-                                                                        context,
-                                                                        ext.node
-                                                                            as dom.Element,
-                                                                      ) ??
-                                                                  const SizedBox.shrink(),
-                                                            ),
-                                                            TagExtension(
-                                                              tagsToExtend:
-                                                                  const {
-                                                                    'novel-position',
-                                                                  },
-                                                              builder: (_) =>
-                                                                  SizedBox(
-                                                                    key:
-                                                                        _textAnchor,
-                                                                    width: 0,
-                                                                    height: 1,
-                                                                  ),
-                                                            ),
-                                                          ],
-                                                          onLinkTap:
-                                                              (
-                                                                url,
-                                                                attributes,
-                                                                element,
-                                                              ) {
-                                                                if (url !=
-                                                                    null) {
-                                                                  context.push(
-                                                                    "/mangawebview",
-                                                                    extra: {
-                                                                      'url':
-                                                                          url,
-                                                                      'title':
-                                                                          url,
-                                                                    },
-                                                                  );
-                                                                }
-                                                              },
-                                                        ),
-                                                      );
-                                                    },
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          );
-                                        },
-                                      ),
-                                    );
-                                  },
-                                );
-                              },
+                }
+                return true;
+              },
+              child: Material(
+                color: readerBackgroundColor,
+                child: SafeArea(
+                  top: !fullScreenReader,
+                  bottom: false,
+                  child: widget.result.when(
+                    data: (data) {
+                      epubBook = data.$2;
+                      if (_readingArchive) {
+                        _initializeSavedEpubSpine(epubBook!);
+                        _updateStatsCharacterBounds(epubBook!);
+                      }
+                      final renderedHtml =
+                          data.$2 != null && !_usingBrowserReader
+                          ? selectEpubLogicalSectionContent(
+                              data.$2!,
+                              epubChapterSpineIndex(chapter),
+                            )
+                          : data.$1;
+                      if (_currentHtmlContent != renderedHtml) {
+                        if (!_readerController.incognitoMode &&
+                            chapter.id != null) {
+                          final minutes = readingMinutes(renderedHtml);
+                          unawaited(
+                            _bookProfile.set('minutes.${chapter.id}', minutes),
+                          );
+                        }
+                        _currentHtmlContent = renderedHtml;
+                        _hideReadings = _bookProfile.get('hideReadings', false);
+                        _annotated = null;
+                        _novelText = _readingArchive
+                            ? null
+                            : NovelText(renderedHtml);
+                        _chapterUri = null;
+                        if (epubBook == null) {
+                          final manga = chapter.manga.value;
+                          final base =
+                              getSource(
+                                manga?.lang ?? '',
+                                manga?.source ?? '',
+                                manga?.sourceId,
+                              )?.baseUrl ??
+                              '';
+                          _chapterUri = Uri.tryParse(
+                            resolveSourceUrl(
+                              baseUrl: base,
+                              url: chapter.url ?? '',
                             ),
-                          ),
-                          if (ref.watch(novelShowScrollPercentageStateProvider))
-                            StreamBuilder(
-                              stream: _rebuildDetail.stream,
-                              builder: (context, asyncSnapshot) {
-                                return Consumer(
-                                  builder: (context, ref, child) {
+                          );
+                        }
+                        _match = null;
+                        _searchHtml = null;
+                        _withoutReadings = null;
+                        _illustrations = null;
+                      }
+                      if (renderedHtml.contains('<img')) {
+                        _illustrations ??= _loadIllustrations(renderedHtml);
+                      }
+                      final chapterCharacterCount = _readingArchive
+                          ? _statsTotalCharacters
+                          : chimahonChapterCharacterCount(renderedHtml);
+                      return Stack(
+                        children: [
+                          Column(
+                            children: [
+                              Flexible(
+                                child: Builder(
+                                  builder: (context) {
+                                    final padding = ref.watch(
+                                      novelReaderPaddingStateProvider,
+                                    );
+                                    final lineHeight = ref.watch(
+                                      novelReaderLineHeightStateProvider,
+                                    );
+                                    final textAlign = ref.watch(
+                                      novelTextAlignStateProvider,
+                                    );
+                                    final paragraphSpacing = ref.watch(
+                                      novelReaderParagraphSpacingStateProvider,
+                                    );
                                     final String customBackgroundColor =
                                         _bookColors?.$1 ??
                                         ref.watch(
@@ -1958,136 +1593,670 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
                                         ref.watch(
                                           novelReaderTextColorStateProvider,
                                         );
-                                    final progress = maxOffset > 0
-                                        ? (offset / maxOffset)
-                                              .clamp(0.0, 1.0)
-                                              .toDouble()
-                                        : 0.0;
-                                    final exactCharacterCount = _usingTtsuReader
-                                        ? (_epubCharacterCount ??
-                                              widget
-                                                  .initialEpubCharacterCount ??
-                                              0)
-                                        : null;
-                                    return Row(
-                                      children: [
-                                        Expanded(
-                                          child: Container(
-                                            color: Color(
-                                              int.parse(
-                                                'FF${customBackgroundColor.replaceAll('#', '')}',
-                                                radix: 16,
+
+                                    TextAlign getTextAlign() {
+                                      switch (textAlign) {
+                                        case NovelTextAlign.left:
+                                          return TextAlign.left;
+                                        case NovelTextAlign.center:
+                                          return TextAlign.center;
+                                        case NovelTextAlign.right:
+                                          return TextAlign.right;
+                                        case NovelTextAlign.block:
+                                          return TextAlign.justify;
+                                      }
+                                    }
+
+                                    _alignChapter();
+                                    return Consumer(
+                                      builder: (context, ref, _) {
+                                        final fontSize =
+                                            (ref.watch(
+                                                      novelFontSizeStateProvider,
+                                                    ) +
+                                                    _bookProfile.get('size', 0))
+                                                .clamp(4, 120);
+                                        final fontKey = ref.watch(
+                                          novelFontFamilyStateProvider,
+                                        );
+                                        // "Default" is the font picked in Appearance.
+                                        final fontFamily =
+                                            resolveNovelFontFamily(fontKey) ??
+                                            ref.watch(
+                                              appFontFamilyProvider.select(
+                                                (t) => t.$2,
                                               ),
-                                            ),
-                                            child: Center(
-                                              child: Padding(
-                                                padding: const EdgeInsets.all(
-                                                  4.0,
-                                                ),
-                                                child: Text(
-                                                  formatNovelReaderProgress(
-                                                    progress: progress,
-                                                    totalCharacterCount:
-                                                        chapterCharacterCount,
-                                                    exactCharacterCount:
-                                                        exactCharacterCount,
+                                            );
+                                        unawaited(
+                                          ensureNovelCustomFontLoaded(fontKey),
+                                        );
+                                        final usePageTapZones = ref.watch(
+                                          novelTapToScrollStateProvider,
+                                        );
+                                        if (_usingBrowserReader) {
+                                          return ValueListenableBuilder<
+                                            EpubReadingLayout
+                                          >(
+                                            valueListenable: _readingLayout,
+                                            builder: (context, layout, _) {
+                                              return HoshiNovelReader(
+                                                controller: _readerSurface,
+                                                chapter: chapter,
+                                                html: _displayHtml,
+                                                book: data.$2,
+                                                chapterUri: _chapterUri,
+                                                hideReadings: _hideReadings,
+                                                onReady: _onReaderReady,
+                                                onFailure: _onReaderFailure,
+                                                onHighlight: _addNote,
+                                                onIllustration: (key) =>
+                                                    _illustrations?.open(
+                                                      context,
+                                                      key,
+                                                    ),
+                                                backgroundColor:
+                                                    customBackgroundColor,
+                                                textColor: customTextColor,
+                                                fontSize: fontSize.toDouble(),
+                                                customFontKey: fontKey,
+                                                lineHeight: lineHeight,
+                                                padding: padding.toDouble(),
+                                                textAlign: switch (textAlign) {
+                                                  NovelTextAlign.left => 'left',
+                                                  NovelTextAlign.center =>
+                                                    'center',
+                                                  NovelTextAlign.right =>
+                                                    'right',
+                                                  NovelTextAlign.block =>
+                                                    'justify',
+                                                },
+                                                initialProgress:
+                                                    widget.initialProgress ??
+                                                    double.tryParse(
+                                                      chapter.lastPageRead ??
+                                                          '0',
+                                                    ) ??
+                                                    0,
+                                                initialChapterIndex: widget
+                                                    .initialEpubChapterIndex,
+                                                initialChapterProgress: widget
+                                                    .initialEpubChapterProgress,
+                                                initialSpineIndex:
+                                                    _effectiveInitialEpubSpineIndex,
+                                                previewSpineIndex:
+                                                    _epubExploring
+                                                    ? _explorationTargetSpineIndex
+                                                    : null,
+                                                tapToScroll: usePageTapZones,
+                                                paragraphSpacing:
+                                                    paragraphSpacing,
+                                                layout: layout,
+                                                onProgress:
+                                                    (
+                                                      newOffset,
+                                                      newMaxOffset,
+                                                      chapterIndex,
+                                                      chapterProgress,
+                                                      characterCount,
+                                                      spineIndex,
+                                                    ) {
+                                                      if (!_readingArchive) {
+                                                        _reportProgress(
+                                                          newOffset,
+                                                          newMaxOffset,
+                                                        );
+                                                        return;
+                                                      }
+                                                      _reportProgress(
+                                                        newOffset,
+                                                        newMaxOffset,
+                                                        epubChapterIndex:
+                                                            chapterIndex,
+                                                        epubChapterProgress:
+                                                            chapterProgress,
+                                                        epubCharacterCount:
+                                                            characterCount,
+                                                        epubSpineIndex:
+                                                            spineIndex,
+                                                      );
+                                                    },
+                                                onReaderTap:
+                                                    (
+                                                      position,
+                                                      viewport,
+                                                    ) => _handleReaderTap(
+                                                      position,
+                                                      viewport,
+                                                      usePageTapZones,
+                                                      reverseHorizontal: layout
+                                                          .isVerticalWriting,
+                                                    ),
+                                                onBackRequested: () =>
+                                                    _goBack(context),
+                                                onChapterRequested:
+                                                    (direction) => _goToChapter(
+                                                      direction > 0,
+                                                    ),
+                                                onChapterLinkRequested:
+                                                    _goToEpubChapter,
+                                              );
+                                            },
+                                          );
+                                        }
+                                        return Scrollbar(
+                                          controller: _scrollController,
+                                          interactive: true,
+                                          child: LayoutBuilder(
+                                            builder: (context, constraints) {
+                                              void handleTap(Offset global) {
+                                                final viewport =
+                                                    context.findRenderObject()
+                                                        as RenderBox;
+                                                _handleReaderTap(
+                                                  viewport.globalToLocal(
+                                                    global,
                                                   ),
-                                                  style: TextStyle(
-                                                    color: Color(
-                                                      int.parse(
-                                                        'FF${customTextColor.replaceAll('#', '')}',
-                                                        radix: 16,
+                                                  constraints.biggest,
+                                                  usePageTapZones,
+                                                );
+                                              }
+
+                                              return GestureDetector(
+                                                behavior:
+                                                    HitTestBehavior.translucent,
+                                                onTapUp: (details) =>
+                                                    _handleReaderTap(
+                                                      details.localPosition,
+                                                      constraints.biggest,
+                                                      usePageTapZones,
+                                                    ),
+                                                child: CustomScrollView(
+                                                  controller: _scrollController,
+                                                  physics:
+                                                      const BouncingScrollPhysics(),
+                                                  slivers: [
+                                                    SliverToBoxAdapter(
+                                                      child: ValueListenableBuilder<({int paragraph, int wordStart, int wordEnd})>(
+                                                        valueListenable:
+                                                            _ttsProgress,
+                                                        builder: (context, tts, _) {
+                                                          String htmlData =
+                                                              _searchHtml ??
+                                                              _displayHtml;
+                                                          if (_showTts &&
+                                                              tts.paragraph >=
+                                                                  0) {
+                                                            final result = NovelTtsService
+                                                                .instance
+                                                                .highlightHtml(
+                                                                  _displayHtml,
+                                                                  tts.paragraph,
+                                                                  wordStart: tts
+                                                                      .wordStart,
+                                                                  wordEnd: tts
+                                                                      .wordEnd,
+                                                                );
+                                                            htmlData =
+                                                                result.$1;
+                                                          }
+                                                          return NovelDictionarySelection(
+                                                            key:
+                                                                _nativeDictionary,
+                                                            onReaderTap:
+                                                                handleTap,
+                                                            chapterUri:
+                                                                _chapterUri,
+                                                            book: epubBook,
+                                                            chapter: chapter,
+                                                            text: _novelText,
+                                                            onHighlight:
+                                                                _addNote,
+                                                            contextFor: (query) async {
+                                                              final doc =
+                                                                  _novelText!;
+                                                              if (doc
+                                                                      .find(
+                                                                        query,
+                                                                      )
+                                                                      .length <
+                                                                  2) {
+                                                                return doc
+                                                                    .sentenceFor(
+                                                                      query,
+                                                                    );
+                                                              }
+                                                              final hit =
+                                                                  await choosePassage(
+                                                                    context,
+                                                                    doc,
+                                                                    query,
+                                                                  );
+                                                              return hit == null
+                                                                  ? null
+                                                                  : doc.sentenceAt(
+                                                                      hit,
+                                                                    );
+                                                            },
+                                                            child: Html(
+                                                              data: htmlData,
+                                                              style: {
+                                                                "body": Style(
+                                                                  fontFamily:
+                                                                      fontFamily,
+                                                                  fontSize:
+                                                                      FontSize(
+                                                                        fontSize
+                                                                            .toDouble(),
+                                                                      ),
+                                                                  color: _parseNovelReaderColor(
+                                                                    customTextColor,
+                                                                    fallback:
+                                                                        Colors
+                                                                            .white,
+                                                                  ),
+                                                                  backgroundColor: _parseNovelReaderColor(
+                                                                    customBackgroundColor,
+                                                                    fallback:
+                                                                        const Color(
+                                                                          0xFF292832,
+                                                                        ),
+                                                                  ),
+                                                                  margin:
+                                                                      Margins
+                                                                          .zero,
+                                                                  padding:
+                                                                      HtmlPaddings.all(
+                                                                        padding
+                                                                            .toDouble(),
+                                                                      ),
+                                                                  lineHeight:
+                                                                      LineHeight(
+                                                                        lineHeight,
+                                                                      ),
+                                                                  textAlign:
+                                                                      getTextAlign(),
+                                                                ),
+                                                                "p": Style(
+                                                                  fontFamily:
+                                                                      fontFamily,
+                                                                  margin: Margins.only(
+                                                                    bottom:
+                                                                        fontSize *
+                                                                        paragraphSpacing,
+                                                                  ),
+                                                                  fontSize:
+                                                                      FontSize(
+                                                                        fontSize
+                                                                            .toDouble(),
+                                                                      ),
+                                                                  lineHeight:
+                                                                      LineHeight(
+                                                                        lineHeight,
+                                                                      ),
+                                                                  textAlign:
+                                                                      getTextAlign(),
+                                                                ),
+                                                                "div": Style(
+                                                                  fontFamily:
+                                                                      fontFamily,
+                                                                  fontSize:
+                                                                      FontSize(
+                                                                        fontSize
+                                                                            .toDouble(),
+                                                                      ),
+                                                                  lineHeight:
+                                                                      LineHeight(
+                                                                        lineHeight,
+                                                                      ),
+                                                                  textAlign:
+                                                                      getTextAlign(),
+                                                                ),
+                                                                "span": Style(
+                                                                  fontFamily:
+                                                                      fontFamily,
+                                                                  fontSize:
+                                                                      FontSize(
+                                                                        fontSize
+                                                                            .toDouble(),
+                                                                      ),
+                                                                  lineHeight:
+                                                                      LineHeight(
+                                                                        lineHeight,
+                                                                      ),
+                                                                ),
+                                                                "h1, h2, h3, h4, h5, h6": Style(
+                                                                  color: _parseNovelReaderColor(
+                                                                    customTextColor,
+                                                                    fallback:
+                                                                        Colors
+                                                                            .white,
+                                                                  ),
+                                                                  lineHeight:
+                                                                      LineHeight(
+                                                                        lineHeight,
+                                                                      ),
+                                                                  textAlign:
+                                                                      getTextAlign(),
+                                                                ),
+                                                                "a": Style(
+                                                                  color: Colors
+                                                                      .blue,
+                                                                  textDecoration:
+                                                                      TextDecoration
+                                                                          .underline,
+                                                                ),
+                                                                "img": Style(
+                                                                  width: Width(
+                                                                    100,
+                                                                    Unit.percent,
+                                                                  ),
+                                                                  height:
+                                                                      Height.auto(),
+                                                                ),
+                                                                "table": Style(
+                                                                  border: Border.all(
+                                                                    color: Colors
+                                                                        .grey,
+                                                                    width: 1,
+                                                                  ),
+                                                                  margin:
+                                                                      Margins.symmetric(
+                                                                        vertical:
+                                                                            10,
+                                                                      ),
+                                                                ),
+                                                                "td, th": Style(
+                                                                  border: Border.all(
+                                                                    color: Colors
+                                                                        .grey,
+                                                                    width: 0.5,
+                                                                  ),
+                                                                  padding:
+                                                                      HtmlPaddings.all(
+                                                                        8,
+                                                                      ),
+                                                                ),
+                                                                "th": Style(
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .bold,
+                                                                  backgroundColor: Colors
+                                                                      .grey
+                                                                      .withValues(
+                                                                        alpha:
+                                                                            0.2,
+                                                                      ),
+                                                                ),
+                                                                "blockquote": Style(
+                                                                  border: Border(
+                                                                    left: BorderSide(
+                                                                      color: Colors
+                                                                          .grey,
+                                                                      width: 4,
+                                                                    ),
+                                                                  ),
+                                                                  padding:
+                                                                      HtmlPaddings.only(
+                                                                        left:
+                                                                            15,
+                                                                      ),
+                                                                  margin:
+                                                                      Margins.symmetric(
+                                                                        vertical:
+                                                                            10,
+                                                                      ),
+                                                                  fontStyle:
+                                                                      FontStyle
+                                                                          .italic,
+                                                                ),
+                                                                "pre, code": Style(
+                                                                  backgroundColor: Colors
+                                                                      .grey
+                                                                      .withValues(
+                                                                        alpha:
+                                                                            0.2,
+                                                                      ),
+                                                                  padding:
+                                                                      HtmlPaddings.all(
+                                                                        8,
+                                                                      ),
+                                                                  fontFamily: 'monospace',
+                                                                ),
+                                                                "hr": Style(
+                                                                  margin:
+                                                                      Margins.symmetric(
+                                                                        vertical:
+                                                                            20,
+                                                                      ),
+                                                                ),
+                                                                "[data-novel-match]": Style(
+                                                                  color: Colors
+                                                                      .black,
+                                                                  backgroundColor:
+                                                                      Colors
+                                                                          .amber
+                                                                          .shade200,
+                                                                ),
+                                                                "[data-tts-active]": Style(
+                                                                  backgroundColor:
+                                                                      Theme.of(
+                                                                        context,
+                                                                      ).colorScheme.primary.withValues(
+                                                                        alpha:
+                                                                            .10,
+                                                                      ),
+                                                                ),
+                                                                if (_showTts &&
+                                                                    tts.paragraph >=
+                                                                        0)
+                                                                  "[data-tts-word]": Style(
+                                                                    backgroundColor:
+                                                                        Theme.of(
+                                                                          context,
+                                                                        ).colorScheme.primary.withValues(
+                                                                          alpha:
+                                                                              0.35,
+                                                                        ),
+                                                                    textDecoration:
+                                                                        TextDecoration
+                                                                            .underline,
+                                                                    textDecorationColor:
+                                                                        Theme.of(
+                                                                          context,
+                                                                        ).colorScheme.primary,
+                                                                  ),
+                                                              },
+                                                              extensions: [
+                                                                novelRubyExtension(
+                                                                  _textAnchor,
+                                                                ),
+                                                                TagExtension(
+                                                                  tagsToExtend:
+                                                                      const {
+                                                                        'img',
+                                                                      },
+                                                                  builder: (ext) =>
+                                                                      _illustrations?.inline(
+                                                                        context,
+                                                                        ext.node
+                                                                            as dom.Element,
+                                                                      ) ??
+                                                                      const SizedBox.shrink(),
+                                                                ),
+                                                                TagExtension(
+                                                                  tagsToExtend:
+                                                                      const {
+                                                                        'novel-position',
+                                                                      },
+                                                                  builder: (_) =>
+                                                                      SizedBox(
+                                                                        key:
+                                                                            _textAnchor,
+                                                                        width:
+                                                                            0,
+                                                                        height:
+                                                                            1,
+                                                                      ),
+                                                                ),
+                                                              ],
+                                                              onLinkTap:
+                                                                  (
+                                                                    url,
+                                                                    attributes,
+                                                                    element,
+                                                                  ) {
+                                                                    if (url !=
+                                                                        null) {
+                                                                      context.push(
+                                                                        "/mangawebview",
+                                                                        extra: {
+                                                                          'url':
+                                                                              url,
+                                                                          'title':
+                                                                              url,
+                                                                        },
+                                                                      );
+                                                                    }
+                                                                  },
+                                                            ),
+                                                          );
+                                                        },
                                                       ),
                                                     ),
-                                                    fontSize: 14,
-                                                    fontWeight: FontWeight.bold,
-                                                  ),
+                                                  ],
                                                 ),
-                                              ),
-                                            ),
+                                              );
+                                            },
                                           ),
-                                        ),
-                                      ],
+                                        );
+                                      },
                                     );
                                   },
-                                );
-                              },
-                            ),
-                        ],
-                      ),
-                      _appBar(),
-                      _bottomBar(backgroundColor),
-                      if (isDesktop && !_isView)
-                        Positioned(
-                          right: 16,
-                          bottom: 16,
-                          child: FloatingActionButton.small(
-                            heroTag: null,
-                            tooltip: 'Show reader controls',
-                            onPressed: _isViewFunction,
-                            child: const Icon(Icons.tune_rounded),
+                                ),
+                              ),
+                              if (ref.watch(
+                                novelShowScrollPercentageStateProvider,
+                              ))
+                                StreamBuilder(
+                                  stream: _rebuildDetail.stream,
+                                  builder: (context, _) => Container(
+                                    alignment: AlignmentDirectional.centerEnd,
+                                    padding:
+                                        const EdgeInsetsDirectional.fromSTEB(
+                                          12,
+                                          4,
+                                          16,
+                                          6,
+                                        ),
+                                    color: readerBackgroundColor,
+                                    child: Text(
+                                      formatNovelReaderProgress(
+                                        progress: maxOffset > 0
+                                            ? offset / maxOffset
+                                            : 0,
+                                        totalCharacterCount:
+                                            chapterCharacterCount,
+                                        exactCharacterCount: _readingArchive
+                                            ? _epubCharacterCount ??
+                                                  widget
+                                                      .initialEpubCharacterCount
+                                            : null,
+                                      ),
+                                      maxLines: 1,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelMedium
+                                          ?.copyWith(
+                                            color: readerTextColor.withValues(
+                                              alpha: .72,
+                                            ),
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
-                        ),
-                      ReaderAutoScrollButton(
-                        isContinuousMode: true,
-                        isUiVisible: _isView,
-                        autoScrollPage: _autoScrollPage,
-                        autoScroll: _autoScroll,
-                        onToggle: () {
-                          _autoPagescroll();
-                          _autoScroll.value = !_autoScroll.value;
-                        },
-                      ),
-                      // Recovery must remain available while the reader chrome
-                      // is hidden; `_isView` only adjusts the safe padding.
-                      if (_usingTtsuReader && _epubExploring)
-                        _buildReturnToSavedPositionOverlay(),
-                      if (_ttsSupported &&
-                          _showTts &&
-                          _currentHtmlContent != null)
-                        Positioned(
-                          bottom: _isView ? 145 : 0,
-                          left: 0,
-                          right: 0,
-                          child: TtsPlayerBar(
-                            htmlContent: _currentHtmlContent!,
-                            onClose: () {
-                              if (mounted) {
-                                setState(() => _showTts = false);
-                              }
+                          _appBar(),
+                          _bottomBar(backgroundColor),
+                          if (isDesktop && !_isView)
+                            Positioned(
+                              left: 4,
+                              bottom: 0,
+                              child: IconButton(
+                                tooltip: 'Show reader controls',
+                                color: readerTextColor.withValues(alpha: .64),
+                                onPressed: _isViewFunction,
+                                icon: const Icon(Icons.tune_rounded, size: 19),
+                              ),
+                            ),
+                          ReaderAutoScrollButton(
+                            isContinuousMode: true,
+                            isUiVisible: _isView,
+                            autoScrollPage: _autoScrollPage,
+                            autoScroll: _autoScroll,
+                            onToggle: () {
+                              _autoPagescroll();
+                              _autoScroll.value = !_autoScroll.value;
                             },
                           ),
-                        ),
-                    ],
-                  );
-                },
-                loading: () => ColoredBox(
-                  color: readerBackgroundColor,
-                  child: const Center(child: CircularProgressIndicator()),
-                ),
-                error: (err, stack) {
-                  if (widget.result.isRefreshing || widget.result.isReloading) {
-                    return scaffoldWith(
-                      context,
-                      const Center(child: CircularProgressIndicator()),
-                    );
-                  }
-                  return scaffoldWith(
-                    context,
-                    ExtensionErrorState(
-                      error: err,
-                      onRetry: () => ref.invalidate(
-                        getHtmlContentProvider(chapter: widget.chapter),
-                      ),
+                          // Recovery must remain available while the reader chrome
+                          // is hidden; `_isView` only adjusts the safe padding.
+                          if (_usingBrowserReader && _epubExploring)
+                            _buildReturnToSavedPositionOverlay(),
+                          if (_ttsSupported &&
+                              _showTts &&
+                              _currentHtmlContent != null)
+                            Positioned(
+                              bottom: _isView ? 145 : 0,
+                              left: 0,
+                              right: 0,
+                              child: TtsPlayerBar(
+                                htmlContent: _currentHtmlContent!,
+                                onClose: () {
+                                  if (mounted) {
+                                    setState(() => _showTts = false);
+                                  }
+                                },
+                              ),
+                            ),
+                        ],
+                      );
+                    },
+                    loading: () => ColoredBox(
+                      color: readerBackgroundColor,
+                      child: const Center(child: CircularProgressIndicator()),
                     ),
-                  );
-                },
+                    error: (err, stack) {
+                      if (widget.result.isRefreshing ||
+                          widget.result.isReloading) {
+                        return scaffoldWith(
+                          context,
+                          const Center(child: CircularProgressIndicator()),
+                        );
+                      }
+                      return scaffoldWith(
+                        context,
+                        ExtensionErrorState(
+                          error: err,
+                          onRetry: () => ref.invalidate(
+                            getHtmlContentProvider(chapter: widget.chapter),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
               ),
             ),
           ),
-        ),
-      ),
-      focusNode: _keyboardFocusNode,
+          focusNode: _keyboardFocusNode,
+        );
+    return VolumePageTurns(
+      onTurn: (forward) => _onBtnTapped(forward ? 100 : -100),
+      child: reader,
     );
   }
 
@@ -2124,21 +2293,20 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
   /// are hidden. Route that hardware fallback through the shared back action;
   /// returning true prevents the app-level focus handler seeing it again.
   bool _handleHiddenEpubEscape(KeyEvent event) {
-    if (!_usingTtsuReader || _isView || event is! KeyDownEvent) return false;
+    if (!_usingBrowserReader || _isView || event is! KeyDownEvent) return false;
     if (event.logicalKey != LogicalKeyboardKey.escape) return false;
     final focusContext = _keyboardFocusNode.context;
     return focusContext != null && DesktopBackNavigation.invoke(focusContext);
   }
 
   void _onBtnTapped(double value) {
-    if (_usingTtsuReader) {
+    if (_usingBrowserReader) {
       unawaited(() async {
-        final moved = await _epubReaderController.scrollPage(
-          value.sign.toInt(),
-        );
-        // Page movement stops at the book boundary. Chapter controls are the
-        // only UI that jumps between TOC shortcuts.
-        if (moved == false) return;
+        final moved = await _readerSurface.scrollPage(value.sign.toInt());
+        // EPUB shortcuts live in one document. Web novels load a new chapter.
+        if (moved == false && mounted && epubBook == null) {
+          await _goToChapter(value > 0);
+        }
       }());
       return;
     }
@@ -2181,7 +2349,7 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
     if (target == null || saved == null || target == saved) {
       return const SizedBox.shrink();
     }
-    final layout = _epubLayout.value;
+    final layout = _readingLayout.value;
     final edge = epubReturnButtonEdgeFor(
       layout: layout,
       targetAfterSavedPosition: target > saved,
@@ -2276,6 +2444,16 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
     );
   }
 
+  void _setLayout({bool? vertical, bool? paged}) {
+    final current = _readingLayout.value;
+    final next = EpubReadingLayout.fromAxes(
+      vertical: vertical ?? current.isVerticalWriting,
+      paged: paged ?? current.isPaged,
+    );
+    _readingLayout.value = next;
+    ref.read(novelEpubReadingLayoutStateProvider.notifier).set(next.index);
+  }
+
   Widget _appBar() {
     final activeChapter = _activeBookmarkChapter();
     return ReaderAppBar(
@@ -2287,9 +2465,33 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
       backgroundColor: _backgroundColor,
       onBackPressed: () => _goBack(context),
       onBookmarkPressed: _toggleActiveBookmark,
-      onChapterSelected: _usingTtsuReader ? _selectEpubChapter : null,
+      onChapterSelected: _readingArchive ? _selectEpubChapter : null,
       onStatsPressed: _showStatsSheet,
       extraActions: [
+        if (_usingBrowserReader) ...[
+          ShioriMenuItem(
+            label: 'Vertical writing',
+            checked: _readingLayout.value.isVerticalWriting,
+            onSelected: () =>
+                _setLayout(vertical: !_readingLayout.value.isVerticalWriting),
+          ),
+          ShioriMenuItem(
+            label: 'Paged reading',
+            checked: _readingLayout.value.isPaged,
+            onSelected: () => _setLayout(paged: !_readingLayout.value.isPaged),
+          ),
+        ],
+        ShioriMenuItem(
+          label: 'Dictionary settings',
+          icon: Icons.menu_book_outlined,
+          onSelected: () => context.push('/dictionaryPopup'),
+        ),
+        if (_browserError != null)
+          ShioriMenuItem(
+            label: 'Retry browser reader',
+            icon: Icons.refresh,
+            onSelected: () => setState(() => _browserError = null),
+          ),
         ShioriMenuItem(
           label: 'Book preferences',
           icon: Icons.palette_outlined,
@@ -2301,26 +2503,33 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
             icon: Icons.manage_search,
             onSelected: _downloadSearch,
           ),
+        ],
+        if (_illustrations?.isNotEmpty ?? false)
+          ShioriMenuItem(
+            label: 'Illustrations',
+            icon: Icons.photo_library_outlined,
+            onSelected: () => _illustrations?.browse(context),
+          ),
+        if (_readingArchive || _novelText != null) ...[
           ShioriMenuItem(
             label: 'Highlights and notes',
             icon: Icons.edit_note,
             onSelected: _notes,
           ),
         ],
-        if (_novelText?.paragraphs.isNotEmpty ?? false)
+        if (_readingArchive || (_novelText?.paragraphs.isNotEmpty ?? false))
           ShioriMenuItem(
             label: 'Paragraphs and audio',
             icon: Icons.headphones,
             onSelected: _paragraphs,
           ),
-        if (_novelText?.paragraphs.isNotEmpty ?? false)
+        if (_readingArchive || (_novelText?.paragraphs.isNotEmpty ?? false))
           ShioriMenuItem(
             label: context.l10n.search,
             icon: Icons.search,
             onSelected: _searchChapter,
           ),
-        if (!_usingTtsuReader &&
-            (_currentHtmlContent?.contains('<ruby') ?? false))
+        if (_currentHtmlContent?.contains('<ruby') ?? false)
           ShioriMenuItem(
             label: 'Furigana',
             checked: !_hideReadings,
@@ -2392,7 +2601,9 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
                           ? (offset / maxOffset).clamp(0.0, 1.0).toDouble()
                           : 0.0);
                   return NovelReaderProgressBar(
-                    reverseHorizontal: _epubLayout.value.isVerticalWriting,
+                    reverseHorizontal:
+                        _usingBrowserReader &&
+                        _readingLayout.value.isVerticalWriting,
                     progressFraction: progressFraction,
                     backgroundColor: _backgroundColor(context),
                     foregroundColor: bodyLargeColor!,
@@ -2403,7 +2614,7 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
                         ? () => _goToChapter(true)
                         : null,
                     onChanged: (value) {
-                      if (_usingTtsuReader) {
+                      if (_usingBrowserReader) {
                         setState(() {
                           _pendingSeekFraction = value;
                         });
@@ -2414,8 +2625,8 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
                       }
                     },
                     onChangeEnd: (value) {
-                      if (!_usingTtsuReader) return;
-                      unawaited(_epubReaderController.jumpToFraction(value));
+                      if (!_usingBrowserReader) return;
+                      unawaited(_readerSurface.jumpToFraction(value));
                     },
                   );
                 },
@@ -2576,8 +2787,8 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
                                     ],
                                     children: [
                                       ReaderSettingsTab(
-                                        epubLayout: _usingTtsuReader
-                                            ? _epubLayout
+                                        readingLayout: _usingBrowserReader
+                                            ? _readingLayout
                                             : null,
                                       ),
                                       GeneralSettingsTab(
@@ -2585,7 +2796,7 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
                                         autoScroll: _autoScroll,
                                         readerController: _readerController,
                                         pageOffset: _pageOffset,
-                                        isEpubReader: _usingTtsuReader,
+                                        isEpubReader: _readingArchive,
                                       ),
                                       if (_ttsSupported) const TtsSettingsTab(),
                                     ],
@@ -2617,7 +2828,7 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
   }
 
   void _isViewFunction() {
-    final fullScreenReader = ref.watch(fullScreenReaderStateProvider);
+    final fullScreenReader = ref.read(fullScreenReaderStateProvider);
     if (mounted) {
       setState(() {
         _isView = !_isView;

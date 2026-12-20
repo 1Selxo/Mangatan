@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mangayomi/l10n/generated/app_localizations.dart';
 import 'package:mangayomi/modules/dictionary/dictionary_lookup_screen.dart';
+import 'package:mangayomi/services/hoshidicts/dictionary_storage.dart';
 import 'package:mangayomi/services/mining/anki_markers.dart';
 import 'package:mangayomi/services/mining/mining_preferences.dart';
 
@@ -25,10 +26,33 @@ const _emptyDictionaryData = DictionaryLookupData(
 );
 
 void main() {
-  test('uses the Flutter renderer on Linux', () {
-    expect(dictionaryLookupUsesNativeRenderer(TargetPlatform.linux), isTrue);
-    expect(dictionaryLookupUsesNativeRenderer(TargetPlatform.macOS), isFalse);
-  });
+  testWidgets('dictionary search includes Hoshi navigation on Linux', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: DictionaryLookupScreen(
+          dataLoader: () async => DictionaryLookupData(
+            dictionaries: const [
+              InstalledDictionary(
+                name: 'Test',
+                hasTerms: true,
+                hasFrequencies: false,
+                hasPitch: false,
+              ),
+            ],
+            preferences: _emptyDictionaryData.preferences,
+            ankiProfile: _emptyDictionaryData.ankiProfile,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Previous lookup'), findsOneWidget);
+    expect(find.byTooltip('Next lookup'), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets('shows dictionary setup state and focuses search', (
     tester,

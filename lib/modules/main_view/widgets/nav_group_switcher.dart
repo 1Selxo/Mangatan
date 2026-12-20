@@ -13,7 +13,7 @@ bool isGroupedNavRoute(WidgetRef ref, String route) {
   final group = NavGroup.of(route);
   if (group == null) return false;
   final visible = ref.watch(visibleNavDestinationsProvider);
-  return NavGroup.members[group]!.where(visible.contains).length >= 2;
+  return groupDestinations(visible).contains(group);
 }
 
 /// The title a grouped screen takes: the group's, not the member's.

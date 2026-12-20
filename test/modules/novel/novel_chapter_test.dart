@@ -203,6 +203,8 @@ void main() {
     final gallery = NovelIllustrations(html, (_) => image);
     await tester.pumpWidget(
       MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
           body: Builder(
             builder: (context) => Html(
@@ -228,6 +230,8 @@ void main() {
     await tester.tap(find.byType(Image).last);
     await tester.pumpAndSettle();
     expect(find.byType(PhotoViewGallery), findsOneWidget);
+    expect(find.byTooltip('Save'), findsOneWidget);
+    expect(find.byTooltip('Share'), findsOneWidget);
     expect(find.text('2 / 2'), findsOneWidget);
     await tester.tap(find.byType(CloseButton));
     await tester.pumpAndSettle();

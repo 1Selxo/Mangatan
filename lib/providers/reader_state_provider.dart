@@ -241,7 +241,7 @@ class HideItemsState extends _$HideItemsState {
   @override
   List<String> build() {
     return settingsRepository.field((s) => s.hideItemsProperty()) ??
-        ['/trackerLibrary'];
+        ['/trackerLibrary', '/dictionaryLookup'];
   }
 
   void set(List<String> values) {

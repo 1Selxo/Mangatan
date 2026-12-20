@@ -1,3 +1,5 @@
+import 'package:mangayomi/modules/reader_common/volume_page_turns.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -10,6 +12,9 @@ import 'package:mangayomi/services/reading_profiles.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
 import 'package:mangayomi/services/get_html_content.dart';
 
+import 'package:mangayomi/src/rust/api/epub.dart';
+
+import 'novel_dictionary_selection.dart';
 import '../utils/novel_text.dart';
 import '../utils/novel_notebook.dart';
 import '../tts/novel_tts_service.dart';
@@ -436,7 +441,21 @@ class ParagraphReader extends StatefulWidget {
     required this.initial,
     required this.background,
     required this.style,
+    required this.chapter,
+    this.chapterUri,
+    this.book,
+    this.onHighlight,
+    this.backwards = false,
+    this.initialOffset = 0,
+    this.profile,
   });
+  final Chapter chapter;
+  final Uri? chapterUri;
+  final EpubNovel? book;
+  final void Function(String, NovelTextRange?)? onHighlight;
+  final bool backwards;
+  final ReadingProfile? profile;
+  final int initialOffset;
   final NovelText text;
   final int initial;
   final Color background;
@@ -447,6 +466,18 @@ class ParagraphReader extends StatefulWidget {
 
 class _ParagraphReaderState extends State<ParagraphReader> {
   late int _index = widget.initial;
+  late int _offset = widget.initialOffset;
+  late int _limit = widget.profile?.get('paragraphLimit', 0) ?? 0;
+  late bool _tapBlank = widget.profile?.get('paragraphBlank', false) ?? false;
+  late bool _animate = widget.profile?.get('paragraphFade', false) ?? false;
+  // The transcript maps to whole paragraphs. Don't hide part of a spoken cue.
+  List<NovelTextRange> get _pages =>
+      widget.text.pagesFor(_index, _locations.isEmpty ? _limit : 0);
+  NovelTextRange get _visible {
+    final pages = _pages;
+    return pages.firstWhere((p) => _offset < p.end, orElse: () => pages.last);
+  }
+
   mk.Player? _player;
   StreamSubscription<Duration>? _sub;
   StreamSubscription<bool>? _playingSub;
@@ -495,7 +526,10 @@ class _ParagraphReaderState extends State<ParagraphReader> {
         );
         final paragraph = _locations[active];
         if (mounted && paragraph != null && paragraph != _index) {
-          setState(() => _index = paragraph);
+          setState(() {
+            _index = paragraph;
+            _offset = 0;
+          });
         }
       });
       await _jump(_index);
@@ -515,8 +549,11 @@ class _ParagraphReaderState extends State<ParagraphReader> {
     }
   }
 
-  Future<void> _jump(int i) async {
-    setState(() => _index = i);
+  Future<void> _jump(int i, {bool fromEnd = false}) async {
+    setState(() {
+      _index = i;
+      _offset = fromEnd ? widget.text.paragraphs[i].length - 1 : 0;
+    });
     for (final item in _locations.entries) {
       if (item.value == i) {
         await _player?.seek(
@@ -535,95 +572,231 @@ class _ParagraphReaderState extends State<ParagraphReader> {
     super.dispose();
   }
 
+  void _turn(bool forward) {
+    final visible = _visible;
+    if (forward && visible.end < widget.text.paragraphs[_index].length) {
+      setState(() => _offset = visible.end);
+      return;
+    }
+    if (!forward && visible.start > 0) {
+      setState(() => _offset = visible.start - 1);
+      return;
+    }
+    final next = _index + (forward ? 1 : -1);
+    if (next >= 0 && next < widget.text.paragraphs.length) {
+      _jump(next, fromEnd: !forward);
+    }
+  }
+
   @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: widget.background,
-    appBar: AppBar(
-      leading: CloseButton(onPressed: () => Navigator.pop(context, _index)),
-      title: Text('${_index + 1} / ${widget.text.paragraphs.length}'),
-      actions: [
-        IconButton(
-          tooltip: 'Add audio, then timed subtitles',
-          onPressed: _busy ? null : _attach,
-          icon: const Icon(Icons.library_music_outlined),
+  Widget build(BuildContext context) =>
+      VolumePageTurns(onTurn: _turn, child: _page(context));
+
+  Widget _page(BuildContext context) {
+    final visible = _visible;
+    final text = widget.text.paragraphs[_index]
+        .substring(visible.start, visible.end)
+        .trimRight();
+    final pages = _pages;
+    final part = pages.length <= 1
+        ? ''
+        : ' · ${pages.indexOf(visible) + 1}/${pages.length}';
+    return Scaffold(
+      backgroundColor: widget.background,
+      appBar: AppBar(
+        leading: CloseButton(onPressed: () => Navigator.pop(context, visible)),
+        title: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text('${_index + 1} / ${widget.text.paragraphs.length}$part'),
         ),
-      ],
-    ),
-    body: SafeArea(
-      child: Column(
-        children: [
-          if (_busy) const LinearProgressIndicator(),
-          Expanded(
-            child: Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
-                child: SelectableText(
-                  widget.text.paragraphs[_index],
-                  style: widget.style,
-                ),
-              ),
-            ),
+        actions: [
+          IconButton(
+            tooltip: 'Add audio, then timed subtitles',
+            onPressed: _busy ? null : _attach,
+            icon: const Icon(Icons.library_music_outlined),
           ),
-          Material(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_locations.isNotEmpty)
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      IconButton(
-                        tooltip: 'Move text 250 ms earlier',
-                        onPressed: () => setState(() => _delay -= 250),
-                        icon: const Icon(Icons.remove),
-                      ),
-                      Text('Text offset  $_delay ms'),
-                      IconButton(
-                        tooltip: 'Move text 250 ms later',
-                        onPressed: () => setState(() => _delay += 250),
-                        icon: const Icon(Icons.add),
-                      ),
-                    ],
-                  ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    IconButton(
-                      tooltip: 'Previous paragraph',
-                      onPressed: _index > 0 ? () => _jump(_index - 1) : null,
-                      icon: const Icon(Icons.skip_previous),
+          PopupMenuButton<int>(
+            tooltip: 'Paragraph options',
+            onSelected: (value) {
+              setState(() {
+                if (value == -1) {
+                  _tapBlank = !_tapBlank;
+                  widget.profile?.set('paragraphBlank', _tapBlank);
+                } else if (value == -2) {
+                  _animate = !_animate;
+                  widget.profile?.set('paragraphFade', _animate);
+                } else {
+                  _offset = visible.start;
+                  _limit = value;
+                  widget.profile?.set('paragraphLimit', value);
+                }
+              });
+            },
+            itemBuilder: (context) => [
+              CheckedPopupMenuItem(
+                value: -1,
+                checked: _tapBlank,
+                child: const Text('Tap blank space to advance'),
+              ),
+              CheckedPopupMenuItem(
+                value: -2,
+                checked: _animate,
+                child: const Text('Fade in text'),
+              ),
+              const PopupMenuDivider(),
+              if (_locations.isEmpty)
+                for (final limit in [0, 1, 2, 3, 5])
+                  CheckedPopupMenuItem(
+                    value: limit,
+                    checked: _limit == limit,
+                    child: Text(
+                      limit == 0
+                          ? 'Whole paragraph'
+                          : limit == 1
+                          ? '1 sentence per page'
+                          : '$limit sentences per page',
                     ),
-                    if (_locations.isNotEmpty)
-                      IconButton(
-                        tooltip: _playing ? 'Pause audio' : 'Play audio',
-                        onPressed: () async {
-                          await _player?.playOrPause();
-                          if (mounted) {
-                            setState(() => _playing = _player!.state.playing);
-                          }
-                        },
-                        icon: Icon(_playing ? Icons.pause : Icons.play_arrow),
-                      ),
-                    TextButton(
-                      onPressed: () => Navigator.pop(context, _index),
-                      child: const Text('Read from here'),
-                    ),
-                    IconButton(
-                      tooltip: 'Next paragraph',
-                      onPressed: _index + 1 < widget.text.paragraphs.length
-                          ? () => _jump(_index + 1)
-                          : null,
-                      icon: const Icon(Icons.skip_next),
-                    ),
-                  ],
+                  )
+              else
+                const PopupMenuItem(
+                  enabled: false,
+                  child: Text('Audio follows whole paragraphs'),
                 ),
-              ],
-            ),
+            ],
           ),
         ],
       ),
-    ),
-  );
+      body: SafeArea(
+        child: Column(
+          children: [
+            if (_busy) const LinearProgressIndicator(),
+            Expanded(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _tapBlank ? () => _turn(true) : null,
+                onHorizontalDragEnd: (event) {
+                  final velocity = event.primaryVelocity ?? 0;
+                  if (velocity.abs() < 150) return;
+                  final forward = (velocity < 0) != widget.backwards;
+                  _turn(forward);
+                },
+                child: Center(
+                  child: SingleChildScrollView(
+                    key: ValueKey(visible),
+                    primary: false,
+                    padding: const EdgeInsets.all(24),
+                    child: NovelDictionarySelection(
+                      chapter: widget.chapter,
+                      chapterUri: widget.chapterUri,
+                      book: widget.book,
+                      text: widget.text,
+                      contextFor: (_) async => text,
+                      onHighlight: widget.onHighlight == null
+                          ? null
+                          : (query) {
+                              final found = widget.text
+                                  .find(query)
+                                  .where(
+                                    (r) =>
+                                        r.paragraph == _index &&
+                                        r.start >= visible.start &&
+                                        r.end <= visible.end,
+                                  );
+                              widget.onHighlight!(
+                                query,
+                                found.length == 1 ? found.first : null,
+                              );
+                            },
+                      child: TweenAnimationBuilder<double>(
+                        tween: Tween(
+                          begin:
+                              _animate &&
+                                  !MediaQuery.disableAnimationsOf(context)
+                              ? 0
+                              : 1,
+                          end: 1,
+                        ),
+                        duration: const Duration(milliseconds: 160),
+                        builder: (_, opacity, child) =>
+                            Opacity(opacity: opacity, child: child),
+                        child: Text(text, style: widget.style),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Material(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_locations.isNotEmpty)
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        IconButton(
+                          tooltip: 'Move text 250 ms earlier',
+                          onPressed: () => setState(() => _delay -= 250),
+                          icon: const Icon(Icons.remove),
+                        ),
+                        Flexible(child: Text('Text offset  $_delay ms')),
+                        IconButton(
+                          tooltip: 'Move text 250 ms later',
+                          onPressed: () => setState(() => _delay += 250),
+                          icon: const Icon(Icons.add),
+                        ),
+                      ],
+                    ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      IconButton(
+                        tooltip: 'Previous paragraph',
+                        onPressed: _index > 0 || visible.start > 0
+                            ? () => _turn(false)
+                            : null,
+                        icon: const Icon(Icons.skip_previous),
+                      ),
+                      if (_locations.isNotEmpty)
+                        IconButton(
+                          tooltip: _playing ? 'Pause audio' : 'Play audio',
+                          onPressed: () async {
+                            await _player?.playOrPause();
+                            if (mounted) {
+                              setState(() => _playing = _player!.state.playing);
+                            }
+                          },
+                          icon: Icon(_playing ? Icons.pause : Icons.play_arrow),
+                        ),
+                      Flexible(
+                        child: TextButton(
+                          onPressed: () => Navigator.pop(context, visible),
+                          child: const Text(
+                            'Read from here',
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Next paragraph',
+                        onPressed:
+                            _index + 1 < widget.text.paragraphs.length ||
+                                visible.end <
+                                    widget.text.paragraphs[_index].length
+                            ? () => _turn(true)
+                            : null,
+                        icon: const Icon(Icons.skip_next),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 Map<int, int> alignCueParagraphs(

@@ -204,9 +204,11 @@ class _TabletLayoutState extends State<MainTabletLayout> {
             children: [
               NavigationRailTheme(
                 data: NavigationRailThemeData(
-                  indicatorShape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(ShioriShape.sheet),
-                  ),
+                  indicatorShape: const StadiumBorder(),
+                  indicatorColor: Theme.of(context)
+                      .colorScheme
+                      .secondaryContainer,
+                  backgroundColor: Theme.of(context).colorScheme.surface,
                 ),
                 // On Android TV the rail destination's default d-pad focus
                 // overlay is too faint to see from across a room. The

@@ -1,3 +1,4 @@
+import 'package:mangayomi/modules/widgets/reading_activity_row.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:mangayomi/eval/model/m_bridge.dart';
@@ -327,8 +328,7 @@ class _UpdateTabState extends ConsumerState<UpdateTab>
                             return entry == null ||
                                 !(entry.isDownload ?? false);
                           });
-                      return ShioriSectionHeader(
-                        overline: true,
+                      return ReadingDayHeader(
                         title: dateFormat(
                           null,
                           context: context,

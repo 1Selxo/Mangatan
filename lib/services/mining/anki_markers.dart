@@ -10,6 +10,8 @@ class AnkiMarker {
   static const glossaryBrief = '{glossary-brief}';
   static const glossaryPlain = '{glossary-plain}';
   static const glossaryFirst = '{glossary-first}';
+  static const monolingualDefinition = '{monolingual-definition}';
+  static const bilingualDefinition = '{bilingual-definition}';
   static const selectedGlossary = '{selected-glossary}';
   static const singleGlossary = '{single-glossary}';
   static const sentence = '{sentence}';
@@ -90,6 +92,9 @@ class AnkiMarker {
     'Furigana': furigana,
     'Furigana plain': furiganaPlain,
     'Glossary': glossary,
+    'First glossary': glossaryFirst,
+    'Monolingual definition': monolingualDefinition,
+    'Bilingual definition': bilingualDefinition,
     'Selected glossary': selectedGlossary,
     'Single glossary': singleGlossary,
     'Sentence': sentence,
@@ -178,6 +183,8 @@ class AnkiMarker {
     reading: ['reading', 'expression-reading', 'term-reading', 'word-reading'],
     furigana: ['furigana', 'expression-furigana', 'term-furigana'],
     glossary: ['glossary', 'definition', 'meaning', 'back'],
+    monolingualDefinition: ['monolingual-definition', 'monolingual'],
+    bilingualDefinition: ['bilingual-definition', 'bilingual'],
     selectedGlossary: [
       'main-definition',
       'maindefinition',

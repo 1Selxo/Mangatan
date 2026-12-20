@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:mangayomi/services/reading_profiles.dart';
 
 import 'novel_text.dart';
@@ -56,10 +57,17 @@ class NovelNote {
 }
 
 class NovelNotebook {
-  NovelNotebook(this.profile);
+  NovelNotebook(this.profile, {String? archive})
+    : storageKey = archive == null
+          ? 'notes'
+          : 'epub-notes.${sha256.convert(utf8.encode(archive))}';
+
+  // An archive can appear as multiple navigation chapters, and one series
+  // can have many archives. All chapter routes in one volume share a notebook.
+  final String storageKey;
   final ReadingProfile profile;
   List<NovelNote> get entries =>
-      (jsonDecode(profile.get('notes', '[]')) as List)
+      (jsonDecode(profile.get(storageKey, '[]')) as List)
           .whereType<Map>()
           .map(NovelNote.read)
           .toList();
@@ -69,16 +77,20 @@ class NovelNotebook {
         (n) => n.chapter == value.chapter && n.range == value.range,
       );
     if (!remove) records.add(value);
-    return profile.set('notes', jsonEncode(records));
+    return profile.set(storageKey, jsonEncode(records));
   }
 
-  String annotate(String source, int? chapter) {
-    final notes = entries.where((n) => n.chapter == chapter).toList();
+  String annotate(String source, int? chapter, {bool fullDocument = false}) {
+    final notes = entries
+        .where((n) => fullDocument || n.chapter == chapter)
+        .toList();
     if (notes.isEmpty) return source;
     final doc = NovelText(source);
     return doc.decorate({
-      for (final entry in notes) ?entry.locate(doc): noteColors[entry.color],
-    });
+      for (final entry in notes)
+        ?entry.locate(doc):
+            noteColors[entry.color.clamp(0, noteColors.length - 1)],
+    }, fullDocument: fullDocument);
   }
 }
 

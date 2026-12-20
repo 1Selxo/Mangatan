@@ -11,18 +11,18 @@ typedef NovelTextRange = ({int paragraph, int start, int end});
 /// Inline tags are transparent. Ruby readings and fallback parentheses remain
 /// in the document for display but never duplicate the text in the index.
 class NovelText {
-  NovelText(String source)
-    : _body = html.parse(source).body ?? Element.tag('body') {
+  NovelText(String source) : _document = html.parse(source) {
     _visit(_body);
     _flush();
   }
 
-  final Element _body;
+  final Document _document;
+  late final Element _body = _document.body ?? Element.tag('body');
   final _runs = <List<Text>>[];
   final _current = <Text>[];
   final paragraphs = <String>[];
 
-  static const _blocks = {
+  static const blockTags = {
     'address',
     'article',
     'aside',
@@ -48,7 +48,7 @@ class NovelText {
     'th',
     'tr',
   };
-  static const _ignored = {
+  static const ignoredTags = {
     'rt',
     'rp',
     'rtc',
@@ -69,13 +69,13 @@ class NovelText {
       return;
     }
     if (node is! Element ||
-        _ignored.contains(node.localName) ||
+        ignoredTags.contains(node.localName) ||
         node.attributes.containsKey('hidden') ||
         node.attributes['aria-hidden'] == 'true' ||
         _hidden.hasMatch(node.attributes['style'] ?? '')) {
       return;
     }
-    final breaks = _blocks.contains(node.localName);
+    final breaks = blockTags.contains(node.localName);
     if (breaks) _flush();
     for (final child in node.nodes) {
       _visit(child);
@@ -107,13 +107,38 @@ class NovelText {
     ];
   }
 
+  // Keep punctuation and closing quotes together. The ranges remain in the
+  // original UTF-16 coordinate space for highlights and returning to the book.
+  static final _sentenceEnd = RegExp(
+    r'''(?:[。！？!?]+|[.]+(?=\s|$|[”’"」』]))[」』”’"）】]*\s*''',
+  );
+
+  List<NovelTextRange> pagesFor(int paragraph, int sentenceLimit) {
+    final text = paragraphs[paragraph];
+    final pages = <NovelTextRange>[];
+    var start = 0;
+    if (sentenceLimit > 0) {
+      var count = 0;
+      for (final match in _sentenceEnd.allMatches(text)) {
+        if (++count < sentenceLimit) continue;
+        pages.add((paragraph: paragraph, start: start, end: match.end));
+        start = match.end;
+        count = 0;
+      }
+    }
+    if (start < text.length) {
+      pages.add((paragraph: paragraph, start: start, end: text.length));
+    }
+    return pages;
+  }
+
   static final _boundary = RegExp(r'[。！？!?\n]|\.(?=\s|$)');
   static final _closing = RegExp(r'[」』”’）】"!?。！？]');
 
   /// A selection alone has no DOM position. Avoid assigning the wrong
   /// sentence to a mined card when the same term occurs several times.
   String sentenceAt(NovelTextRange hit) {
-    return _sentence(paragraphs[hit.paragraph], hit.start, hit.end);
+    return sentenceIn(paragraphs[hit.paragraph], hit.start, hit.end);
   }
 
   String sentenceFor(String selection) {
@@ -125,12 +150,12 @@ class NovelText {
       if (sentence != null || text.indexOf(selection, start + 1) >= 0) {
         return selection;
       }
-      sentence = _sentence(text, start, start + selection.length);
+      sentence = sentenceIn(text, start, start + selection.length);
     }
     return sentence ?? selection;
   }
 
-  String _sentence(String text, int start, int end) {
+  static String sentenceIn(String text, int start, int end) {
     var left = 0;
     for (final m in _boundary.allMatches(text.substring(0, start))) {
       left = m.end;
@@ -148,7 +173,10 @@ class NovelText {
   }
 
   /// Work from the end of each node so ranges never move underneath us.
-  String decorate(Map<NovelTextRange, String> marks) {
+  String decorate(
+    Map<NovelTextRange, String> marks, {
+    bool fullDocument = false,
+  }) {
     for (var i = 0; i < _runs.length; i++) {
       final matches = marks.entries.where((m) => m.key.paragraph == i).toList()
         ..sort((a, b) => b.key.start.compareTo(a.key.start));
@@ -170,8 +198,9 @@ class NovelText {
           parent.nodes.insert(
             at,
             Element.tag('span')
+              ..attributes['data-reader-note'] = ''
               ..attributes['style'] =
-                  'background-color: ${mark.value}; color: #171717;'
+                  'background-color: ${mark.value} !important; color: #171717 !important;'
               ..text = original.substring(start, end),
           );
           right = start;
@@ -180,6 +209,7 @@ class NovelText {
         offset += original.length;
       }
     }
+    if (fullDocument) return _document.outerHtml;
     return _body.innerHtml;
   }
 

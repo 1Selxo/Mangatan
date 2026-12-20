@@ -146,7 +146,7 @@ class _CoverViewWidgetState extends State<CoverViewWidget> {
           )
         : null;
     Widget card = Padding(
-      padding: const EdgeInsets.all(ShioriSpace.s4),
+      padding: EdgeInsets.all(isTv ? ShioriSpace.s4 : 1),
       child: Column(
         children: [
           Expanded(
@@ -161,8 +161,10 @@ class _CoverViewWidgetState extends State<CoverViewWidget> {
                 // width so the corners stay concentric with the cover.
                 borderRadius: BorderRadius.circular(ShioriShape.cover + 3),
                 border: Border.all(
-                  color: _focused ? c.accent : Colors.transparent,
-                  width: 3,
+                  color: _focused || showOverlay
+                      ? c.accent
+                      : Colors.transparent,
+                  width: isTv || _focused ? 3 : 1,
                 ),
               ),
               child: _hero(

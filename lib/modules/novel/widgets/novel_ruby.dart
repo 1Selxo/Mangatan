@@ -2,6 +2,15 @@ import 'package:flutter_html/flutter_html.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:material_ui/material_ui.dart';
 
+/// Keep the base available to the dictionary. Flutter represents the entire
+/// ruby pair as one placeholder in the surrounding paragraph.
+class NovelRubySpan extends WidgetSpan {
+  const NovelRubySpan({required this.base, required super.child})
+    : super(alignment: PlaceholderAlignment.bottom);
+
+  final String base;
+}
+
 /// Flutter HTML expects a bare text node immediately before each rt.
 /// Real novels also use rb, fallback parentheses or inline formatting, and
 /// chapter search can add marks inside the base. Keep each pair together.
@@ -25,8 +34,8 @@ TagExtension novelRubyExtension(GlobalKey anchor) => TagExtension.inline(
             )
           : style;
       spans.add(
-        WidgetSpan(
-          alignment: PlaceholderAlignment.bottom,
+        NovelRubySpan(
+          base: text,
           child: Column(
             key: hasAnchor ? anchor : null,
             mainAxisSize: MainAxisSize.min,

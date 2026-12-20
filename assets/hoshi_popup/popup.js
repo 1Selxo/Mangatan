@@ -3,6 +3,7 @@
 //  Hoshi Reader
 //
 //  Copyright © 2026 Manhhao.
+//  Copyright © 2026 Antimony.
 //  Copyright © 2023-2025 Yomitan Authors.
 //  Copyright © 2021-2022 Yomichan Authors.
 //  SPDX-License-Identifier: GPL-3.0-or-later
@@ -232,9 +233,12 @@ function toKebabCase(str) {
 
 // https://github.com/yomidevs/yomitan/blob/c0abb9e98a15aeb6b6f8f6e2d91fe5e54240b54a/ext/js/language/ja/japanese.js#L332
 function isStringPartiallyJapanese(str) {
-    if (str.length === 0) { return false; }
+    if (!str) {
+        return false;
+    }
+    const isCodePointJapanese = window.hoshiLanguageUtilities?.ja?.isCodePointJapanese;
     for (const c of str) {
-        if (window.hoshiSelection?.isCodePointJapanese(c.codePointAt(0))) {
+        if (isCodePointJapanese?.(c.codePointAt(0))) {
             return true;
         }
     }
@@ -242,6 +246,7 @@ function isStringPartiallyJapanese(str) {
 }
 
 // https://github.com/yomidevs/yomitan/blob/c0abb9e98a15aeb6b6f8f6e2d91fe5e54240b54a/ext/js/language/zh/chinese.js#L54
+
 function isStringPartiallyChinese(text) {
     if (!text) {
         return false;
@@ -776,6 +781,41 @@ function constructPitchCategories(pitches, reading, rules) {
 }
 
 // https://github.com/yomidevs/yomitan/blob/d810b2f0842536d24ab82b6cd75d00841710e57b/ext/js/display/structured-content-generator.js#L64
+let dictionaryMediaObserver = null;
+function observeDictionaryMedia(target, load) {
+    if (typeof IntersectionObserver !== 'function') {
+        load();
+        return;
+    }
+    if (!dictionaryMediaObserver) {
+        dictionaryMediaObserver = new IntersectionObserver((entries, observer) => {
+            for (const entry of entries) {
+                if (!entry.isIntersecting) continue;
+                observer.unobserve(entry.target);
+                const fn = entry.target._loadDictionaryMedia;
+                delete entry.target._loadDictionaryMedia;
+                fn?.();
+            }
+        }, { root: null, rootMargin: '200px' });
+    }
+    target._loadDictionaryMedia = load;
+    dictionaryMediaObserver.observe(target);
+}
+
+function resetDictionaryMediaObserver() {
+    dictionaryMediaObserver?.disconnect();
+    dictionaryMediaObserver = null;
+}
+
+function observePendingDictionaryMedia(root) {
+    root.querySelectorAll?.('.gloss-image-container').forEach(target => {
+        const fn = target._loadDictionaryMedia;
+        if (fn) {
+            observeDictionaryMedia(target, fn);
+        }
+    });
+}
+
 function createDefinitionImage(data, dictionary, exporting = false) {
     const {
         path,
@@ -876,32 +916,34 @@ function createDefinitionImage(data, dictionary, exporting = false) {
             } catch (_) {}
             return fallbackUrl;
         };
-        if (shouldRenderDefinitionImageToCanvas(path, appearance, usedWidth, invAspectRatio)) {
-            resolveImageUrl().then((imageUrl) => {
-                imageContainer.appendChild(createDefinitionImageCanvas(imageUrl, nodeData?.alt || title || '', (canvas, sourceImage) => {
-                    renderDefinitionImageToCanvas(canvas, sourceImage, usedWidth, invAspectRatio, appearance);
-                }));
-            });
-        } else {
-            const img = document.createElement('img');
-            img.classList.add('gloss-image');
-            img.alt = nodeData?.alt || title || '';
-            if (!hasDimensions) {
-                img.addEventListener('load', () => {
-                    imageContainer.style.width = `${Math.min(img.naturalWidth, window.innerWidth - 20)}px`;
-                    aspectRatioSizer.style.paddingTop = `${(img.naturalHeight / img.naturalWidth) * 100}%`;
-                }, {once: true});
-            } else if (!hasPreferredWidth && !hasPreferredHeight && sizeUnits === 'em') {
-                img.addEventListener('load', () => {
-                    const aspectRatio = img.naturalHeight / img.naturalWidth;
-                    const widthEm = typeof data.width === 'number' ? data.width : data.height / aspectRatio;
-                    imageContainer.style.width = `${widthEm}em`;
-                    aspectRatioSizer.style.paddingTop = `${aspectRatio * 100}%`;
-                }, {once: true});
+        observeDictionaryMedia(imageContainer, () => {
+            if (shouldRenderDefinitionImageToCanvas(path, appearance, usedWidth, invAspectRatio)) {
+                resolveImageUrl().then((imageUrl) => {
+                    imageContainer.appendChild(createDefinitionImageCanvas(imageUrl, nodeData?.alt || title || '', (canvas, sourceImage) => {
+                        renderDefinitionImageToCanvas(canvas, sourceImage, usedWidth, invAspectRatio, appearance);
+                    }));
+                });
+            } else {
+                const img = document.createElement('img');
+                img.classList.add('gloss-image');
+                img.alt = nodeData?.alt || title || '';
+                if (!hasDimensions) {
+                    img.addEventListener('load', () => {
+                        imageContainer.style.width = `${Math.min(img.naturalWidth, window.innerWidth - 20)}px`;
+                        aspectRatioSizer.style.paddingTop = `${(img.naturalHeight / img.naturalWidth) * 100}%`;
+                    }, {once: true});
+                } else if (!hasPreferredWidth && !hasPreferredHeight && sizeUnits === 'em') {
+                    img.addEventListener('load', () => {
+                        const aspectRatio = img.naturalHeight / img.naturalWidth;
+                        const widthEm = typeof data.width === 'number' ? data.width : data.height / aspectRatio;
+                        imageContainer.style.width = `${widthEm}em`;
+                        aspectRatioSizer.style.paddingTop = `${aspectRatio * 100}%`;
+                    }, {once: true});
+                }
+                imageContainer.appendChild(img);
+                resolveImageUrl().then((imageUrl) => { img.src = imageUrl; });
             }
-            imageContainer.appendChild(img);
-            resolveImageUrl().then((imageUrl) => { img.src = imageUrl; });
-        }
+        });
     } else {
         const alt = nodeData?.alt || title || '';
         const filename = (window.useAnkiConnect || window.embedMedia) ? getMediaFilename(dictionary, path) : null;
@@ -1329,6 +1371,25 @@ function createPitchHtml(reading, pitchValue) {
     return container;
 }
 
+function createPronunciationGraphHtml(morae, downstep) {
+    const points = [];
+    const dots = [];
+    morae.forEach((_, index) => {
+        const high = isMoraPitchHigh(index, downstep);
+        const highNext = isMoraPitchHigh(index + 1, downstep);
+        const x = index * 50 + 25;
+        const y = high ? 25 : 75;
+        points.push(`${x} ${y}`);
+        dots.push(high && !highNext
+            ? `<circle style="fill:none;stroke-width:5;stroke:currentColor;" cx="${x}" cy="${y}" r="15"/><circle style="fill:currentColor;" cx="${x}" cy="${y}" r="5"/>`
+            : `<circle style="stroke-width:5;fill:currentColor;stroke:currentColor;" cx="${x}" cy="${y}" r="15"/>`);
+    });
+    const tailX = morae.length * 50 + 25;
+    const tailY = isMoraPitchHigh(morae.length, downstep) ? 25 : 75;
+    const last = points[points.length - 1];
+    return `<svg xmlns="http://www.w3.org/2000/svg" style="display:inline-block;vertical-align:middle;height:1.5em;" focusable="false" viewBox="0 0 ${50 * (morae.length + 1)} 100" data-downstep="${downstep}"><path style="fill:none;stroke-width:5;stroke:currentColor;" d="M${points.join(' L')}"/><path style="fill:none;stroke-width:5;stroke:currentColor;stroke-dasharray:5 5;" d="M${last} L${tailX} ${tailY}"/>${dots.join('')}<path style="fill:none;stroke-width:5;stroke:currentColor;" d="M0 13 L15 -13 L-15 -13 Z" transform="translate(${tailX},${tailY})"/></svg>`;
+}
+
 function createPitchGroup(pitchData, reading) {
     const container = el('div', { className: 'pitch-group', 'data-details': pitchData.dictionary });
     container.appendChild(el('span', { className: 'pitch-dict-label', textContent: pitchData.dictionary }));
@@ -1336,11 +1397,20 @@ function createPitchGroup(pitchData, reading) {
     const list = el('ul', { className: 'pitch-entries' });
     pitchData.pitchPositions.forEach((pitch) => {
         const li = el('li');
-        li.appendChild(createPitchHtml(reading, pitch));
-        li.appendChild(document.createTextNode(` [${pitch}]`));
+        if (window.showPitchText !== false) {
+            li.appendChild(createPitchHtml(reading, pitch));
+            const morae = getKanaMorae(reading || '');
+            if (morae.length && Number.isInteger(pitch) && pitch >= 0) {
+                const graph = el('span', { className: 'pitch-graph' });
+                graph.innerHTML = createPronunciationGraphHtml(morae, pitch);
+                graph.setAttribute('aria-hidden', 'true');
+                li.appendChild(graph);
+            }
+        }
+        if (window.showPitchNumber !== false) li.appendChild(document.createTextNode(` [${pitch}]`));
         list.appendChild(li);
     });
-    pitchData.transcriptions.forEach((transcription) => {
+    if (window.showPitchText !== false) pitchData.transcriptions.forEach((transcription) => {
         const li = el('li');
         li.appendChild(document.createTextNode(transcription));
         list.appendChild(li);
@@ -1354,7 +1424,7 @@ function createTags(entry) {
     const { deinflectionTrace, frequencies, pitches, reading, expression } = entry;
     const hasDeinflection = deinflectionTrace?.length;
     const hasFrequencies = frequencies?.length;
-    const hasPitches = pitches?.length;
+    const hasPitches = pitches?.length && (window.showPitchNumber !== false || window.showPitchText !== false);
     
     if (!hasDeinflection && !hasFrequencies && !hasPitches && !window.showExpressionTags) {
         return null;
@@ -1850,6 +1920,13 @@ function createGlossarySection(dictName, contents, initiallyOpen, entryIdx) {
     
     const summary = el('summary', { className: 'dict-label' });
     summary.appendChild(el('span', { className: 'dict-name', textContent: dictName }));
+    const category = window.dictionaryCategories?.[dictName];
+    if (['monolingual', 'bilingual', 'exclude'].includes(category)) {
+        summary.appendChild(el('span', {
+            className: 'dict-category',
+            textContent: category === 'exclude' ? 'Excluded' : category[0].toUpperCase() + category.slice(1)
+        }));
+    }
     let timer = null, longPressed = false;
     const toggleSelection = () => {
         longPressed = true;
@@ -1862,11 +1939,16 @@ function createGlossarySection(dictName, contents, initiallyOpen, entryIdx) {
             summary.classList.add('selected');
         }
     };
-    summary.addEventListener('pointerdown', () => {
+    let pressOrigin;
+    summary.addEventListener('pointerdown', (event) => {
+        pressOrigin = [event.clientX, event.clientY];
         longPressed = false;
         timer = setTimeout(toggleSelection, 400);
     });
     const cancel = () => { clearTimeout(timer); };
+    summary.addEventListener('pointermove', event => {
+        if (pressOrigin && Math.hypot(event.clientX - pressOrigin[0], event.clientY - pressOrigin[1]) > 8) cancel();
+    });
     summary.addEventListener('pointerup', cancel);
     summary.addEventListener('pointercancel', cancel);
     summary.addEventListener('click', (e) => { if (longPressed) e.preventDefault(); });
@@ -1972,7 +2054,9 @@ function snapshot() {
 
 function restore(s) {
     const container = document.getElementById('entries-container');
+    resetDictionaryMediaObserver();
     container.replaceChildren(...s.nodes);
+    observePendingDictionaryMedia(container);
     window.lookupEntries = s.lookupEntries;
     window.entryCount = s.entryCount;
     resetAudioCaches();
@@ -1994,6 +2078,7 @@ function navigate(org, to) {
 window.navigateBack = () => navigate(backStack, forwardStack);
 window.navigateForward = () => navigate(forwardStack, backStack);
 window.resetHoshiNavigation = () => {
+    resetDictionaryMediaObserver();
     backStack.length = 0;
     forwardStack.length = 0;
     reportNavigationState();
@@ -2060,6 +2145,7 @@ document.addEventListener('click', (event) => {
 document.addEventListener('toggle', () => requestAnimationFrame(reportButtonRects), true);
 
 window.renderPopup = function() {
+    resetDictionaryMediaObserver();
     const container = document.getElementById('entries-container');
     if (!window.entryCount) {
         return;
@@ -2300,3 +2386,12 @@ document.addEventListener('keydown', (event) => {
     event.stopPropagation();
     webkit.messageHandlers.dismissPopup.postMessage(null);
 }, true);
+
+// The Flutter popup scrolls its own document, without Android's iframe host.
+window.hoshiPopupGeometry = {
+    scrollByViewport(direction, scale) {
+        const root = document.scrollingElement;
+        if (!root) return;
+        root.scrollBy({top: direction * root.clientHeight * scale, behavior: 'auto'});
+    }
+};

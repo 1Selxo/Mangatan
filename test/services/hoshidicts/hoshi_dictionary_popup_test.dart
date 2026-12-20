@@ -486,6 +486,28 @@ void main() {
     );
   });
 
+  test('loads the popup selection policy for the profile language', () async {
+    for (final (locale, language, policy) in [
+      ('ja', 'ja', 'JapaneseSelectionLanguage'),
+      ('zh-Hant', 'zh', 'ChineseSelectionLanguage'),
+      ('ko_KR', 'ko', 'KoreanSelectionLanguage'),
+      (' EN-us ', 'en', 'EnglishSelectionLanguage'),
+      ('', 'ja', 'JapaneseSelectionLanguage'),
+    ]) {
+      final assets = await loadHoshiPopupAssets(locale);
+      expect(assets.selection, contains('const $policy ='), reason: locale);
+      expect(assets.selection, contains("configure({language:'$language'"));
+      if (language == 'zh' || language == 'ko') {
+        final check = language == 'zh'
+            ? 'isCodePointChinese:'
+            : 'isCodePointKorean:';
+        expect(assets.selection, contains(check));
+      }
+      expect(assets.css, contains('data-hoshi-eink-mode'));
+      expect(assets.popup, contains('swipeDismiss.postMessage'));
+    }
+  });
+
   test('bundles the upstream Hoshi renderer and license', () async {
     final popup = await rootBundle.loadString('assets/hoshi_popup/popup.js');
     final css = await rootBundle.loadString('assets/hoshi_popup/popup.css');

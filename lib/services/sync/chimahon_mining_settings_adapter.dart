@@ -461,6 +461,7 @@ class ChimahonMiningSettingsAdapter {
       ankiCropMode: profile.cropMode,
       ankiSyncOnCreate: anki.syncOnCreate,
       dictionaryOrder: dictionaryOrder,
+      dictionaryCategories: profile.dictionaryCategories,
       enabledDictionaries: profile.enabledDictionaries,
       dictionaryCollapseMode: profile.dictionaryCollapseMode,
       dictionaryDisplayModes: profile.dictionaryDisplayModes,
@@ -507,6 +508,10 @@ class ChimahonMiningSettingsAdapter {
       ),
       dictionaryCollapseMode: profile.dictionaryCollapseMode,
       dictionaryDisplayModes: profile.dictionaryDisplayModes,
+      dictionaryCategories:
+          profile.dictionaryCategories ??
+          local?.dictionaryCategories ??
+          const {},
       duplicateAction: profile.ankiDuplicateAction,
       cropMode: profile.ankiCropMode,
     );

@@ -61,6 +61,8 @@ class BottomTextWidget extends StatelessWidget {
         text,
         style: tokens.text.card.copyWith(
           color: textColor ?? Colors.white,
+          fontWeight: FontWeight.w600,
+          height: 1.22,
           shadows: const [Shadow(color: ShioriScrim.shadow, blurRadius: 3)],
         ),
         maxLines: lines,

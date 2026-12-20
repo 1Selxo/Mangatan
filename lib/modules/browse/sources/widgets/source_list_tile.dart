@@ -15,6 +15,8 @@ import 'package:mangayomi/utils/cached_network.dart';
 import 'package:mangayomi/utils/item_type_localization.dart';
 import 'package:mangayomi/utils/language.dart';
 
+enum _SourceAction { latest, dictionary, pin }
+
 class SourceListTile extends StatelessWidget {
   final ItemType itemType;
   final Source source;
@@ -31,73 +33,124 @@ class SourceListTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final dictionaryProfileSourceId =
         DictionaryProfileResolver.overrideIdForSource(source);
-    return Consumer(
-      builder: (context, ref, child) => ListTile(
-        onTap: () {
-          if (!isLocal) {
-            sourceRepository.markLastUsed(itemType, source.id);
-          }
-          context.push('/mangaHome', extra: (source, false));
-        },
-        leading: SourceIcon(iconUrl: source.iconUrl, source: source),
-        subtitle: SourceMeta(source: source),
-        title: Text(
-          !isLocal
-              ? source.name!
-              : "${context.l10n.local_source} ${source.itemType.localized(context.l10n)}",
+    void openLatest() => context.push('/mangaHome', extra: (source, true));
+    void pin() =>
+        sourceRepository.save(source..isPinned = source.isPinned != true);
+    void dictionary() {
+      if (dictionaryProfileSourceId == null) return;
+      showDictionaryProfileOverrideDialog(
+        context: context,
+        overrideKey: DictionaryProfileResolver.sourceOverrideKey(
+          dictionaryProfileSourceId,
         ),
-        // As wide as its actions: a longer word for "Latest" in another
-        // language is not cut.
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: ShioriSpace.s4,
-          children: [
-            ShioriButton.quiet(
-              label: context.l10n.latest,
-              onPressed: () =>
-                  context.push('/mangaHome', extra: (source, true)),
-            ),
-            if (!isLocal && dictionaryProfileSourceId != null)
-              IconButton(
-                tooltip: 'Set dictionary profile',
-                onPressed: () async {
-                  await showDictionaryProfileOverrideDialog(
-                    context: context,
-                    overrideKey: DictionaryProfileResolver.sourceOverrideKey(
-                      dictionaryProfileSourceId,
+        autoProfile: DictionaryProfileResolver.resolve(
+          sourceLanguage: DictionaryProfileResolver.sourceLanguageForSource(
+            source,
+          ),
+        ),
+        title: 'Dictionary profile for this source',
+      );
+    }
+
+    final pinned = source.isPinned == true;
+    final pinIcon = Icon(
+      Symbols.push_pin_rounded,
+      fill: pinned ? 1 : 0,
+      color: pinned ? context.shiori.color.accentInk : null,
+    );
+    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 480 * scale;
+        final tiny = constraints.maxWidth < 350 * scale;
+        return ListTile(
+          contentPadding: const EdgeInsetsDirectional.only(start: 16, end: 8),
+          onTap: () {
+            if (!isLocal) {
+              sourceRepository.markLastUsed(itemType, source.id);
+            }
+            context.push('/mangaHome', extra: (source, false));
+          },
+          leading: SourceIcon(iconUrl: source.iconUrl, source: source),
+          subtitle: SourceMeta(source: source),
+          title: Text(
+            !isLocal
+                ? source.name!
+                : "${context.l10n.local_source} ${source.itemType.localized(context.l10n)}",
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (tiny && isLocal)
+                IconButton(
+                  tooltip: context.l10n.latest,
+                  onPressed: openLatest,
+                  icon: const Icon(Icons.update_rounded),
+                )
+              else if (!tiny)
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: constraints.maxWidth * .25,
+                  ),
+                  child: TextButton(
+                    onPressed: openLatest,
+                    child: Text(
+                      context.l10n.latest,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    autoProfile: DictionaryProfileResolver.resolve(
-                      sourceLanguage:
-                          DictionaryProfileResolver.sourceLanguageForSource(
-                            source,
-                          ),
-                    ),
-                    title: 'Dictionary profile for this source',
-                  );
-                },
-                icon: const Icon(Symbols.menu_book_rounded),
-              ),
-            if (!isLocal)
-              IconButton(
-                padding: const EdgeInsets.all(0),
-                onPressed: () {
-                  sourceRepository.save(source..isPinned = !source.isPinned!);
-                },
-                tooltip: context.l10n.pin,
-                icon: Icon(
-                  Symbols.push_pin_rounded,
-                  fill: source.isPinned! ? 1 : 0,
-                  color: source.isPinned!
-                      ? context.shiori.color.accentInk
-                      : null,
+                  ),
                 ),
-              )
-            else
-              // The pin's room, kept so Latest lines up with the rows above.
-              SizedBox.square(dimension: context.shiori.density.minTarget),
-          ],
-        ),
-      ),
+              if (!isLocal && compact)
+                PopupMenuButton<_SourceAction>(
+                  icon: pinned ? pinIcon : const Icon(Icons.more_vert),
+                  onSelected: (action) {
+                    switch (action) {
+                      case _SourceAction.latest:
+                        openLatest();
+                      case _SourceAction.dictionary:
+                        dictionary();
+                      case _SourceAction.pin:
+                        pin();
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    if (tiny)
+                      PopupMenuItem(
+                        value: _SourceAction.latest,
+                        child: Text(context.l10n.latest),
+                      ),
+                    CheckedPopupMenuItem(
+                      value: _SourceAction.pin,
+                      checked: pinned,
+                      child: Text(context.l10n.pin),
+                    ),
+                    if (dictionaryProfileSourceId != null)
+                      const PopupMenuItem(
+                        value: _SourceAction.dictionary,
+                        child: Text('Set dictionary profile'),
+                      ),
+                  ],
+                )
+              else if (!isLocal) ...[
+                if (dictionaryProfileSourceId != null)
+                  IconButton(
+                    tooltip: 'Set dictionary profile',
+                    onPressed: dictionary,
+                    icon: const Icon(Symbols.menu_book_rounded),
+                  ),
+                IconButton(
+                  tooltip: context.l10n.pin,
+                  onPressed: pin,
+                  icon: pinIcon,
+                ),
+              ],
+            ],
+          ),
+        );
+      },
     );
   }
 }

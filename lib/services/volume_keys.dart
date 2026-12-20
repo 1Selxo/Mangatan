@@ -37,14 +37,15 @@ class VolumeKeys {
     try {
       await _channel.invokeMethod('enable');
     } on MissingPluginException {
-      _onPress = null;
+      if (_onPress == onPress) _onPress = null;
     } on PlatformException {
-      _onPress = null;
+      if (_onPress == onPress) _onPress = null;
     }
   }
 
   /// Gives the volume buttons back to the system.
-  static Future<void> disable() async {
+  static Future<void> disable({void Function(bool)? owner}) async {
+    if (owner != null && owner != _onPress) return;
     if (!isSupported || _onPress == null) return;
     _onPress = null;
     try {

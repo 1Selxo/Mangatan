@@ -26,10 +26,6 @@ class DictionaryPopupHandle {
   final Future<void> dismissed;
 }
 
-@visibleForTesting
-bool dictionaryPopupUsesNativeRenderer(TargetPlatform platform) =>
-    platform == TargetPlatform.linux;
-
 Widget _dictionaryPopupRenderer({
   Key? key,
   required String text,
@@ -44,24 +40,7 @@ Widget _dictionaryPopupRenderer({
   onTextSelected,
   VoidCallback? onTapOutside,
 }) {
-  if (!dictionaryPopupUsesNativeRenderer(defaultTargetPlatform)) {
-    return HoshiDictionaryPopup(
-      key: key,
-      controller: controller,
-      text: text,
-      profile: profile,
-      miningContext: miningContext,
-      initialResults: initialResults,
-      preferences: preferences,
-      onMatchChanged: onMatchChanged,
-      onDismiss: onDismiss,
-      onTextSelected: onTextSelected,
-      onTapOutside: onTapOutside,
-    );
-  }
-
   Widget buildNative(MiningContext context) => DictionaryLookupResultsView(
-    key: key,
     text: text,
     miningContext: context,
     profile: profile,
@@ -73,16 +52,31 @@ Widget _dictionaryPopupRenderer({
     scanLength: hoshiPopupScanLength,
   );
 
-  if (miningContext is MiningContext) return buildNative(miningContext);
-  return FutureBuilder<MiningContext?>(
-    future: Future<MiningContext?>.value(miningContext),
-    builder: (context, snapshot) {
-      final resolved = snapshot.data;
-      if (resolved == null) {
-        return const Center(child: CircularProgressIndicator());
-      }
-      return buildNative(resolved);
+  return HoshiDictionaryPopup(
+    key: key,
+    linuxFallback: (_) {
+      if (miningContext is MiningContext) return buildNative(miningContext);
+      return FutureBuilder<MiningContext?>(
+        future: Future<MiningContext?>.value(miningContext),
+        builder: (context, snapshot) {
+          final resolved = snapshot.data;
+          if (resolved == null) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          return buildNative(resolved);
+        },
+      );
     },
+    controller: controller,
+    text: text,
+    profile: profile,
+    miningContext: miningContext,
+    initialResults: initialResults,
+    preferences: preferences,
+    onMatchChanged: onMatchChanged,
+    onDismiss: onDismiss,
+    onTextSelected: onTextSelected,
+    onTapOutside: onTapOutside,
   );
 }
 
@@ -1286,8 +1280,9 @@ class _DictionaryLookupResultsViewState
         preferredMode: preferredMode,
         isIOS: defaultTargetPlatform == TargetPlatform.iOS,
       );
+      final cardBuilder = await AnkiCardBuilder.forProfile(dictionaryProfile);
       if (integrationMode == AnkiIntegrationMode.ankiMobile) {
-        final draft = await const AnkiCardBuilder().build(
+        final draft = await cardBuilder.build(
           result: result,
           context: widget.miningContext,
           profile: profile,
@@ -1304,7 +1299,7 @@ class _DictionaryLookupResultsViewState
               dictionaryProfile.duplicateAction == 'allow',
         );
       } else {
-        final pending = await const AnkiCardBuilder().buildPending(
+        final pending = await cardBuilder.buildPending(
           result: result,
           context: widget.miningContext,
           profile: profile,
@@ -1572,6 +1567,11 @@ class _DictionaryGlossaryGroupState extends State<_DictionaryGlossaryGroup> {
       group.entries.expand((entry) => _splitTags(entry.termTags)),
     );
     final hasMultipleSenses = group.entries.length > 1;
+    final category = DictionaryCategory.parse(
+      widget.profile.categoriesFor([
+        group.dictionaryName,
+      ])[group.dictionaryName],
+    );
     final dictionaryName = group.dictionaryName.trim().isEmpty
         ? 'Dictionary'
         : group.dictionaryName.trim();
@@ -1610,6 +1610,13 @@ class _DictionaryGlossaryGroupState extends State<_DictionaryGlossaryGroup> {
                       ),
                     ),
                   ),
+                  if (category != DictionaryCategory.none)
+                    _LookupChip(
+                      label: category == DictionaryCategory.exclude
+                          ? 'Excluded'
+                          : category.label,
+                      kind: _ChipKind.dictionary,
+                    ),
                 ],
               ),
             ),

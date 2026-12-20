@@ -85,6 +85,7 @@ dependencies:
       url: https://github.com/kodjodevf/flutter_qjs.git
       ref: main
   http: ^1.6.0
+  web_socket_channel: ^3.0.3
   pool: ^1.5.3
   re_editor: ^0.10.0
   re_highlight: ^0.0.3

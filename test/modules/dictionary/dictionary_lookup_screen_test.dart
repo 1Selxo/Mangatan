@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mangayomi/l10n/generated/app_localizations.dart';
 import 'package:mangayomi/modules/dictionary/dictionary_lookup_screen.dart';
+import 'package:mangayomi/services/hachidori/hachidori_models.dart';
 import 'package:mangayomi/services/hoshidicts/dictionary_storage.dart';
 import 'package:mangayomi/services/mining/anki_markers.dart';
 import 'package:mangayomi/services/mining/mining_preferences.dart';
@@ -26,6 +27,43 @@ const _emptyDictionaryData = DictionaryLookupData(
 );
 
 void main() {
+  testWidgets(
+    'a linked library works without local dictionaries and stays remote when offline',
+    (tester) async {
+      Future<void> show(HachidoriClientState state) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: DictionaryLookupScreen(
+              key: ValueKey(state),
+              dataLoader: () async => DictionaryLookupData(
+                dictionaries: const [],
+                sharedLibrary: state,
+                preferences: _emptyDictionaryData.preferences,
+                ankiProfile: _emptyDictionaryData.ankiProfile,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('No dictionaries installed'), findsNothing);
+      }
+
+      await show(const HachidoriClientState(linked: true, ready: true));
+      expect(
+        find.textContaining('Hachidori', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.byTooltip('Previous lookup'), findsOneWidget);
+      await show(
+        const HachidoriClientState(linked: true, error: 'Host unreachable'),
+      );
+      expect(find.text('Host unreachable'), findsOneWidget);
+      expect(find.byTooltip('Previous lookup'), findsNothing);
+    },
+  );
+
   testWidgets('dictionary search includes Hoshi navigation on Linux', (
     tester,
   ) async {

@@ -5,7 +5,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Scans the QR code another of your devices shows, to sync with it.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Finds your other devices on this network so they can sync with each other.</string>
+	<string>Mangatan uses your local network to sync your devices, look up words in Hachidori and connect to extension, Hayai OCR and AnkiConnect servers. It can also share mined images and audio with AnkiMobile.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
@@ -15,8 +15,6 @@
 	<string>Mangatan needs access to your photo library to save and restore backups.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Mangatan needs permission to save exported images to your photo library.</string>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>Mangatan connects to extension, Hayai OCR, and AnkiConnect servers, and temporarily shares mined images and audio with AnkiMobile.</string>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>anki</string>

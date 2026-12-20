@@ -7,6 +7,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mangayomi/eval/model/m_bridge.dart';
 import 'package:mangayomi/modules/more/settings/dictionary/dictionary_settings_section.dart';
 import 'package:mangayomi/modules/more/settings/dictionary/dictionary_categories_screen.dart';
+import 'package:mangayomi/modules/more/settings/dictionary/hachidori_link_section.dart';
+import 'package:mangayomi/services/dictionary/dictionary_read_facade.dart';
 import 'package:mangayomi/modules/more/settings/dictionary/widgets/edit_text_dialog.dart';
 import 'package:mangayomi/modules/mining/reader_lookup_trigger.dart';
 import 'package:mangayomi/modules/mining/widgets/dictionary_lookup_history_sheet.dart';
@@ -162,7 +164,18 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
   @override
   void initState() {
     super.initState();
+    DictionaryReadFacade.instance.addListener(_onDictionaryLibraryChanged);
     _load();
+  }
+
+  void _onDictionaryLibraryChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    DictionaryReadFacade.instance.removeListener(_onDictionaryLibraryChanged);
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -1298,181 +1311,192 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
                 const _DictionarySettingsGroupMarker(
                   _DictionarySettingsGroup.dictionaries,
                 ),
-                const Divider(height: 24),
-                const _SectionHeader('Dictionaries'),
-                SwitchListTile(
-                  secondary: const Icon(Icons.sync),
-                  title: const Text('Update dictionaries automatically'),
-                  subtitle: Text(
-                    'Check every $_dictionaryAutoUpdateHours hours while the app is running',
-                  ),
-                  value: _dictionaryAutoUpdate,
-                  onChanged: (value) {
-                    setState(() => _dictionaryAutoUpdate = value);
-                    MiningPreferences.setDictionaryAutoUpdateEnabled(value);
-                  },
+                HachidoriDictionaryLibraryPanel(
+                  controller: DictionaryReadFacade.instance,
+                  localControls: const SizedBox.shrink(),
                 ),
-                if (_dictionaryAutoUpdate)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                    child: DropdownButtonFormField<int>(
-                      initialValue: _dictionaryAutoUpdateHours,
-                      decoration: const InputDecoration(
-                        labelText: 'Update check interval',
-                        prefixIcon: Icon(Icons.schedule),
+                if (!DictionaryReadFacade.instance.remoteEnabled) ...[
+                  const Divider(height: 24),
+                  const _SectionHeader('Dictionaries'),
+                  SwitchListTile(
+                    secondary: const Icon(Icons.sync),
+                    title: const Text('Update dictionaries automatically'),
+                    subtitle: Text(
+                      'Check every $_dictionaryAutoUpdateHours hours while the app is running',
+                    ),
+                    value: _dictionaryAutoUpdate,
+                    onChanged: (value) {
+                      setState(() => _dictionaryAutoUpdate = value);
+                      MiningPreferences.setDictionaryAutoUpdateEnabled(value);
+                    },
+                  ),
+                  if (_dictionaryAutoUpdate)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                      child: DropdownButtonFormField<int>(
+                        initialValue: _dictionaryAutoUpdateHours,
+                        decoration: const InputDecoration(
+                          labelText: 'Update check interval',
+                          prefixIcon: Icon(Icons.schedule),
+                        ),
+                        items: const [
+                          DropdownMenuItem(
+                            value: 6,
+                            child: Text('Every 6 hours'),
+                          ),
+                          DropdownMenuItem(
+                            value: 12,
+                            child: Text('Every 12 hours'),
+                          ),
+                          DropdownMenuItem(value: 24, child: Text('Daily')),
+                          DropdownMenuItem(
+                            value: 72,
+                            child: Text('Every 3 days'),
+                          ),
+                          DropdownMenuItem(value: 168, child: Text('Weekly')),
+                        ],
+                        onChanged: (value) {
+                          if (value == null) return;
+                          setState(() => _dictionaryAutoUpdateHours = value);
+                          MiningPreferences.setDictionaryAutoUpdateIntervalHours(
+                            value,
+                          );
+                        },
                       ),
-                      items: const [
-                        DropdownMenuItem(
-                          value: 6,
-                          child: Text('Every 6 hours'),
-                        ),
-                        DropdownMenuItem(
-                          value: 12,
-                          child: Text('Every 12 hours'),
-                        ),
-                        DropdownMenuItem(value: 24, child: Text('Daily')),
-                        DropdownMenuItem(
-                          value: 72,
-                          child: Text('Every 3 days'),
-                        ),
-                        DropdownMenuItem(value: 168, child: Text('Weekly')),
-                      ],
-                      onChanged: (value) {
-                        if (value == null) return;
-                        setState(() => _dictionaryAutoUpdateHours = value);
-                        MiningPreferences.setDictionaryAutoUpdateIntervalHours(
-                          value,
-                        );
-                      },
                     ),
-                  ),
-                ListTile(
-                  leading: const Icon(Icons.system_update_alt),
-                  title: const Text('Check for dictionary updates'),
-                  subtitle: const Text(
-                    'Uses update information embedded by compatible Yomitan dictionaries',
-                  ),
-                  trailing: _checkingDictionaryUpdates
-                      ? const SizedBox.square(
-                          dimension: 22,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.refresh),
-                  onTap: _checkingDictionaryUpdates
-                      ? null
-                      : _checkDictionaryUpdates,
-                ),
-                DictionaryZipDropTarget(
-                  enabled: !_importing,
-                  onImport: _importDictionaryPaths,
-                  child: ListTile(
-                    leading: const Icon(Icons.archive_outlined),
-                    title: const Text('Import Yomitan dictionary'),
+                  ListTile(
+                    leading: const Icon(Icons.system_update_alt),
+                    title: const Text('Check for dictionary updates'),
                     subtitle: const Text(
-                      'Select or drop Yomitan-format ZIP files',
+                      'Uses update information embedded by compatible Yomitan dictionaries',
                     ),
-                    trailing: _importing
+                    trailing: _checkingDictionaryUpdates
                         ? const SizedBox.square(
                             dimension: 22,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : const Icon(Icons.add),
-                    onTap: _importing ? null : _importDictionary,
+                        : const Icon(Icons.refresh),
+                    onTap: _checkingDictionaryUpdates
+                        ? null
+                        : _checkDictionaryUpdates,
                   ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                  child: DropdownButtonFormField<String>(
-                    initialValue: collapseMode,
-                    decoration: const InputDecoration(
-                      labelText: 'Dictionary collapse mode',
-                      prefixIcon: Icon(Icons.unfold_less),
+                  DictionaryZipDropTarget(
+                    enabled: !_importing,
+                    onImport: _importDictionaryPaths,
+                    child: ListTile(
+                      leading: const Icon(Icons.archive_outlined),
+                      title: const Text('Import Yomitan dictionary'),
+                      subtitle: const Text(
+                        'Select or drop Yomitan-format ZIP files',
+                      ),
+                      trailing: _importing
+                          ? const SizedBox.square(
+                              dimension: 22,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.add),
+                      onTap: _importing ? null : _importDictionary,
                     ),
-                    items: const [
-                      DropdownMenuItem(
-                        value: 'expand_all',
-                        child: Text('Expand all dictionaries'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'expand_first_available',
-                        child: Text('Expand first available dictionary'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'collapse_all',
-                        child: Text('Collapse all dictionaries'),
-                      ),
-                      DropdownMenuItem(value: 'custom', child: Text('Custom')),
-                    ],
-                    onChanged: (value) {
-                      if (value == null) return;
-                      _updateActiveProfile(
-                        _activeProfile.copyWith(dictionaryCollapseMode: value),
-                      );
-                    },
                   ),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.category_outlined),
-                  title: const Text('Dictionary categories'),
-                  subtitle: Text(_categorySummary),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: _editDictionaryCategories,
-                ),
-                if (_dictionaries.isEmpty)
-                  const ListTile(
-                    leading: Icon(Icons.menu_book_outlined),
-                    title: Text('No dictionaries installed'),
-                    subtitle: Text(
-                      'Import at least one term dictionary for native lookup.',
-                    ),
-                  )
-                else
-                  ReorderableListView.builder(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    buildDefaultDragHandles: false,
-                    itemCount: _dictionaries.length,
-                    onReorderItem: _reorderDictionaries,
-                    itemBuilder: (context, index) {
-                      final dictionary = _dictionaries[index];
-                      return _DictionaryListTile(
-                        key: ValueKey(dictionary.name),
-                        dictionary: dictionary,
-                        index: index,
-                        canMoveUp: index > 0,
-                        canMoveDown: index < _dictionaries.length - 1,
-                        enabled: _effectiveEnabledDictionaries.contains(
-                          dictionary.name,
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                    child: DropdownButtonFormField<String>(
+                      initialValue: collapseMode,
+                      decoration: const InputDecoration(
+                        labelText: 'Dictionary collapse mode',
+                        prefixIcon: Icon(Icons.unfold_less),
+                      ),
+                      items: const [
+                        DropdownMenuItem(
+                          value: 'expand_all',
+                          child: Text('Expand all dictionaries'),
                         ),
-                        displayMode: collapseMode == 'custom'
-                            ? _activeProfile.dictionaryDisplayModes[dictionary
-                                      .name] ??
-                                  'fallback'
-                            : null,
-                        onEnabledChanged: (enabled) =>
-                            _toggleDictionary(dictionary.name, enabled),
-                        onDisplayModeChanged: (mode) => _updateActiveProfile(
+                        DropdownMenuItem(
+                          value: 'expand_first_available',
+                          child: Text('Expand first available dictionary'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'collapse_all',
+                          child: Text('Collapse all dictionaries'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'custom',
+                          child: Text('Custom'),
+                        ),
+                      ],
+                      onChanged: (value) {
+                        if (value == null) return;
+                        _updateActiveProfile(
                           _activeProfile.copyWith(
-                            dictionaryDisplayModes: {
-                              ..._activeProfile.dictionaryDisplayModes,
-                              dictionary.name: mode,
-                            },
+                            dictionaryCollapseMode: value,
                           ),
-                        ),
-                        onMoveUp: () => _moveDictionary(index, -1),
-                        onMoveDown: () => _moveDictionary(index, 1),
-                        update: _dictionaryUpdates[dictionary.name],
-                        onRename: () => _renameDictionary(dictionary),
-                        onUpdate: () {
-                          final update = _dictionaryUpdates[dictionary.name];
-                          if (update != null) {
-                            _applyDictionaryUpdate(update);
-                          }
-                        },
-                        onDelete: () => _deleteDictionary(dictionary),
-                      );
-                    },
+                        );
+                      },
+                    ),
                   ),
+                  ListTile(
+                    leading: const Icon(Icons.category_outlined),
+                    title: const Text('Dictionary categories'),
+                    subtitle: Text(_categorySummary),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _editDictionaryCategories,
+                  ),
+                  if (_dictionaries.isEmpty)
+                    const ListTile(
+                      leading: Icon(Icons.menu_book_outlined),
+                      title: Text('No dictionaries installed'),
+                      subtitle: Text(
+                        'Import at least one term dictionary for native lookup.',
+                      ),
+                    )
+                  else
+                    ReorderableListView.builder(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      buildDefaultDragHandles: false,
+                      itemCount: _dictionaries.length,
+                      onReorderItem: _reorderDictionaries,
+                      itemBuilder: (context, index) {
+                        final dictionary = _dictionaries[index];
+                        return _DictionaryListTile(
+                          key: ValueKey(dictionary.name),
+                          dictionary: dictionary,
+                          index: index,
+                          canMoveUp: index > 0,
+                          canMoveDown: index < _dictionaries.length - 1,
+                          enabled: _effectiveEnabledDictionaries.contains(
+                            dictionary.name,
+                          ),
+                          displayMode: collapseMode == 'custom'
+                              ? _activeProfile.dictionaryDisplayModes[dictionary
+                                        .name] ??
+                                    'fallback'
+                              : null,
+                          onEnabledChanged: (enabled) =>
+                              _toggleDictionary(dictionary.name, enabled),
+                          onDisplayModeChanged: (mode) => _updateActiveProfile(
+                            _activeProfile.copyWith(
+                              dictionaryDisplayModes: {
+                                ..._activeProfile.dictionaryDisplayModes,
+                                dictionary.name: mode,
+                              },
+                            ),
+                          ),
+                          onMoveUp: () => _moveDictionary(index, -1),
+                          onMoveDown: () => _moveDictionary(index, 1),
+                          update: _dictionaryUpdates[dictionary.name],
+                          onRename: () => _renameDictionary(dictionary),
+                          onUpdate: () {
+                            final update = _dictionaryUpdates[dictionary.name];
+                            if (update != null) {
+                              _applyDictionaryUpdate(update);
+                            }
+                          },
+                          onDelete: () => _deleteDictionary(dictionary),
+                        );
+                      },
+                    ),
+                ],
                 const _DictionarySettingsGroupMarker(
                   _DictionarySettingsGroup.popup,
                 ),

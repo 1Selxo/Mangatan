@@ -5,6 +5,8 @@ import 'package:go_router/go_router.dart';
 import 'package:mangayomi/modules/mining/widgets/dictionary_lookup_popup.dart';
 import 'package:mangayomi/modules/mining/widgets/hoshi_dictionary_popup.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
+import 'package:mangayomi/services/dictionary/dictionary_read_facade.dart';
+import 'package:mangayomi/services/hachidori/hachidori_models.dart';
 import 'package:mangayomi/services/hoshidicts/dictionary_storage.dart';
 import 'package:mangayomi/services/mining/anki_markers.dart';
 import 'package:mangayomi/services/mining/mining_models.dart';
@@ -36,13 +38,20 @@ class _DictionaryLookupScreenState extends State<DictionaryLookupScreen> {
       HoshiDictionaryNavigationState.empty;
 
   static Future<DictionaryLookupData> _loadDefaultData() async {
+    final library = DictionaryReadFacade.instance;
+    await library.initialize();
+    final shared = library.remoteEnabled;
     final values = await Future.wait<dynamic>([
-      DictionaryStorage.instance.installed(),
+      if (shared)
+        Future.value(const <InstalledDictionary>[])
+      else
+        DictionaryStorage.instance.installed(),
       MiningPreferences.getDictionaryPopupPreferences(),
       MiningPreferences.getAnkiProfile(),
     ]);
     return DictionaryLookupData(
       dictionaries: values[0] as List<InstalledDictionary>,
+      sharedLibrary: shared ? library.clientState : null,
       preferences: values[1] as DictionaryPopupPreferences,
       ankiProfile: values[2] as AnkiMiningProfile,
     );
@@ -55,10 +64,20 @@ class _DictionaryLookupScreenState extends State<DictionaryLookupScreen> {
   void initState() {
     super.initState();
     _data = _loadData();
+    DictionaryReadFacade.instance.addListener(_onLibraryChanged);
+  }
+
+  void _onLibraryChanged() {
+    if (widget.dataLoader != null || !mounted) return;
+    setState(() {
+      _lookupRevision++;
+      _data = _loadData();
+    });
   }
 
   @override
   void dispose() {
+    DictionaryReadFacade.instance.removeListener(_onLibraryChanged);
     _debounce?.cancel();
     _controller.dispose();
     _focusNode.dispose();
@@ -152,9 +171,22 @@ class _DictionaryLookupScreenState extends State<DictionaryLookupScreen> {
                         }
 
                         final data = snapshot.data!;
-                        if (!data.dictionaries.any(
-                          (dictionary) => dictionary.hasTerms,
-                        )) {
+                        final shared = data.sharedLibrary;
+                        if (shared != null && !shared.ready) {
+                          return _DictionaryMessage(
+                            icon: Icons.cloud_outlined,
+                            title: 'Hachidori',
+                            description:
+                                shared.error ??
+                                'Connecting to the shared library…',
+                            actionLabel: l10n.manage_dictionaries,
+                            onAction: _openDictionarySettings,
+                          );
+                        }
+                        if (shared == null &&
+                            !data.dictionaries.any(
+                              (dictionary) => dictionary.hasTerms,
+                            )) {
                           return _DictionaryMessage(
                             icon: Icons.menu_book_outlined,
                             title: l10n.no_dictionaries_title,
@@ -167,7 +199,10 @@ class _DictionaryLookupScreenState extends State<DictionaryLookupScreen> {
                         return Column(
                           children: [
                             _DictionaryContextBar(
-                              dictionaryCount: data.dictionaries.length,
+                              dictionaryCount:
+                                  shared?.dictionaries.length ??
+                                  data.dictionaries.length,
+                              shared: shared != null,
                               ankiProfile: data.ankiProfile,
                               navigation: _navigation,
                               onBack: _popupController.goBack,
@@ -303,6 +338,7 @@ class _DictionarySearchField extends StatelessWidget {
 class _DictionaryContextBar extends StatelessWidget {
   const _DictionaryContextBar({
     required this.dictionaryCount,
+    required this.shared,
     required this.ankiProfile,
     required this.navigation,
     required this.onBack,
@@ -310,6 +346,7 @@ class _DictionaryContextBar extends StatelessWidget {
   });
 
   final int dictionaryCount;
+  final bool shared;
   final AnkiMiningProfile ankiProfile;
   final HoshiDictionaryNavigationState navigation;
   final VoidCallback onBack;
@@ -328,6 +365,7 @@ class _DictionaryContextBar extends StatelessWidget {
             child: Text.rich(
               TextSpan(
                 children: [
+                  if (shared) const TextSpan(text: 'Hachidori  •  '),
                   TextSpan(text: l10n.dictionary_count(dictionaryCount)),
                   if (ankiProfile.ankiEnabled) ...[
                     const TextSpan(text: '  •  '),
@@ -420,11 +458,13 @@ class _DictionaryMessage extends StatelessWidget {
 class DictionaryLookupData {
   const DictionaryLookupData({
     required this.dictionaries,
+    this.sharedLibrary,
     required this.preferences,
     required this.ankiProfile,
   });
 
   final List<InstalledDictionary> dictionaries;
+  final HachidoriClientState? sharedLibrary;
   final DictionaryPopupPreferences preferences;
   final AnkiMiningProfile ankiProfile;
 }

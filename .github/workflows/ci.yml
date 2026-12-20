@@ -137,6 +137,7 @@ jobs:
         uses: actions/checkout@v4.4.0
         with:
           persist-credentials: false
+          submodules: recursive
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2.23.0
@@ -178,6 +179,7 @@ jobs:
         uses: actions/checkout@v4.4.0
         with:
           persist-credentials: false
+          submodules: recursive
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2.23.0
@@ -224,12 +226,13 @@ jobs:
 
   build-ios:
     name: Build (iOS debug)
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - name: Checkout
         uses: actions/checkout@v4.4.0
         with:
           persist-credentials: false
+          submodules: recursive
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2.23.0
@@ -243,14 +246,25 @@ jobs:
           toolchain: stable
           targets: aarch64-apple-ios,x86_64-apple-ios
 
+      - name: Setup Java toolchain
+        uses: actions/setup-java@v4.9.1
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Setup cmake
+        uses: jwlawson/actions-setup-cmake@v2
+        with:
+          cmake-version: "3.31.6"
+
       - name: Install flutter_rust_bridge_codegen
         run: cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked
 
-      - name: Select Xcode 16.4
-        run: sudo xcode-select --switch /Applications/Xcode_16.4.app || true
-
       - name: Install dependencies
         run: flutter pub get
+
+      - name: Prepare on-device Mihon bridge
+        run: tool/prepare_embedded_mihon_ios.sh
 
       - name: Build debug iOS
         run: flutter build ios --debug --no-codesign
@@ -269,6 +283,7 @@ jobs:
         uses: actions/checkout@v4.4.0
         with:
           persist-credentials: false
+          submodules: recursive
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2.23.0
@@ -302,12 +317,20 @@ jobs:
 
   build-windows:
     name: Build (Windows debug)
-    runs-on: windows-latest
+    runs-on: windows-2022
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGOKIT_CACHE_ROOT: 'C:\ck'
+      CARGOKIT_VERBOSE: 1
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      CMAKE_TOOLCHAIN_FILE: 'C:\ck\libarchive-windows.cmake'
+      PUB_CACHE: 'C:\pub-cache'
     steps:
       - name: Checkout
         uses: actions/checkout@v4.4.0
         with:
           persist-credentials: false
+          submodules: recursive
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2.23.0
@@ -320,13 +343,45 @@ jobs:
         with:
           toolchain: stable
 
-      - name: Install flutter_rust_bridge_codegen
-        run: cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked
+      - name: Copy workspace to short path
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath 'C:\m') {
+            Remove-Item -LiteralPath 'C:\m' -Recurse -Force
+          }
+          robocopy "$env:GITHUB_WORKSPACE" 'C:\m' /MIR /XD .git .dart_tool | Out-Host
+          if ($LASTEXITCODE -le 7) {
+            exit 0
+          }
+          exit $LASTEXITCODE
 
       - name: Install dependencies
+        working-directory: C:\m
         run: flutter pub get
 
+      - name: Prebuild Windows Rust library
+        working-directory: C:\m
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:CARGOKIT_CACHE_ROOT | Out-Null
+          Set-Content `
+            -LiteralPath $env:CMAKE_TOOLCHAIN_FILE `
+            -Value 'set(POSIX_REGEX_LIB LIBC CACHE STRING "" FORCE)'
+
+          $sourceDir = (Resolve-Path '.').Path.Replace('\', '/')
+          $sourceBytes = [Text.Encoding]::UTF8.GetBytes($sourceDir)
+          $hashBytes = [Security.Cryptography.MD5]::HashData($sourceBytes)
+          $projectHash = [Convert]::ToHexString($hashBytes).ToLowerInvariant()
+          $targetDir = Join-Path $env:CARGOKIT_CACHE_ROOT $projectHash.Substring(0, 8)
+
+          rustup run stable cargo build `
+            --manifest-path rust/Cargo.toml `
+            --package rust_lib_mangayomi `
+            --target x86_64-pc-windows-msvc `
+            --target-dir $targetDir
+
       - name: Build debug Windows
+        working-directory: C:\m
         run: flutter build windows --debug
 
       - name: Upload Windows debug artifact
@@ -343,12 +398,13 @@ jobs:
         uses: actions/checkout@v4.4.0
         with:
           persist-credentials: false
+          submodules: recursive
 
       - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            webkit2gtk-4.1 clang cmake ninja-build pkg-config \
+            libwebkit2gtk-4.1-dev clang cmake ninja-build pkg-config patch \
             libgtk-3-dev mpv libmpv-dev dpkg-dev \
             libblkid-dev liblzma-dev libjpeg-dev \
             libpng-dev libavif-dev libsecret-1-dev

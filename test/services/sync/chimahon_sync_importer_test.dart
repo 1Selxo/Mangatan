@@ -26,7 +26,9 @@ import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupMa
 import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupMihon.pb.dart';
 import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupNovel.pb.dart';
 import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupSource.pb.dart';
+import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupSourceNovel.pb.dart';
 import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupTracking.pb.dart';
+import 'package:mangayomi/services/sync/chimahon_sync_codec.dart';
 import 'package:mangayomi/services/sync/chimahon_sync_importer.dart';
 import 'package:mangayomi/services/sync/chimahon_backup_semantic_diff.dart';
 import 'package:mangayomi/services/sync/chimahon_sync_merger.dart';
@@ -1796,6 +1798,70 @@ void main() {
       );
     },
   );
+
+  test('a Chimahon local favorite appears once and keeps its bookmark across syncs', () {
+    const importer = ChimahonSyncImporter();
+    const codec = ChimahonSyncCodec();
+    final backup = BackupMihon(
+      backupNovels: [
+        BackupNovel(
+          title: 'Imported book',
+          author: 'Writer',
+          categoryIds: ['reading'],
+          chapterIndex: 4,
+          progress: 0.75,
+          lastModified: Int64(100),
+        ),
+      ],
+      backupNovelCategories: [
+        BackupNovelCategory(id: 'reading', name: 'Reading'),
+      ],
+    );
+    final localRow = BackupSourceNovel(
+      source: Int64(-1501),
+      url: 'local://book-folder',
+      title: 'Imported book',
+      author: 'Writer',
+    ).writeToBuffer();
+    backup.unknownFields.mergeLengthDelimitedField(702, localRow);
+    final bytes = codec.encode(
+      backup,
+      format: ChimahonSyncWireFormat.gzipProtobuf,
+    );
+    final remote = codec.decode(bytes).backup;
+
+    final first = importer.apply(database: database, backup: remote);
+    expect(first.novelsUpdated, 1);
+    final parent = database.mangas.where().findAllSync().single;
+    expect(parent.itemType, ItemType.novel);
+    expect(parent.favorite, isTrue);
+    expect(parent.name, 'Imported book');
+    expect(parent.categories, [
+      database.categorys.where().findAllSync().single.id,
+    ]);
+    final bookmark = database.epubBookProgress.where().findAllSync().single;
+    expect(bookmark.mangaId, parent.id);
+    expect(bookmark.chapterIndex, 4);
+    expect(bookmark.progress, 0.75);
+    expect(bookmark.archivePath, isEmpty);
+
+    final merged = const ChimahonSyncMerger().merge(
+      local: _exportProjection(database),
+      remote: remote,
+      remoteWinsProjectionTies: true,
+    );
+    expect(
+      merged.unknownFields.getField(702)!.lengthDelimited.single,
+      localRow,
+    );
+    final repeat = importer.apply(database: database, backup: merged);
+    expect(repeat.novelsUpdated, 0);
+    expect(database.mangas.where().findAllSync().single.id, parent.id);
+    expect(
+      database.epubBookProgress.where().findAllSync().single.id,
+      bookmark.id,
+    );
+  });
 
   test(
     'materializes remote novels idempotently and keeps wire-only statistics',

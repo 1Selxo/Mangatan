@@ -228,13 +228,17 @@ void main() {
     expect(report.safeToUpload, isTrue);
   });
 
-  // Chimahon 2.4 exports favorites from novel extensions as backupNovels too,
-  // alongside a backupSourceNovels (702) entry. They cannot become EPUB books.
-  test('web-novel favorites are not materialized as missing EPUBs', () {
+  test('source favorites distinguish imported EPUBs from web novels', () {
     BackupNovel book(String title) =>
         BackupNovel(id: title, title: title, author: 'Writer');
     final backup =
-        BackupMihon(backupNovels: [book('Web serial'), book('EPUB book')])
+        BackupMihon(
+            backupNovels: [
+              book('Web serial'),
+              book('EPUB book'),
+              book('Legacy EPUB'),
+            ],
+          )
           ..unknownFields.mergeLengthDelimitedField(
             702,
             BackupSourceNovel(
@@ -244,12 +248,43 @@ void main() {
               author: 'Writer',
             ).writeToBuffer(),
           )
+          ..unknownFields.mergeLengthDelimitedField(
+            702,
+            BackupSourceNovel(
+              source: Int64(-1501),
+              url: 'local://book-id',
+              title: 'EPUB book',
+              author: 'Writer',
+            ).writeToBuffer(),
+          )
           // An unreadable entry identifies nothing.
           ..unknownFields.mergeLengthDelimitedField(702, [10, 200]);
 
-    expect(chimahonEpubLibraryNovels(backup).map((novel) => novel.title), [
+    final bytes = backup.writeToBuffer();
+    final decoded = BackupMihon.fromBuffer(bytes);
+    expect(chimahonEpubLibraryNovels(decoded).map((novel) => novel.title), [
       'EPUB book',
+      'Legacy EPUB',
     ]);
-    expect(backup.backupNovels, hasLength(2));
+    expect(decoded.writeToBuffer(), bytes);
+  });
+
+  test('an extension copy cannot hide a local EPUB with the same identity', () {
+    final backup = BackupMihon(
+      backupNovels: [BackupNovel(title: 'Book', author: 'Writer')],
+    );
+    for (final source in [-1501, 42]) {
+      backup.unknownFields.mergeLengthDelimitedField(
+        702,
+        BackupSourceNovel(
+          source: Int64(source),
+          url: source == -1501 ? 'local://book' : '/book',
+          title: 'Book',
+          author: 'Writer',
+        ).writeToBuffer(),
+      );
+    }
+
+    expect(chimahonEpubLibraryNovels(backup).single.title, 'Book');
   });
 }

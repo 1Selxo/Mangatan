@@ -6,6 +6,7 @@ import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupMi
 import 'package:mangayomi/services/sync/chimahon_local_chapter_policy.dart';
 import 'package:mangayomi/services/sync/chimahon_local_revision.dart';
 import 'package:mangayomi/services/sync/chimahon_media_sync_selection.dart';
+import 'package:mangayomi/services/sync/chimahon_novel_materializer.dart';
 import 'package:mangayomi/services/sync/chimahon_sync_importer.dart';
 
 /// Immutable preflight for an explicit, authoritative Chimahon download.
@@ -34,7 +35,9 @@ class ChimahonDownloadPlan {
                  .where((anime) => !anime.hasFavorite() || anime.favorite)
                  .length
            : 0,
-       remoteNovels = selection.novels ? backup.backupNovels.length : 0,
+       remoteNovels = selection.novels
+           ? chimahonEpubLibraryNovels(backup).length
+           : 0,
        estimatedMangaRemovals = _estimatedRemovals(
          selection: selection,
          backup: backup,
@@ -66,7 +69,10 @@ class ChimahonDownloadPlan {
   final ChimahonLocalRevision localRevision;
   final int remoteMangaFavorites;
   final int remoteAnimeFavorites;
+
+  /// Books the importer can display, including ones awaiting their EPUB.
   final int remoteNovels;
+
   final int estimatedMangaRemovals;
   final int estimatedAnimeRemovals;
   final int deviceLocalRowsRetained;
@@ -82,7 +88,12 @@ class ChimahonDownloadPlan {
       if (selection.anime)
         'Anime: $remoteAnimeFavorites remote, '
             '$estimatedAnimeRemovals projected removal(s)',
-      if (selection.novels) 'Novels: $remoteNovels remote',
+      if (selection.novels)
+        remoteNovels == backup.backupNovels.length
+            ? 'Novels: $remoteNovels remote'
+            : 'Mangatan can show $remoteNovels of ${backup.backupNovels.length} '
+                  'titles in the novel library. Chimahon extension titles stay '
+                  'in the sync data.',
     ];
     return [
       'Download only will make the enabled Chimahon scopes authoritative.',

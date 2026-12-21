@@ -76,11 +76,17 @@ are never used as identity.
 
 ## Novel file limitation
 
-Neither Chimahon's `BackupNovel` wire model nor `Chimahon_sync.proto.gz`
-contains EPUB bytes. Sync transfers novel metadata and progress, not books.
-Mangatan therefore materializes a remote-only novel as a visible placeholder;
-Chimahon likewise shows a Mangatan-only novel as missing its EPUB. Importing a
-matching EPUB adopts the retained identity, categories, and progress.
+Chimahon sync transfers novel metadata, categories and reading progress.
+The EPUB file travels separately. When a book is missing on this device,
+Mangatan shows it in the novel library with a **Missing EPUB** badge.
+Importing the matching EPUB connects it to the saved bookmark and categories.
+
+Chimahon 2.4 includes imported books among the favorites in
+`backupSourceNovels` (field 702). Mangatan recognizes the reserved local
+source ID `-1501` and keeps the corresponding `backupNovels` entries visible,
+even when an extension lists the same title and author. Titles available
+only through Chimahon extensions remain in the sync data. The download
+preview distinguishes these from books that can appear in the library.
 
 Full EPUB transfer uses Mangatan's separate provider-neutral
 manifest/blob protocol, documented in

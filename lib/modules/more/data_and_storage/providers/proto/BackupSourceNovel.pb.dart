@@ -17,7 +17,7 @@ import 'package:protobuf/protobuf.dart' as $pb;
 
 export 'package:protobuf/protobuf.dart' show GeneratedMessageGenericExtensions;
 
-/// Chimahon 2.4 favorites from novel extensions (BackupMihon field 702).
+/// Chimahon 2.4 database favorites, including local EPUBs (BackupMihon field 702).
 /// Mangatan only reads their identity; the field itself stays an unmodelled
 /// pass-through on the wire, so only the fields read here are declared.
 class BackupSourceNovel extends $pb.GeneratedMessage {

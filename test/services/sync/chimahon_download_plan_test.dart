@@ -6,6 +6,7 @@ import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupAn
 import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupManga.pb.dart';
 import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupMihon.pb.dart';
 import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupNovel.pb.dart';
+import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupSourceNovel.pb.dart';
 import 'package:mangayomi/services/sync/chimahon_download_plan.dart';
 import 'package:mangayomi/services/sync/chimahon_media_sync_selection.dart';
 
@@ -71,6 +72,32 @@ void main() {
     expect(plan.deviceLocalRowsRetained, 1);
     expect(plan.confirmationSummary, contains('Manga: 0 remote'));
     expect(plan.confirmationSummary, contains('enabled scope with 0'));
+  });
+
+  test('preview counts imported books and explains extension-only entries', () {
+    final backup = BackupMihon(
+      backupNovels: [
+        BackupNovel(title: 'Book'),
+        BackupNovel(title: 'Web serial'),
+      ],
+    );
+    for (final (source, title) in [(-1501, 'Book'), (42, 'Web serial')]) {
+      backup.unknownFields.mergeLengthDelimitedField(
+        702,
+        BackupSourceNovel(source: Int64(source), title: title).writeToBuffer(),
+      );
+    }
+
+    final plan = ChimahonDownloadPlan(
+      backup: backup,
+      selection: const ChimahonMediaSyncSelection(),
+      localProjection: BackupMihon(),
+      localMangas: const [],
+      localChapters: const [],
+    );
+    expect(plan.remoteNovels, 1);
+    expect(plan.confirmationSummary, contains('1 of 2 titles'));
+    expect(plan.backup.backupNovels, hasLength(2));
   });
 
   test('preview revision rejects a changed local projection', () {

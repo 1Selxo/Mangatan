@@ -20,38 +20,49 @@ const chimahonMissingEpubGuidance =
 /// `BackupMihon.backupSourceNovels`, which Mangatan carries but does not model.
 const _chimahonSourceNovelsTag = 702;
 
+/// Chimahon's Novel.LOCAL_SOURCE_ID, reserved for imported books.
+const _chimahonLocalNovelSourceId = -1501;
+
 /// The novels in [backup] that can become Mangatan EPUB books.
 ///
-/// Chimahon 2.4 also exports favorites from its novel extensions as
-/// `backupNovels` rows, alongside a `backupSourceNovels` entry for the same
-/// book. Mangatan has no source for them, so materializing one would leave a
-/// "Missing EPUB" entry that no file can satisfy. They still travel on the
-/// wire unchanged; only the local library projection skips them.
+/// Chimahon also writes a source record for every database favorite, including
+/// local EPUBs. Only exclude titles identified exclusively as extension books.
+/// The original source records stay intact for the next sync.
 Iterable<BackupNovel> chimahonEpubLibraryNovels(BackupMihon backup) {
-  final sourceNovelIds = <String>{};
+  final extensionIds = <String>{};
+  final localIds = <String>{};
   final encoded =
-      backup.unknownFields.getField(_chimahonSourceNovelsTag)?.lengthDelimited ??
+      backup.unknownFields
+          .getField(_chimahonSourceNovelsTag)
+          ?.lengthDelimited ??
       const <List<int>>[];
   for (final bytes in encoded) {
     try {
       final novel = BackupSourceNovel.fromBuffer(bytes);
+      if (!novel.hasSource()) continue;
       final id = ChimahonNovelIdentity.stableIdOrNull(
         title: novel.title,
         author: novel.hasAuthor() ? novel.author : null,
       );
-      if (id != null) sourceNovelIds.add(id);
+      if (id == null) continue;
+      if (novel.source.toInt() == _chimahonLocalNovelSourceId) {
+        localIds.add(id);
+      } else {
+        extensionIds.add(id);
+      }
     } on InvalidProtocolBufferException {
       // An unreadable entry cannot identify a book; keep the novel visible.
     }
   }
-  if (sourceNovelIds.isEmpty) return backup.backupNovels;
+  extensionIds.removeAll(localIds);
+  if (extensionIds.isEmpty) return backup.backupNovels;
   return backup.backupNovels.where((novel) {
     final id = ChimahonNovelIdentity.stableIdOrNull(
       title: novel.title,
       author: novel.author,
       fallbackId: novel.id,
     );
-    return id == null || !sourceNovelIds.contains(id);
+    return id == null || !extensionIds.contains(id);
   });
 }
 

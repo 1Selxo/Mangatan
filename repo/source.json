@@ -14,21 +14,28 @@
       "bundleIdentifier": "com.selxo.mangatan",
       "developerName": "Mangatan contributors",
       "subtitle": "Read manga, novels, and watch anime",
-      "version": "1.3.4",
-      "versionDate": "2026-12-20T20:11:15Z",
-      "versionDescription": "Mangatan 1.3.4 (build 226)\n\nJimaku subtitles\n\nWhen an anime and a live-action series share a title, Mangatan now downloads matching SRT tracks from both. For example, open *Hana Yori Dango* S01E01 and use Search Jimaku to find the anime subtitles and both versions of the live-action subtitles. Choose the track that matches your video in the subtitle menu.\n\n\u2022 Multiple matches get [Anime] or [Live action] labels. Files with the same name stay separate, including in offline downloads.\n\u2022 Mangatan checks the season when it can identify one, including Japanese drama filenames such as \"\u82b1\u3088\u308a\u7537\u5b50\uff12nd \uff0301.srt\".\n\u2022 If a subtitle download fails, the other successful tracks remain available.\n\nSubtitle appearance and lookup\n\n\u2022 Open Settings \u2192 Player \u2192 Subtitles & Jimaku to adjust font weight from 100 to 900, set shadow thickness or turn off automatic outlines and set the thickness yourself.\n\u2022 In Subtitle regex, preview changes as you remove speaker names, music symbols and bracketed text, combine lines or enter a custom pattern.\n\u2022 Desktop subtitles sit closer to the bottom of the video. Moving the pointer to a word for lookup keeps the subtitles in place and the playback controls out of the way.\n\nOpen local videos\n\nOpen MP4, MKV and other supported files from your file manager. You can use subtitles and word lookup without adding the video to your library or watch history. Visit Settings \u2192 Player \u2192 Default video player for setup instructions or follow the [guide for your device](https://github.com/1Selxo/Mangatan/blob/v1.3.4/docs/default-video-player.md).\n\nAppearance\n\nThe [Komikku](https://github.com/komikku-app/komikku) layout and color themes now extend across phone, tablet and desktop views. The theme picker keeps your saved color choice. Library covers, chapter lists, navigation and settings adapt to the available space.\n",
-      "downloadURL": "https://github.com/1Selxo/Mangatan/releases/download/v1.3.4/Mangatan-v1.3.4-build.226-c19ca30-ios.ipa",
+      "version": "1.3.5",
+      "versionDate": "2026-12-21T19:18:34Z",
+      "versionDescription": "Mangatan 1.3.5 (build 227)\n\nWatch with two subtitle tracks\n\nKeep your primary subtitles at the bottom of the video and show a translation at the top. Open Secondary subtitles in the player to choose another text track or import a subtitle file.\n\nTurn on Only on hover to hide the second track until you move the pointer over it. On a touchscreen, press and hold the subtitle area to reveal it.\n\nJimaku searches now include ASS, SSA and WebVTT alongside SRT. Downloads keep the correct file extension when two tracks share a name.\n\nNovels and dictionary lookups\n\n\u2022 Fixed a sync issue that could leave the novel list empty when Chimahon listed imported EPUBs in both novel lists.\n\u2022 On supported LNReader sources that offer a whole book without individual chapters, select Download EPUB on the book\u2019s details page.\n\u2022 EPUB covers keep their proportions when you resize the reader. Paged layouts also keep the current illustration in view.\n\u2022 Improved stability when scanning text inside a dictionary popup to look up another word.\n\nShare logs with a bug report\n\nOpen Settings \u2192 About \u2192 Share logs to create \"Mangatan-logs.txt\" with recent app activity, errors, available stack traces, the app version and device details. You can share the file even when log saving is off.\n\nIf a problem closes the app, turn on Save logs across restarts before reproducing it. Reopen Mangatan and use Share logs to include the end of the previous session. Review the file before posting it publicly.\n",
+      "downloadURL": "https://github.com/1Selxo/Mangatan/releases/download/v1.3.5/Mangatan-v1.3.5-build.227-8411e04-ios.ipa",
       "localizedDescription": "Mangatan is an open-source Flutter app for reading manga and novels, watching anime, and language learning.",
       "iconURL": "https://raw.githubusercontent.com/1Selxo/Mangatan/refs/heads/main/repo/images/icons/icon_default.webp",
       "tintColor": "EF4444",
       "category": "entertainment",
-      "size": 139757890,
+      "size": 139797191,
       "screenshotURLs": [
         "https://raw.githubusercontent.com/1Selxo/Mangatan/refs/heads/main/repo/images/screenshots/image_0_default.webp",
         "https://raw.githubusercontent.com/1Selxo/Mangatan/refs/heads/main/repo/images/screenshots/image_1_default.webp",
         "https://raw.githubusercontent.com/1Selxo/Mangatan/refs/heads/main/repo/images/screenshots/image_2_default.webp"
       ],
       "versions": [
+        {
+          "version": "1.3.5",
+          "date": "2026-12-21T19:18:34Z",
+          "localizedDescription": "Mangatan 1.3.5 (build 227)\n\nWatch with two subtitle tracks\n\nKeep your primary subtitles at the bottom of the video and show a translation at the top. Open Secondary subtitles in the player to choose another text track or import a subtitle file.\n\nTurn on Only on hover to hide the second track until you move the pointer over it. On a touchscreen, press and hold the subtitle area to reveal it.\n\nJimaku searches now include ASS, SSA and WebVTT alongside SRT. Downloads keep the correct file extension when two tracks share a name.\n\nNovels and dictionary lookups\n\n\u2022 Fixed a sync issue that could leave the novel list empty when Chimahon listed imported EPUBs in both novel lists.\n\u2022 On supported LNReader sources that offer a whole book without individual chapters, select Download EPUB on the book\u2019s details page.\n\u2022 EPUB covers keep their proportions when you resize the reader. Paged layouts also keep the current illustration in view.\n\u2022 Improved stability when scanning text inside a dictionary popup to look up another word.\n\nShare logs with a bug report\n\nOpen Settings \u2192 About \u2192 Share logs to create \"Mangatan-logs.txt\" with recent app activity, errors, available stack traces, the app version and device details. You can share the file even when log saving is off.\n\nIf a problem closes the app, turn on Save logs across restarts before reproducing it. Reopen Mangatan and use Share logs to include the end of the previous session. Review the file before posting it publicly.\n",
+          "downloadURL": "https://github.com/1Selxo/Mangatan/releases/download/v1.3.5/Mangatan-v1.3.5-build.227-8411e04-ios.ipa",
+          "size": 139797191
+        },
         {
           "version": "1.3.4",
           "date": "2026-12-20T20:11:15Z",
@@ -182,13 +189,6 @@
           "localizedDescription": "What's changed\r\n\r\nSubtitle appearance\r\n\u2022 Added adjustable subtitle textbox background opacity; the previous appearance remains the default.\r\n\u2022 Added font-weight, outline-thickness, shadow-thickness, shadow-blur, and shadow-offset controls with live preview.\r\n\r\nSubtitle browsing\r\n\u2022 Reworked the video subtitle list to behave more like Memento, including active-cue tracking, search, delay-aware timestamps, and more direct seeking.\r\n\r\nDictionaries and upstream\r\n\u2022 Updated HoshiDicts integration and generated bindings.\r\n\u2022 Rebased the fork onto Mangayomi v0.8.5 while retaining Mangatan's iOS and language-learning features.\r\n\r\nReliability and packaging\r\n\u2022 Repaired stale Riverpod, Isar, localization, and plugin outputs left by the upstream rebase.\r\n\u2022 Restored reader, local archive, extension, and platform integrations affected by the rebase.\r\n\u2022 Fixed iOS embedded-Mihon tests and packaging while preserving lazy OpenJDK loading.\r\n\u2022 Aligned Flutter, Rust bridge, Windows, CocoaPods, and dependency versions for reproducible release builds.\r\n\u2022 Restored reliable Windows native builds with short build paths and an explicit Rust prebuild.\r\n\r\nRelease builds\r\n\u2022 iOS sideload IPA\r\n\u2022 macOS arm64 DMG\r\n\u2022 Windows installer and portable ZIP\r\n\u2022 Linux x86_64 archive\r\n\u2022 SHA-256 checksum manifests\r\n\r\nVersion 1.2.5, build 177.\r\n\r\nFull changelog: https://github.com/1Selxo/Mangatan/compare/v1.2.3...v1.2.5",
           "downloadURL": "https://github.com/1Selxo/Mangatan/releases/download/v1.2.6/Mangatan-v1.2.6-build.178-044cbc7-ios.ipa",
           "size": 170987472
-        },
-        {
-          "version": "1.2.5",
-          "date": "2026-08-17T20:51:00Z",
-          "localizedDescription": "What's changed\n\nSubtitle appearance\n\u2022 Added adjustable subtitle textbox background opacity; the previous appearance remains the default.\n\u2022 Added font-weight, outline-thickness, shadow-thickness, shadow-blur, and shadow-offset controls with live preview.\n\nSubtitle browsing\n\u2022 Reworked the video subtitle list to behave more like Memento, including active-cue tracking, search, delay-aware timestamps, and more direct seeking.\n\nDictionaries and upstream\n\u2022 Updated HoshiDicts integration and generated bindings.\n\u2022 Rebased the fork onto Mangayomi v0.8.5 while retaining Mangatan's iOS and language-learning features.\n\nReliability and packaging\n\u2022 Repaired stale Riverpod, Isar, localization, and plugin outputs left by the upstream rebase.\n\u2022 Restored reader, local archive, extension, and platform integrations affected by the rebase.\n\u2022 Fixed iOS embedded-Mihon tests and packaging while preserving lazy OpenJDK loading.\n\u2022 Aligned Flutter, Rust bridge, Windows, CocoaPods, and dependency versions for reproducible release builds.\n\u2022 Restored reliable Windows native builds with short build paths and an explicit Rust prebuild.\n\nRelease builds\n\u2022 iOS sideload IPA\n\u2022 macOS arm64 DMG\n\u2022 Windows installer and portable ZIP\n\u2022 Linux x86_64 archive\n\u2022 SHA-256 checksum manifests\n\nVersion 1.2.5, build 177.\n\nFull changelog: https://github.com/1Selxo/Mangatan/compare/v1.2.3...v1.2.5",
-          "downloadURL": "https://github.com/1Selxo/Mangatan/releases/download/v1.2.5/Mangatan-v1.2.5-build.177-c399014-ios.ipa",
-          "size": 170960475
         }
       ],
       "appPermissions": {
@@ -529,6 +529,17 @@
       "imageURL": "https://raw.githubusercontent.com/1Selxo/Mangatan/refs/heads/main/repo/images/news/update_default.webp",
       "notify": true,
       "url": "https://github.com/1Selxo/Mangatan/releases/tag/v1.3.4"
+    },
+    {
+      "appID": "com.selxo.mangatan",
+      "title": "1.3.5 - 21 Dec",
+      "identifier": "release-1.3.5",
+      "caption": "Update for Mangatan now available!",
+      "date": "2026-12-21T19:18:34Z",
+      "tintColor": "EF4444",
+      "imageURL": "https://raw.githubusercontent.com/1Selxo/Mangatan/refs/heads/main/repo/images/news/update_default.webp",
+      "notify": true,
+      "url": "https://github.com/1Selxo/Mangatan/releases/tag/v1.3.5"
     }
   ]
 }

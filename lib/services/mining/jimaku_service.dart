@@ -216,7 +216,7 @@ class JimakuSubtitleService {
         var name = base;
         var index = 2;
         while (!names.add(name.toLowerCase())) {
-          name = '${p.withoutExtension(base)} (${index++}).srt';
+          name = '${p.withoutExtension(base)} (${index++})${p.extension(base)}';
         }
         files.add(file.withName(name));
       }
@@ -235,7 +235,7 @@ class JimakuSubtitleService {
       entryId: entry.id,
       episode: guess.episode,
     );
-    final matched = episodeFiles.matchedSrtFiles(
+    final matched = episodeFiles.matchedSubtitleFiles(
       guess,
       episodeFiltered: guess.episode != null,
       movie: entry.isMovie,
@@ -245,7 +245,7 @@ class JimakuSubtitleService {
     }
     final allFiles = await getFiles(apiKey: apiKey, entryId: entry.id);
     return _distinctJimakuFilesByUrl(
-      allFiles.matchedSrtFiles(guess, episodeFiltered: false),
+      allFiles.matchedSubtitleFiles(guess, episodeFiltered: false),
     );
   }
 
@@ -388,14 +388,20 @@ List<JimakuEntry> selectJimakuEntries(List<JimakuEntry> entries, String title) {
   return [best];
 }
 
+const _jimakuSubtitleExtensions = {'.srt', '.ass', '.ssa', '.vtt'};
+
 extension JimakuFileMatcher on List<JimakuFile> {
-  List<JimakuFile> matchedSrtFiles(
+  List<JimakuFile> matchedSubtitleFiles(
     JimakuMediaGuess guess, {
     required bool episodeFiltered,
     bool movie = false,
   }) {
-    final result = where((file) => file.name.toLowerCase().endsWith('.srt'))
-        .where((file) {
+    final result =
+        where(
+          (file) => _jimakuSubtitleExtensions.contains(
+            p.extension(file.name).toLowerCase(),
+          ),
+        ).where((file) {
           final parsed = guessJimakuMedia(file.name);
           final parsedSeason = parsed?.season;
           final seasonMatches =
@@ -409,8 +415,7 @@ extension JimakuFileMatcher on List<JimakuFile> {
           }
           return parsed?.matchesEpisode(guess.episode!) == true ||
               (episodeFiltered && parsed?.hasEpisodeCandidates != true);
-        })
-        .toList();
+        }).toList();
     result.sort((a, b) {
       final score = _fileScore(b, guess).compareTo(_fileScore(a, guess));
       return score == 0 ? a.name.compareTo(b.name) : score;

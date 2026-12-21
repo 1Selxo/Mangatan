@@ -1734,7 +1734,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       if (files.isEmpty) {
         if (showFeedback) {
           botToast(
-            'No matching SRT Jimaku subtitles found for ${guess.displayName}',
+            'No matching Jimaku subtitles found for ${guess.displayName}',
             second: 4,
           );
         }

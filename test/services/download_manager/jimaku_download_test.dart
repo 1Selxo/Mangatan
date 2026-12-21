@@ -100,6 +100,9 @@ void main() {
             if (query.containsKey('episode')) return json([]);
             return json([
               {'name': 'S01E01.srt', 'url': 'https://jimaku.cc/drama.srt'},
+              {'name': 'S01E01.ASS', 'url': 'https://jimaku.cc/first.ass'},
+              {'name': 'S01E01.ASS', 'url': 'https://jimaku.cc/second.ass'},
+              {'name': 'S01E01.zip', 'url': 'https://jimaku.cc/pack.zip'},
               {
                 'name': '花より男子１st ＃01 (resynced).srt',
                 'url': 'https://jimaku.cc/resync.srt',
@@ -142,6 +145,8 @@ void main() {
         {
           '[Anime] S01E01.srt': '/anime.srt',
           '[Live action] S01E01.srt': '/drama.srt',
+          '[Live action] S01E01.ASS': '/first.ass',
+          '[Live action] S01E01 (2).ASS': '/second.ass',
           '[Live action] 花より男子１st ＃01 (resynced).srt': '/resync.srt',
         },
       );

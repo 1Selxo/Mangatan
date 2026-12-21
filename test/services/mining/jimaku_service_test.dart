@@ -151,11 +151,11 @@ void main() {
     ];
     const guess = JimakuMediaGuess(title: 'Show');
     expect(
-      files.matchedSrtFiles(guess, episodeFiltered: false).single.name,
+      files.matchedSubtitleFiles(guess, episodeFiltered: false).single.name,
       'Show.srt',
     );
     expect(
-      files.matchedSrtFiles(guess, episodeFiltered: false, movie: true),
+      files.matchedSubtitleFiles(guess, episodeFiltered: false, movie: true),
       hasLength(3),
     );
   });
@@ -235,7 +235,7 @@ void main() {
     expect(parsed?.episode, 279);
     expect(parsed?.episodeCandidates, containsAll(<int>{51, 279}));
     expect(
-      files.matchedSrtFiles(
+      files.matchedSubtitleFiles(
         const JimakuMediaGuess(title: 'One Piece', episode: 51),
         episodeFiltered: false,
       ),
@@ -243,31 +243,29 @@ void main() {
     );
   });
 
-  test('filters exactly like Chimahon by accepting SRT only', () {
+  test('accepts supported text tracks and rejects archives and mismatched episodes', () {
     final files = [
-      JimakuFile(
-        url: Uri.parse('https://jimaku.cc/files/episode-1.srt'),
-        name: 'Psycho-Pass Episode 1.srt',
-        size: 10,
-        lastModified: '',
-      ),
-      JimakuFile(
-        url: Uri.parse('https://jimaku.cc/files/episode-1.ass'),
-        name: 'Psycho-Pass Episode 1.ass',
-        size: 10,
-        lastModified: '',
-      ),
+      for (final name in [
+        'S01E01.srt',
+        'S01E01.ASS',
+        'S01E01.sSa',
+        'S01E01.vtt',
+        'S01E01.ass.zip',
+        'S01E01.mkv',
+        'S01E01.ass.bak',
+        'S01E02.ass',
+        'S02E01.ssa',
+      ])
+        JimakuFile(url: Uri.file(name), name: name, size: 10, lastModified: ''),
     ];
 
+    final matches = files.matchedSubtitleFiles(
+      const JimakuMediaGuess(title: 'Show', season: 1, episode: 1),
+      episodeFiltered: true,
+    );
     expect(
-      files
-          .matchedSrtFiles(
-            const JimakuMediaGuess(title: 'Psycho-Pass', episode: 1),
-            episodeFiltered: true,
-          )
-          .single
-          .name,
-      endsWith('.srt'),
+      matches.map((file) => file.name),
+      unorderedEquals(['S01E01.srt', 'S01E01.ASS', 'S01E01.sSa', 'S01E01.vtt']),
     );
   });
 
@@ -339,7 +337,7 @@ void main() {
     expect(files, hasLength(1));
   });
 
-  test('downloads every matched Chimahon SRT file', () async {
+  test('downloads matching subtitles with their original extensions', () async {
     final requested = <String>[];
     final service = JimakuSubtitleService(
       client: MockClient((request) async {
@@ -357,8 +355,8 @@ void main() {
         lastModified: '',
       ),
       JimakuFile(
-        url: Uri.parse('https://jimaku.cc/files/episode-b.srt'),
-        name: 'episode-b.srt',
+        url: Uri.parse('https://jimaku.cc/files/episode-b.ass'),
+        name: 'episode-b.ass',
         size: 20,
         lastModified: '',
       ),
@@ -370,8 +368,8 @@ void main() {
       outputDirectory: directory,
     );
 
-    expect(requested, ['episode-a.srt', 'episode-b.srt']);
+    expect(requested, ['episode-a.srt', 'episode-b.ass']);
     expect(await downloaded[0].readAsString(), 'subtitle:episode-a.srt');
-    expect(await downloaded[1].readAsString(), 'subtitle:episode-b.srt');
+    expect(await downloaded[1].readAsString(), 'subtitle:episode-b.ass');
   });
 }

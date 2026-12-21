@@ -41,6 +41,7 @@ import 'package:mangayomi/modules/anime/utils/audio_track_label.dart';
 import 'package:mangayomi/modules/anime/utils/playback_error_report.dart';
 import 'package:mangayomi/modules/anime/utils/player_lifecycle.dart';
 import 'package:mangayomi/modules/anime/utils/playback_media.dart';
+import 'package:mangayomi/modules/anime/utils/secondary_subtitles.dart';
 import 'package:mangayomi/modules/anime/utils/subtitle_track_support.dart';
 import 'package:mangayomi/modules/anime/utils/video_stream_preference.dart';
 import 'package:mangayomi/modules/anime/utils/video_track_from_video.dart';
@@ -51,6 +52,7 @@ import 'package:mangayomi/modules/anime/widgets/jimaku_subtitle_dialog.dart';
 import 'package:mangayomi/modules/library/providers/local_archive.dart';
 import 'package:mangayomi/modules/reader_common/widgets/btn_chapter_list_dialog.dart';
 import 'package:mangayomi/modules/anime/widgets/mobile.dart';
+import 'package:mangayomi/modules/anime/widgets/secondary_subtitle_picker.dart';
 import 'package:mangayomi/modules/anime/widgets/subtitle_view.dart';
 import 'package:mangayomi/modules/anime/widgets/subtitle_setting_widget.dart';
 import 'package:mangayomi/modules/anime/widgets/subtitle_regex_panel.dart';
@@ -410,6 +412,8 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
         if (audioChannel == AudioChannel.reverseStereo)
           "af": audioChannel.mpvName,
         "sub-visibility": "no",
+        "secondary-sub-visibility": "no",
+        "secondary-sid": "no",
       },
       observeProperties: {
         "user-data/aniyomi/show_text": generated.mpv_format.MPV_FORMAT_NODE,
@@ -500,6 +504,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   bool _initSubtitleAndAudio = true;
   bool _includeSubtitles = false;
   bool _bitmapSubtitleActive = false;
+  SecondarySubtitles? _secondarySubtitles;
   bool _jimakuAutoLoadAttempted = false;
   bool _jimakuLoading = false;
   final List<SubtitleTrack> _jimakuSubtitleTracks = [];
@@ -1062,6 +1067,8 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   }
 
   Future<void> _setSubtitleTrack(SubtitleTrack track) async {
+    await _secondarySubtitles?.beforePrimaryChange(track);
+    if (!mounted || _routeExitInProgress) return;
     await _player.setSubtitleTrack(track);
     _activeJimakuSubtitlePath = _jimakuSubtitlePathFor(track);
     _activateSubtitleCuesForTrack(track);
@@ -1112,10 +1119,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
 
   void _updateSubtitleHistory(List<String> lines) {
     if (_hasParsedSubtitleTrack) return;
-    final text = lines
-        .map((line) => line.trim())
-        .where((line) => line.isNotEmpty)
-        .join('\n');
+    final text = primarySubtitleText(lines);
     if (text.isEmpty) {
       _lastSubtitleHistoryText = '';
       return;
@@ -1252,11 +1256,11 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     final platform = _player.platform;
     if (platform is! NativePlayer) return selectedAudio;
 
-    final aid = await _nativeAudioProperty(platform, 'aid');
+    final aid = await _nativeTrackProperty(platform, 'aid');
     final explicitlySelected = _audioTrackForNativeId(aid);
     if (explicitlySelected != null) return explicitlySelected;
 
-    final activeId = await _nativeAudioProperty(
+    final activeId = await _nativeTrackProperty(
       platform,
       'current-tracks/audio/id',
     );
@@ -1274,8 +1278,8 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     if (platform is! NativePlayer) return selected;
 
     final activeId =
-        await _nativeAudioProperty(platform, 'current-tracks/sub/id') ??
-        await _nativeAudioProperty(platform, 'sid');
+        await _nativeTrackProperty(platform, 'current-tracks/sub/id') ??
+        await _nativeTrackProperty(platform, 'sid');
     if (activeId == null ||
         activeId == 'auto' ||
         activeId == 'no' ||
@@ -1294,7 +1298,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
 
     final platform = _player.platform;
     if (platform is! NativePlayer) return false;
-    final aid = await _nativeAudioProperty(platform, 'aid');
+    final aid = await _nativeTrackProperty(platform, 'aid');
     if (aid != null && aid != 'auto' && aid != '-1') return true;
 
     final preferredLanguage =
@@ -1307,7 +1311,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         audioTrackLanguagesMatch(activeAudio.language, preferredLanguage);
   }
 
-  Future<String?> _nativeAudioProperty(
+  Future<String?> _nativeTrackProperty(
     NativePlayer platform,
     String property,
   ) async {
@@ -1323,7 +1327,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     final platform = _player.platform;
     if (platform is! NativePlayer) return null;
 
-    final alang = await _nativeAudioProperty(platform, 'alang');
+    final alang = await _nativeTrackProperty(platform, 'alang');
     for (final language in alang?.split(',') ?? const <String>[]) {
       final value = language.trim();
       if (value.isNotEmpty && value != 'auto') return value;
@@ -1356,6 +1360,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   }
 
   Future<void> _initializeSubtitleAndAudio() async {
+    final generation = _mediaGeneration;
     final restoredJimaku = await _restoreJimakuSubtitles();
     if (!mounted) return;
     if (_subtitlePreference == 'off') {
@@ -1384,6 +1389,18 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
             : SubtitleTrack.data(file, title: label, language: language);
         await _setSubtitleTrack(track);
       } catch (_) {}
+    }
+    if (!mounted || generation != _mediaGeneration) return;
+    try {
+      await _secondarySubtitles?.restore(
+        _availableSubtitleTracks(),
+        primary: _player.state.track.subtitle,
+      );
+    } catch (error) {
+      AppLogger.log(
+        'Could not restore secondary subtitles: $error',
+        logLevel: LogLevel.warning,
+      );
     }
     if (_firstVid.audios?.isNotEmpty ?? false) {
       try {
@@ -2015,6 +2032,10 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     _currentPositionSub = _player.stream.position.listen(
       _unifiedPositionHandler,
     );
+    final platform = _player.platform;
+    if (platform is NativePlayer) {
+      _secondarySubtitles = SecondarySubtitles(platform, _profile);
+    }
     _subtitleTextSub = _player.stream.subtitle.listen(_updateSubtitleHistory);
     _selectedTrackSub = _player.stream.track.listen((_) {
       _syncNativeSubtitlePaintSoon();
@@ -2135,6 +2156,8 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     _lastStablePosition = start;
     _resetAudioFallbackState(resetRequestedLanguage: true);
     try {
+      await _secondarySubtitles?.resetForMedia();
+      if (!mounted || generation != _mediaGeneration) return;
       await _player.open(
         playbackMedia(
           prefs.videoTrack!.id,
@@ -2397,6 +2420,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   @override
   void dispose() {
     _mediaGeneration++;
+    _secondarySubtitles?.dispose();
     SubtitleRegexFilterState.options.removeListener(_subtitleFiltersChanged);
     _stall?.cancel();
     _watchStopwatch.stop();
@@ -2592,6 +2616,10 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     final resumePlayback = _player.state.playing;
     await _player.pause();
     final activeSubtitle = await _activeSubtitleTrack();
+    final platform = _player.platform;
+    final primaryId = platform is NativePlayer
+        ? await _nativeTrackProperty(platform, 'current-tracks/sub/id')
+        : null;
     if (!context.mounted) return;
     await customDraggableTabBar(
       tabs: [
@@ -2606,6 +2634,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
           context,
           (value) => hasSubtitleTrack = value,
           activeSubtitle: activeSubtitle,
+          primaryId: primaryId ?? activeSubtitle.id,
           onSearchJimaku: () => openJimaku = true,
         ),
         _videoAudios(context),
@@ -2646,7 +2675,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
                 FontSettingWidget(hasSubtitleTrack: hasSubtitleTrack),
                 ColorSettingWidget(hasSubtitleTrack: hasSubtitleTrack),
                 SubtitleFilterSettingWidget(
-                  sample: _player.state.subtitle.join('\n'),
+                  sample: primarySubtitleText(_player.state.subtitle),
                 ),
               ],
               context: context,
@@ -2670,42 +2699,34 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     }
   }
 
+  List<SubtitleTrack> _availableSubtitleTracks() {
+    final tracks = _player.state.tracks.subtitle.toSet();
+    for (final video in widget.videos) {
+      for (final sub in video.subtitles ?? const <vid.Track>[]) {
+        final file = sub.file;
+        if (file == null || file.isEmpty) continue;
+        final language = sub.language ?? sub.label;
+        tracks.add(
+          file.startsWith('http') || file.startsWith('file')
+              ? SubtitleTrack.uri(file, title: sub.label, language: language)
+              : SubtitleTrack.data(file, title: sub.label, language: language),
+        );
+      }
+    }
+    return tracks.toList();
+  }
+
   Widget _videoSubtitle(
     BuildContext context,
     Function(bool) hasSubtitleTrack, {
     required SubtitleTrack activeSubtitle,
+    required String primaryId,
     required VoidCallback onSearchJimaku,
   }) {
-    List<VideoPrefs> videoSubtitle = _player.state.tracks.subtitle
-        .toList()
-        .map((e) => VideoPrefs(isLocal: true, subtitle: e))
+    final tracks = _availableSubtitleTracks();
+    var videoSubtitle = tracks
+        .map((track) => VideoPrefs(subtitle: track))
         .toList();
-
-    List<String> subs = [];
-    if (widget.videos.isNotEmpty) {
-      for (var video in widget.videos) {
-        for (var sub in video.subtitles ?? []) {
-          if (!subs.contains(sub.file)) {
-            final file = sub.file!;
-            final label = sub.label;
-            final language = sub.language ?? label;
-            videoSubtitle.add(
-              VideoPrefs(
-                isLocal: widget.isLocal,
-                subtitle: (file.startsWith("http") || file.startsWith("file"))
-                    ? SubtitleTrack.uri(file, title: label, language: language)
-                    : SubtitleTrack.data(
-                        file,
-                        title: label,
-                        language: language,
-                      ),
-              ),
-            );
-            subs.add(sub.file!);
-          }
-        }
-      }
-    }
     final subtitle = activeSubtitle;
     final subtitleOff = subtitle.id == 'no' || subtitle.id == 'auto';
     final activeTitle =
@@ -2751,13 +2772,29 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       padding: const EdgeInsets.symmetric(vertical: 15, horizontal: 12),
       child: Column(
         children: [
+          if (_secondarySubtitles case final secondary?) ...[
+            SecondarySubtitlePicker(
+              subtitles: secondary,
+              tracks: tracks,
+              primary: activeSubtitle,
+              primaryId: primaryId,
+              pickFile: () async {
+                final file = await FilePicker.pickFile(
+                  linuxOptions: const LinuxOptions(lockParentWindow: true),
+                );
+                if (file?.path == null) return null;
+                return SubtitleTrack.uri(file!.path!, title: file.name);
+              },
+            ),
+            const SettingsSectionLabel('Primary subtitles'),
+          ],
           Row(
             children: [
               Expanded(child: Text(context.l10n.subtitle_delay_text)),
               TextButton.icon(
                 onPressed: () => showSubtitleRegexPanel(
                   context,
-                  sample: _player.state.subtitle.join('\n'),
+                  sample: primarySubtitleText(_player.state.subtitle),
                 ),
                 icon: const Icon(Icons.code),
                 label: const Text('REGEX'),
@@ -3670,6 +3707,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     final enableAutoSkip = ref.read(enableAutoSkipStateProvider);
     final aniSkipTimeoutLength = ref.read(aniSkipTimeoutLengthStateProvider);
     final skipIntroLength = ref.read(defaultSkipIntroLengthStateProvider);
+    final subtitleStyle = subtileTextStyle(ref);
     return LayoutBuilder(
       builder: (context, constraints) {
         final viewport = (
@@ -3700,7 +3738,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
                 Video(
                   subtitleViewConfiguration: SubtitleViewConfiguration(
                     visible: false,
-                    style: subtileTextStyle(ref),
+                    style: subtitleStyle,
                   ),
                   fit: fit,
                   key: _key,
@@ -3751,6 +3789,23 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
                 )
               else
                 const SizedBox.expand(),
+              if (_videoTextureVisible && _secondarySubtitles != null)
+                Positioned.fill(
+                  child: ListenableBuilder(
+                    listenable: _secondarySubtitles!,
+                    builder: (context, _) {
+                      final secondary = _secondarySubtitles!;
+                      if (secondary.selected == null) {
+                        return const SizedBox.shrink();
+                      }
+                      return SecondarySubtitleOverlay(
+                        text: secondary.text,
+                        style: subtitleStyle,
+                        onlyOnHover: secondary.onlyOnHover,
+                      );
+                    },
+                  ),
+                ),
               Stack(
                 alignment: AlignmentDirectional.center,
                 children: [
@@ -3837,7 +3892,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
                   },
                   onRegex: () => showSubtitleRegexPanel(
                     context,
-                    sample: _player.state.subtitle.join('\n'),
+                    sample: primarySubtitleText(_player.state.subtitle),
                   ),
                   onDismiss: () => setState(() => _showSubtitleList = false),
                 ),

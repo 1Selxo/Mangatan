@@ -15,6 +15,7 @@ import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/modules/anime/providers/state_provider.dart';
+import 'package:mangayomi/modules/anime/utils/secondary_subtitles.dart';
 import 'package:mangayomi/modules/anime/utils/subtitle_track_support.dart';
 import 'package:mangayomi/modules/mining/widgets/dictionary_lookup_popup.dart';
 import 'package:mangayomi/modules/mining/widgets/dictionary_popup_aim.dart';
@@ -49,7 +50,6 @@ class CustomSubtitleView extends ConsumerStatefulWidget {
 }
 
 class _CustomSubtitleViewState extends ConsumerState<CustomSubtitleView> {
-  late List<String> subtitle = widget.controller.player.state.subtitle;
   late TextStyle style = widget.configuration.style;
   late TextAlign textAlign = widget.configuration.textAlign;
   late EdgeInsets padding = widget.configuration.padding;
@@ -73,7 +73,7 @@ class _CustomSubtitleViewState extends ConsumerState<CustomSubtitleView> {
 
   /// The cue last received from the player, to tell a new cue from the same
   /// one emitted again (mpv repeats it, on pause among other times).
-  String? _lastCueText;
+  late String _lastCueText;
 
   /// Bumped for every hover lookup opened, so a superseded one neither
   /// dismisses its successor's popup nor resumes playback under it.
@@ -96,22 +96,17 @@ class _CustomSubtitleViewState extends ConsumerState<CustomSubtitleView> {
   StreamSubscription<Track>? _trackSubscription;
   Timer? _nativeSubtitlePaintTimer;
 
-  static const kTextScaleFactorReferenceWidth = 1920.0;
-  static const kTextScaleFactorReferenceHeight = 1080.0;
-
   @override
   void initState() {
     super.initState();
     SubtitleRegexFilterState.options.addListener(_filtersChanged);
     unawaited(SubtitleRegexFilterState.initialize());
     _syncNativeSubtitlePaintSoon();
+    _lastCueText = primarySubtitleText(widget.controller.player.state.subtitle);
     _subtitleSubscription = widget.controller.player.stream.subtitle.listen((
       value,
     ) {
-      final text = value
-          .map((line) => line.trim())
-          .where((line) => line.isNotEmpty)
-          .join('\n');
+      final text = primarySubtitleText(value);
       // The same cue again: nothing changed, and dismissing here would close
       // the popup the hover just opened and resume playback it paused.
       if (text == _lastCueText) return;
@@ -120,10 +115,7 @@ class _CustomSubtitleViewState extends ConsumerState<CustomSubtitleView> {
       _hoverPrefetches.clear();
       _lookupProfile = null;
       _glyphBoxes = null;
-      setState(() {
-        subtitle = value;
-        _clearHighlight();
-      });
+      setState(_clearHighlight);
       _dismissHoverLookup(resume: true);
     });
     _trackSubscription = widget.controller.player.stream.track.listen((_) {
@@ -566,7 +558,6 @@ class _CustomSubtitleViewState extends ConsumerState<CustomSubtitleView> {
 
   @override
   Widget build(BuildContext context) {
-    subtitle = widget.controller.player.state.subtitle;
     style = widget.configuration.style;
     textAlign = widget.configuration.textAlign;
     // Keep the text under the pointer and the popup on its original anchor
@@ -576,18 +567,10 @@ class _CustomSubtitleViewState extends ConsumerState<CustomSubtitleView> {
     }
     return LayoutBuilder(
       builder: (context, constraints) {
-        final nr = constraints.maxWidth * constraints.maxHeight;
-        const dr =
-            kTextScaleFactorReferenceWidth * kTextScaleFactorReferenceHeight;
-        final textScaleFactor = sqrt((nr / dr).clamp(0.0, 1.0));
         final textScaler =
-            widget.configuration.textScaler ??
-            TextScaler.linear(textScaleFactor);
+            widget.configuration.textScaler ?? _subtitleTextScaler(constraints);
         final subtitleText = applySubtitleRegexFilters(
-          [
-            for (final line in subtitle)
-              if (line.trim().isNotEmpty) line.trim(),
-          ].join('\n'),
+          _lastCueText,
           SubtitleRegexFilterState.options.value,
         );
         final rawSubtitleStyle = widget.paintSubtitle
@@ -890,9 +873,123 @@ final _lookupBoundaryPattern = RegExp(
 
 bool _isLookupBoundary(String value) => _lookupBoundaryPattern.hasMatch(value);
 
+TextScaler _subtitleTextScaler(BoxConstraints constraints) {
+  final area = constraints.maxWidth * constraints.maxHeight;
+  return TextScaler.linear(sqrt((area / (1920 * 1080)).clamp(0.0, 1.0)));
+}
+
+/// The top cue has its own hit area, independent of the primary subtitle's
+/// dictionary gestures. Keep the area in the tree even between cues.
+class SecondarySubtitleOverlay extends StatefulWidget {
+  const SecondarySubtitleOverlay({
+    super.key,
+    required this.text,
+    required this.style,
+    required this.onlyOnHover,
+  });
+
+  final String text;
+  final TextStyle style;
+  final bool onlyOnHover;
+
+  @override
+  State<SecondarySubtitleOverlay> createState() =>
+      _SecondarySubtitleOverlayState();
+}
+
+class _SecondarySubtitleOverlayState extends State<SecondarySubtitleOverlay> {
+  bool _hovered = false;
+  int? _touch;
+
+  @override
+  void didUpdateWidget(SecondarySubtitleOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.onlyOnHover) {
+      _hovered = false;
+      _touch = null;
+    }
+  }
+
+  void _release(PointerEvent event) {
+    if (_touch == event.pointer) setState(() => _touch = null);
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final visible = !widget.onlyOnHover || _hovered || _touch != null;
+      // A press to read the translation must not also trigger the mobile
+      // player's long-press speed shortcut. Let desktop clicks pass through.
+      final mobile =
+          defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS;
+      final cue = IgnorePointer(
+        child: Opacity(
+          opacity: visible ? 1 : 0,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minWidth: constraints.maxWidth * 0.6,
+              minHeight: 48,
+            ),
+            child: Align(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: _CrispSubtitleText(
+                text: widget.text,
+                style: widget.style,
+                textAlign: TextAlign.center,
+                textScaler: _subtitleTextScaler(constraints),
+                outlineColor: _subtitleOutlineColor(widget.style),
+                outlineWidth: _subtitleOutlineWidth(widget.style),
+                highlightStart: -1,
+                highlightEnd: -1,
+              ),
+            ),
+          ),
+        ),
+      );
+      return SafeArea(
+        bottom: false,
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              min(64, constraints.maxHeight * 0.15),
+              16,
+              0,
+            ),
+            child: !widget.onlyOnHover
+                ? cue
+                : MouseRegion(
+                    opaque: mobile,
+                    hitTestBehavior: HitTestBehavior.translucent,
+                    onEnter: (_) => setState(() => _hovered = true),
+                    onExit: (_) => setState(() => _hovered = false),
+                    child: Listener(
+                      behavior: mobile
+                          ? HitTestBehavior.opaque
+                          : HitTestBehavior.translucent,
+                      onPointerDown: (event) {
+                        if (event.kind == ui.PointerDeviceKind.touch) {
+                          setState(() => _touch = event.pointer);
+                        }
+                      },
+                      onPointerUp: _release,
+                      onPointerCancel: _release,
+                      child: cue,
+                    ),
+                  ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
 class _CrispSubtitleText extends StatelessWidget {
   const _CrispSubtitleText({
-    required this.textKey,
+    this.textKey,
     required this.text,
     required this.style,
     required this.textAlign,
@@ -903,7 +1000,7 @@ class _CrispSubtitleText extends StatelessWidget {
     required this.highlightEnd,
   });
 
-  final GlobalKey textKey;
+  final GlobalKey? textKey;
   final String text;
   final TextStyle style;
   final TextAlign textAlign;

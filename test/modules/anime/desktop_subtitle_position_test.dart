@@ -19,7 +19,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 class _Player extends PlatformPlayer {
   _Player() : super(configuration: const PlayerConfiguration()) {
     state = const PlayerState(
-      subtitle: ['今日の天気'],
+      subtitle: ['今日の天気', 'Today’s weather'],
       duration: Duration(minutes: 25),
     );
   }
@@ -52,6 +52,7 @@ void main() {
       );
       await tester.pump();
       expect(find.text('今日の天気', findRichText: true), findsWidgets);
+      expect(find.textContaining('weather', findRichText: true), findsNothing);
       await SubtitleRegexFilterState.set(
         const SubtitleRegexFilterOptions(
           customRegexEnabled: true,

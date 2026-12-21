@@ -11,6 +11,7 @@ import 'package:mangayomi/modules/anime/anime_player_view.dart';
 import 'package:mangayomi/modules/anime/providers/anime_player_controller_provider.dart';
 import 'package:mangayomi/modules/anime/providers/state_provider.dart';
 import 'package:mangayomi/modules/anime/utils/player_keyboard_listener.dart';
+import 'package:mangayomi/modules/anime/utils/secondary_subtitles.dart';
 import 'package:mangayomi/modules/anime/widgets/custom_seekbar.dart';
 import 'package:mangayomi/modules/anime/widgets/subtitle_view.dart';
 import 'package:mangayomi/services/mining/dictionary_profile.dart';
@@ -156,9 +157,8 @@ class _DesktopControllerWidgetState
     // the subtitle's separate MouseRegion cancels the pending reveal.
     if (!visible &&
         widget.subtitleMiningContextBuilder != null &&
-        widget.videoController.player.state.subtitle.any(
-          (line) => line.trim().isNotEmpty,
-        )) {
+        primarySubtitleText(widget.videoController.player.state.subtitle)
+            .isNotEmpty) {
       _timer = Timer(const Duration(milliseconds: 180), _showControls);
     } else {
       _showControls();

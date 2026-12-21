@@ -341,6 +341,63 @@ void main() {
     expect(document, contains('xlink:href="data:image/png;base64,'));
   });
 
+  test('fits standalone SVG covers without changing inline artwork', () {
+    for (final layout in EpubReadingLayout.values) {
+      final document = buildTtsuEpubDocument(
+        html: '''
+          <section data-mangatan-spine-index="0">
+            <div><svg id="cover" width="100%" height="100%"
+                viewBox="0 0 507 751" preserveAspectRatio="none">
+              <image width="507" height="751" xlink:href="../images/cover.png"/>
+            </svg></div>
+          </section>
+          <section data-mangatan-spine-index="1">
+            <p>Text <svg id="inline" viewBox="0 0 10 5" preserveAspectRatio="none">
+              <image href="../images/cover.png"/>
+            </svg> text</p>
+            <div><svg id="aligned" viewBox="0 0 500 750" preserveAspectRatio="xMinYMin meet">
+              <image href="../images/cover.png"/>
+            </svg></div>
+          </section>
+          <section data-mangatan-spine-index="2">
+            <svg id="bare" viewBox="0 0 507 751" preserveAspectRatio="none">
+              <image href="../images/cover.png"/>
+            </svg>
+          </section>
+        ''',
+        book: book,
+        title: 'fixture',
+        backgroundColor: '#292832',
+        textColor: '#ffffff',
+        fontSize: 18,
+        lineHeight: 1.6,
+        padding: 7,
+        textAlign: 'left',
+        initialProgress: 0,
+        tapToScroll: true,
+        chapterHref: 'OEBPS/text/titlepage.xhtml',
+        layout: layout,
+      );
+
+      final reader = html_parser.parse(document);
+      final cover = reader.querySelector('#cover')!;
+      expect(cover.attributes['viewBox'], '0 0 507 751');
+      expect(cover.attributes['preserveAspectRatio'], 'xMidYMid meet');
+      expect(cover.outerHtml, contains('xlink:href="data:image/png;base64,'));
+      final bare = reader.querySelector('#bare')!;
+      expect(bare.attributes['data-mangatan-full-page-candidate'], 'true');
+      expect(bare.attributes['preserveAspectRatio'], 'xMidYMid meet');
+      expect(
+        reader.querySelector('#inline')!.attributes['preserveAspectRatio'],
+        'none',
+      );
+      expect(
+        reader.querySelector('#aligned')!.attributes['preserveAspectRatio'],
+        'xMinYMin meet',
+      );
+    }
+  });
+
   test('generates middle-click dictionary lookup handling', () {
     final document = buildTtsuEpubDocument(
       html: '<p>辞書</p>',
@@ -654,6 +711,14 @@ void main() {
       contains('background: rgba(160, 160, 160, .4) !important'),
     );
     expect(document, contains('const classifyFullPageMedia = () =>'));
+    expect(
+      document,
+      contains('media === candidate ? null : media.parentElement'),
+    );
+    expect(
+      document,
+      contains('sectionStart(visibleMediaPage, rawPageContext())'),
+    );
     expect(document, contains('if (!pageMode) return'));
     expect(document, contains("width >= 300 || height >= 300"));
     expect(document, contains('break-before: column !important'));
@@ -666,9 +731,13 @@ void main() {
       document,
       contains("wrapper.classList.add('mangatan-full-page-media-wrapper')"),
     );
+    // The resize handler also measures pages. Check the initial load sequence.
+    final loading = document.substring(document.indexOf('const imagesReady ='));
+    final classify = loading.indexOf('.then(() => classifyFullPageMedia())');
+    expect(classify, greaterThanOrEqualTo(0));
     expect(
-      document.indexOf('.then(() => classifyFullPageMedia())'),
-      lessThan(document.indexOf('measuredPageMax = measureLastContentPage()')),
+      loading.indexOf('measuredPageMax = measureLastContentPage()'),
+      greaterThan(classify),
     );
   });
 

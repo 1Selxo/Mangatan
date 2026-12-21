@@ -1505,6 +1505,7 @@ String buildTtsuEpubDocument({
       box-sizing: border-box !important;
       width: calc(100vw - ${padding * 2}vh) !important;
       height: calc(100vh - ${padding * 2}vh) !important;
+      max-height: none !important;
       margin: 0 !important;
       padding: 0 !important;
       overflow: hidden !important;
@@ -1625,6 +1626,8 @@ String buildTtsuEpubDocument({
       const content = document.getElementById('reader-content');
       const action = document.getElementById('dictionary-action');
       let progressFrame = 0;
+      let resizeTimer = 0;
+      let visibleMediaPage = null;
       let selected = null;
       let ready = false;
       let activeLookup = null;
@@ -1966,7 +1969,17 @@ String buildTtsuEpubDocument({
         const max = Math.max(0, root.scrollHeight - window.innerHeight);
         return { offset: root.scrollTop || window.scrollY || 0, max, ...location };
       };
-      const report = () => { progressFrame = 0; call('readerProgress', metrics()); };
+      const report = () => {
+        progressFrame = 0;
+        // A resize reflows the columns before the event fires. Remember which
+        // full-page image was visible while the layout was still stable.
+        if (pageMode && !resizeTimer) {
+          visibleMediaPage = document.elementFromPoint(
+            window.innerWidth / 2, window.innerHeight / 2,
+          )?.closest('.mangatan-full-page-media');
+        }
+        call('readerProgress', metrics());
+      };
       const queueReport = () => { if (!progressFrame) progressFrame = requestAnimationFrame(report); };
       const fraction = () => calculateProgress();
       const setOffset = (value, behavior = 'auto') => {
@@ -2628,7 +2641,6 @@ String buildTtsuEpubDocument({
 
       window.addEventListener('scroll', queueReport, { passive: true });
       scrollElement().addEventListener('scroll', queueReport, { passive: true });
-      let resizeTimer = 0;
       let resizedBeforeReady = false;
       window.addEventListener('resize', () => {
         // Before the book is ready its position is still being restored:
@@ -2641,7 +2653,17 @@ String buildTtsuEpubDocument({
         }
         const savedFraction = fraction();
         clearTimeout(resizeTimer);
-        resizeTimer = setTimeout(() => restoreProgress(savedFraction), 80);
+        resizeTimer = setTimeout(() => {
+          resizeTimer = 0;
+          if (visibleMediaPage?.isConnected) {
+            measuredPageMax = measureLastContentPage();
+            // After shrinking, the old scroll offset can exceed the new
+            // last page. Use the actual offset to locate the image.
+            jumpToAbsolute(sectionStart(visibleMediaPage, rawPageContext()));
+          } else {
+            restoreProgress(savedFraction);
+          }
+        }, 80);
       }, { passive: true });
       document.addEventListener('selectionchange', () => setTimeout(updateSelection, 0));
       document.addEventListener('mouseup', () => setTimeout(updateSelection, 0));
@@ -2943,7 +2965,9 @@ String buildTtsuEpubDocument({
           height ||= rendered.height;
           if (width >= 300 || height >= 300) {
             candidate.classList.add('mangatan-full-page-media');
-            let wrapper = media.parentElement;
+            // A bare cover is already the candidate. Its ancestors include
+            // the entire chapter and must never become image wrappers.
+            let wrapper = media === candidate ? null : media.parentElement;
             while (wrapper && wrapper !== candidate) {
               wrapper.classList.add('mangatan-full-page-media-wrapper');
               wrapper = wrapper.parentElement;
@@ -3060,6 +3084,12 @@ void _markFullPageMediaCandidates(dom.Document document) {
     }
     if (!hasInlineContext) {
       candidate.attributes['data-mangatan-full-page-candidate'] = 'true';
+      // Some EPUBs wrap a cover in a page-sized SVG that stretches its
+      // viewBox. CSS object-fit cannot control the SVG's internal scaling.
+      if (element.localName == 'svg' &&
+          element.attributes['preserveAspectRatio']?.trim() == 'none') {
+        element.attributes['preserveAspectRatio'] = 'xMidYMid meet';
+      }
     }
   }
 }

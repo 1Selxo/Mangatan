@@ -214,6 +214,14 @@ class Source {
 
   bool get isTorrent => (typeSource?.toLowerCase() ?? "") == "torrent";
 
+  @ignore
+  bool get isLnReaderDownload =>
+      sourceCodeLanguage == SourceCodeLanguage.lnreader &&
+      (typeSource == 'download' ||
+          // Older installations discarded the catalog's kind field.
+          ((typeSource ?? '').isEmpty &&
+              (sourceCode?.contains('getDownloadUrl') ?? false)));
+
   MSource toMSource() {
     return MSource(
       id: id,

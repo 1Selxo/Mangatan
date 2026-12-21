@@ -51,8 +51,17 @@ class ChapterListTileWidget extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = l10nLocalizations(context)!;
     final isLongPressed = ref.watch(isLongPressedStateProvider);
-    final swipeStartAction = ref.watch(chapterSwipeStartActionStateProvider);
-    final swipeEndAction = ref.watch(chapterSwipeEndActionStateProvider);
+    final isEpubShortcut = isEpubNavigationChapter(chapter);
+    ChapterSwipeAction availableAction(ChapterSwipeAction action) =>
+        isEpubShortcut && action == ChapterSwipeAction.download
+        ? ChapterSwipeAction.disabled
+        : action;
+    final swipeStartAction = availableAction(
+      ref.watch(chapterSwipeStartActionStateProvider),
+    );
+    final swipeEndAction = availableAction(
+      ref.watch(chapterSwipeEndActionStateProvider),
+    );
     final dismissDirection =
         isLongPressed ||
             (swipeStartAction == ChapterSwipeAction.disabled &&
@@ -63,7 +72,6 @@ class ChapterListTileWidget extends ConsumerWidget {
         : swipeEndAction == ChapterSwipeAction.disabled
         ? DismissDirection.startToEnd
         : DismissDirection.horizontal;
-    final isEpubShortcut = isEpubNavigationChapter(chapter);
     final epubCharacterStart = epubChapterCharacterStart(chapter);
     final displayTitle = displayMode == SortChapter.chapterNumberDisplay
         ? _chapterNumberTitle(

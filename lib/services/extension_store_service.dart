@@ -841,6 +841,7 @@ class ExtensionStoreService {
         id: 'lnreader-plugin-"$name"."$idLang"'.hashCode,
         name: name,
         lang: lang,
+        typeSource: entry['kind'] == 'download' ? 'download' : '',
         baseUrl: site,
         sourceCodeUrl: url,
         version: version,

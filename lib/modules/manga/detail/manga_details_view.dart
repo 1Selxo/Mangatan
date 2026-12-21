@@ -327,6 +327,12 @@ class _MangaDetailsViewState extends ConsumerState<MangaDetailsView> {
           ref.read(isExtendedStateProvider.notifier).update(value);
         },
         sourceExist: widget.sourceExist,
+        epubSource:
+            !isLocalArchive &&
+                widget.manga.itemType == ItemType.novel &&
+                widget.source?.isLnReaderDownload == true
+            ? widget.source
+            : null,
         checkForUpdate: widget.checkForUpdate,
         itemType: widget.manga.itemType,
       ),

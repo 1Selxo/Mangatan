@@ -113,6 +113,8 @@ class GetIsolateService {
     switch (method) {
       case 'getDetail':
         return service.getDetail(url!);
+      case 'getEpubDownload' when service is LNReaderExtensionService:
+        return service.getEpubDownload(url!);
       case 'getPopular':
         return service.getPopular(page!);
       case 'getLatestUpdates':

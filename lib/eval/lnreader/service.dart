@@ -61,6 +61,8 @@ class _LnRuntime extends QuickJsRuntime2 {
 JavascriptRuntime getJavascriptRuntime() =>
     _LnRuntime()..enableHandlePromises();
 
+typedef LNReaderEpubDownload = ({Uri url, Map<String, String> headers});
+
 class LNReaderExtensionService implements ExtensionService {
   late JavascriptRuntime runtime;
   @override
@@ -404,6 +406,28 @@ if (!extension || typeof extension !== "object" || !Object.keys(extension).lengt
       genre: item.genres?.split(","),
       chapters: chaps.reversed.toList(),
     );
+  }
+
+  Future<LNReaderEpubDownload> getEpubDownload(String path) async {
+    _init();
+    if (runtime.evaluate('typeof extension.getDownloadUrl').stringResult !=
+        'function') {
+      throw UnsupportedError('${source.name} does not support EPUB downloads.');
+    }
+    final value = await _extensionCallAsync<String?>(
+      'getDownloadUrl(${jsonEncode(path)}, "epub")',
+    );
+    if (value == null || value.trim().isEmpty) {
+      throw _http.lastFailure ??
+          FormatException('${source.name} has no EPUB for this book.');
+    }
+    final url = Uri.parse(sourceBaseUrl).resolve(value.trim());
+    if (!{'https', 'http'}.contains(url.scheme) ||
+        url.host.isEmpty ||
+        url.userInfo.isNotEmpty) {
+      throw FormatException('${source.name} returned an invalid EPUB URL.');
+    }
+    return (url: url, headers: getHeaders());
   }
 
   @override

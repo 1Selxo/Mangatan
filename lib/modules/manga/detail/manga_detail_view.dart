@@ -30,6 +30,7 @@ import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/epub_book_progress.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/settings.dart';
+import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/models/track.dart';
 import 'package:mangayomi/models/track_preference.dart';
 import 'package:mangayomi/modules/library/library_screen.dart';
@@ -39,6 +40,7 @@ import 'package:mangayomi/modules/manga/detail/providers/track_state_providers.d
 import 'package:mangayomi/modules/manga/detail/widgets/tracker_search_widget.dart';
 import 'package:mangayomi/modules/manga/detail/widgets/tracker_widget.dart';
 import 'package:mangayomi/utils/chapter_recognition.dart';
+import 'package:mangayomi/utils/error_toast.dart';
 import 'package:mangayomi/utils/extensions/manga_extensions.dart';
 import 'package:mangayomi/utils/extensions/chapter_extensions.dart';
 import 'package:mangayomi/modules/more/providers/algorithm_weights_state_provider.dart';
@@ -52,6 +54,7 @@ import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
 import 'package:mangayomi/services/http/m_client.dart';
 import 'package:mangayomi/services/get_chapter_pages.dart';
+import 'package:mangayomi/services/lnreader_epub.dart';
 import 'package:mangayomi/services/mining/dictionary_profile_resolver.dart';
 import 'package:mangayomi/modules/mining/widgets/reader_ocr_overlay.dart';
 import 'package:mangayomi/modules/mining/widgets/ocr_processing_queue_sheet.dart';
@@ -102,6 +105,7 @@ class MangaDetailView extends ConsumerStatefulWidget {
   final Widget? action;
   final Manga? manga;
   final bool sourceExist;
+  final Source? epubSource;
   final Function(bool) checkForUpdate;
   final ItemType itemType;
 
@@ -112,6 +116,7 @@ class MangaDetailView extends ConsumerStatefulWidget {
     this.backButtonColors,
     this.action,
     required this.sourceExist,
+    this.epubSource,
     required this.manga,
     required this.checkForUpdate,
     required this.itemType,
@@ -398,6 +403,7 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
   final offetProvider = StateProvider(() => 0.0);
   bool _expanded = false;
   bool _shownUnrecognizedNotice = false;
+  bool _downloadingEpub = false;
   late final ScrollController _scrollController;
   late final isLocalArchive = widget.manga!.isLocalArchive ?? false;
 
@@ -436,7 +442,11 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
               sourceChapters: chapterRows,
             );
             _notifyUnrecognizedChapterNumbers();
-            return _buildWidget(chapters: chapters);
+            return _buildWidget(
+              chapters: chapters,
+              showEpubDownload:
+                  widget.epubSource != null && chapterRows.isEmpty,
+            );
           },
           error: (Object error, StackTrace stackTrace) {
             return ErrorText(error);
@@ -465,7 +475,52 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
     ref.read(processDownloadsProvider());
   }
 
-  Widget _buildWidget({required List<Chapter> chapters}) {
+  Future<void> _downloadEpub() async {
+    if (_downloadingEpub) return;
+    setState(() => _downloadingEpub = true);
+    try {
+      await downloadLnReaderEpub(widget.manga!, widget.epubSource!);
+    } catch (error, stack) {
+      if (!mounted) return;
+      toastError(
+        error,
+        stack: stack,
+        source: 'lnreader_epub',
+        message: context.l10n.update_download_failed(error.toString()),
+      );
+    } finally {
+      if (mounted) setState(() => _downloadingEpub = false);
+    }
+  }
+
+  Widget _epubDownloadButton() => Padding(
+    padding: const EdgeInsets.all(16),
+    child: Center(
+      child: FilledButton.icon(
+        onPressed: _downloadingEpub ? null : _downloadEpub,
+        icon: _downloadingEpub
+            ? const SizedBox.square(
+                dimension: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.download_outlined),
+        label: Text(
+          _downloadingEpub
+              ? context.l10n.update_downloading
+              : '${context.l10n.download} EPUB',
+        ),
+      ),
+    ),
+  );
+
+  Widget _buildWidget({
+    required List<Chapter> chapters,
+    bool showEpubDownload = false,
+  }) {
+    final canDownloadChapters =
+        !isLocalArchive &&
+        (widget.epubSource == null ||
+            chapters.any((chapter) => (chapter.url ?? '').isNotEmpty));
     final chapterList = ref.watch(chaptersListStateProvider);
     final isLongPressed = ref.watch(isLongPressedStateProvider);
     final chapterDisplayMode = ref
@@ -568,7 +623,7 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                             ? Colors.transparent
                             : Theme.of(context).scaffoldBackgroundColor,
                         actions: [
-                          if (!isLocalArchive) ...[
+                          if (canDownloadChapters) ...[
                             PopupMenuButton(
                               popUpAnimationStyle: popupAnimationStyle,
                               icon: const Icon(Icons.download_outlined),
@@ -862,6 +917,10 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                                     final l10n = l10nLocalizations(context)!;
                                     int finalIndex = index - 1;
                                     if (index == 0) {
+                                      if (context.isTablet &&
+                                          showEpubDownload) {
+                                        return _epubDownloadButton();
+                                      }
                                       return context.isTablet
                                           ? Column(
                                               children: [
@@ -1001,6 +1060,8 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                                             )
                                           : _bodyContainer(
                                               chapterLength: chapters.length,
+                                              showEpubDownload:
+                                                  showEpubDownload,
                                             );
                                     }
                                     return ChapterListTileWidget(
@@ -1168,7 +1229,7 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                       },
                     ),
                   // If not local archive and not downloaded, show download button
-                  if (!isLocalArchive &&
+                  if (canDownloadChapters &&
                       isDownloaded.isEmpty &&
                       selectedLocalOverlayChapters.isEmpty)
                     BottomSelectButton(
@@ -1643,7 +1704,10 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
     return l10n.by_name;
   }
 
-  Widget _bodyContainer({required int chapterLength}) {
+  Widget _bodyContainer({
+    required int chapterLength,
+    bool showEpubDownload = false,
+  }) {
     final l10n = l10nLocalizations(context)!;
     return Stack(
       children: [
@@ -1715,7 +1779,9 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                   const SizedBox(height: 12),
                   _DetailActions(manga: widget.manga!),
                   const SizedBox(height: 15),
-                  if (!context.isTablet)
+                  if (showEpubDownload)
+                    _epubDownloadButton()
+                  else if (!context.isTablet)
                     Column(
                       children: [
                         //Description

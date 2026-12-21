@@ -341,9 +341,10 @@
   "statistics": "統計",
   "default_subtitle_language": "デフォルト字幕言語",
   "concurrent_downloads": "同時ダウンロード",
-  "logs_on": "ログを有効にする",
-  "share_app_logs": "アプリログを共有",
-  "no_app_logs": "log.txtファイルが利用できません！",
+  "logs_on": "再起動後もログを保持",
+  "share_app_logs": "ログを共有",
+  "share_app_logs_subtitle": "最近の操作、エラー、アプリのバージョン、端末情報が含まれます。",
+  "share_logs_failed": "ログを共有できませんでした。もう一度お試しください。",
   "next_week": "来週",
   "by_episode_number": "エピソード番号別",
   "episode_number": "エピソード番号",
@@ -946,7 +947,7 @@
   "no_saved_searches": "このソースの保存済み検索はまだありません。\n検索を実行してから、「検索を保存」を選択してください。",
   "label_value": "{label}: {value}",
   "url": "URL",
-  "beta_version": "ベータ ({version})",
+  "stable_version": "安定版 ({version})",
   "empty_placeholder": "空",
   "error_with_message": "エラー: {error}",
   "no_pages_available": "エラー: 利用可能なページがありません",
@@ -1285,7 +1286,7 @@
       "value": {}
     }
   },
-  "@beta_version": {
+  "@stable_version": {
     "placeholders": {
       "version": {}
     }

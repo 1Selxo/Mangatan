@@ -750,21 +750,25 @@ class AppLocalizationsTh extends AppLocalizations {
   String get version => 'เวอร์ชั่น';
 
   @override
-  String beta_version(Object version) {
-    return 'เบต้า ($version)';
+  String stable_version(Object version) {
+    return 'รุ่นเสถียร ($version)';
   }
 
   @override
   String get check_for_update => 'ตรวจสอบการอัพเดท';
 
   @override
-  String get logs_on => 'เปิดการบันทึก';
+  String get logs_on => 'เก็บบันทึกไว้หลังเปิดแอปใหม่';
 
   @override
-  String get share_app_logs => 'แชร์บันทึกแอป';
+  String get share_app_logs => 'แชร์บันทึก';
 
   @override
-  String get no_app_logs => 'ไม่มีไฟล์ log.txt!';
+  String get share_app_logs_subtitle =>
+      'รวมกิจกรรมล่าสุด ข้อผิดพลาด เวอร์ชันแอป และรายละเอียดอุปกรณ์';
+
+  @override
+  String get share_logs_failed => 'แชร์บันทึกไม่ได้ โปรดลองอีกครั้ง';
 
   @override
   String get failed => 'ล้มเหลว!';

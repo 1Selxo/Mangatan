@@ -516,9 +516,10 @@
   "downloaded_only": "المحملة فقط",
   "downloaded_only_description": "إظهار الإدخالات المحملة فقط في مكتبتك",
   "concurrent_downloads": "التحميلات المتزامنة",
-  "logs_on": "تفعيل التسجيل",
-  "share_app_logs": "مشاركة سجلات التطبيق",
-  "no_app_logs": "لا يوجد ملف log.txt!",
+  "logs_on": "الاحتفاظ بالسجلات بعد إعادة التشغيل",
+  "share_app_logs": "مشاركة السجلات",
+  "share_app_logs_subtitle": "تشمل النشاط الأخير والأخطاء وإصدار التطبيق وتفاصيل الجهاز.",
+  "share_logs_failed": "تعذّرت مشاركة السجلات. يُرجى إعادة المحاولة.",
   "failed": "فشل!",
   "next_week": "الأسبوع القادم",
   "sync_button_upload": "رفع فقط",
@@ -1007,7 +1008,7 @@
   "source": "المصدر",
   "label_value": "{label}: {value}",
   "url": "الرابط",
-  "beta_version": "تجريبي ({version})",
+  "stable_version": "مستقر ({version})",
   "empty_placeholder": "فارغ",
   "error": "خطأ",
   "error_with_message": "خطأ: {error}",
@@ -1214,7 +1215,7 @@
       "value": {}
     }
   },
-  "@beta_version": {
+  "@stable_version": {
     "placeholders": {
       "version": {}
     }

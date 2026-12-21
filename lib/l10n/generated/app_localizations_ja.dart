@@ -734,21 +734,24 @@ class AppLocalizationsJa extends AppLocalizations {
   String get version => 'バージョン';
 
   @override
-  String beta_version(Object version) {
-    return 'ベータ ($version)';
+  String stable_version(Object version) {
+    return '安定版 ($version)';
   }
 
   @override
   String get check_for_update => '更新を確認';
 
   @override
-  String get logs_on => 'ログを有効にする';
+  String get logs_on => '再起動後もログを保持';
 
   @override
-  String get share_app_logs => 'アプリログを共有';
+  String get share_app_logs => 'ログを共有';
 
   @override
-  String get no_app_logs => 'log.txtファイルが利用できません！';
+  String get share_app_logs_subtitle => '最近の操作、エラー、アプリのバージョン、端末情報が含まれます。';
+
+  @override
+  String get share_logs_failed => 'ログを共有できませんでした。もう一度お試しください。';
 
   @override
   String get failed => '失敗！';

@@ -728,21 +728,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String get version => '版本';
 
   @override
-  String beta_version(Object version) {
-    return '测试版 ($version)';
+  String stable_version(Object version) {
+    return '稳定版 ($version)';
   }
 
   @override
   String get check_for_update => '检查更新';
 
   @override
-  String get logs_on => '启用日志';
+  String get logs_on => '重启后保留日志';
 
   @override
-  String get share_app_logs => '分享应用日志';
+  String get share_app_logs => '分享日志';
 
   @override
-  String get no_app_logs => '没有可用的 log.txt 文件！';
+  String get share_app_logs_subtitle => '包含近期活动、错误、应用版本和设备信息。';
+
+  @override
+  String get share_logs_failed => '无法分享日志，请重试。';
 
   @override
   String get failed => '失败！';

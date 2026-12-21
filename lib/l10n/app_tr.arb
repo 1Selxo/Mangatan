@@ -514,9 +514,10 @@
   "downloaded_only": "Sadece indirilmiş",
   "downloaded_only_description": "Kütüphanenizde yalnızca indirilmiş girişleri göster",
   "concurrent_downloads": "Eş zamanlı indirmeler",
-  "logs_on": "Günlük kaydını etkinleştir",
-  "share_app_logs": "Uygulama günlüklerini paylaş",
-  "no_app_logs": "log.txt dosyası yok!",
+  "logs_on": "Yeniden başlatıldığında günlükleri koru",
+  "share_app_logs": "Günlükleri paylaş",
+  "share_app_logs_subtitle": "Son etkinlikleri, hataları, uygulama sürümünü ve cihaz bilgilerini içerir.",
+  "share_logs_failed": "Günlükler paylaşılamadı. Lütfen tekrar deneyin.",
   "failed": "Başarısız!",
   "next_week": "Gelecek hafta",
   "sync_button_upload": "Sadece yükle",
@@ -975,7 +976,7 @@
   "source": "Kaynak",
   "label_value": "{label}: {value}",
   "url": "URL",
-  "beta_version": "Beta ({version})",
+  "stable_version": "Kararlı ({version})",
   "empty_placeholder": "BOŞ",
   "error": "Hata",
   "error_with_message": "Hata: {error}",
@@ -1182,7 +1183,7 @@
       "value": {}
     }
   },
-  "@beta_version": {
+  "@stable_version": {
     "placeholders": {
       "version": {}
     }

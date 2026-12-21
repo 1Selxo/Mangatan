@@ -803,9 +803,10 @@
   "downloaded_only": "Apenas baixados",
   "downloaded_only_description": "Mostrar apenas entradas baixadas na sua biblioteca",
   "concurrent_downloads": "Downloads simultâneos",
-  "logs_on": "Ativar registro",
-  "share_app_logs": "Compartilhar logs do aplicativo",
-  "no_app_logs": "Nenhum arquivo log.txt disponível!",
+  "logs_on": "Manter os registros ao reiniciar",
+  "share_app_logs": "Compartilhar registros",
+  "share_app_logs_subtitle": "Inclui atividades recentes, erros, versão do aplicativo e detalhes do dispositivo.",
+  "share_logs_failed": "Não foi possível compartilhar os registros. Tente novamente.",
   "failed": "Falhou!",
   "next_week": "Próxima semana",
   "sync_button_upload": "Apenas enviar",
@@ -1261,7 +1262,7 @@
   "source": "Fonte",
   "label_value": "{label}: {value}",
   "url": "URL",
-  "beta_version": "Beta ({version})",
+  "stable_version": "Estável ({version})",
   "empty_placeholder": "VAZIO",
   "error": "Erro",
   "error_with_message": "Erro: {error}",
@@ -1463,7 +1464,7 @@
       "value": {}
     }
   },
-  "@beta_version": {
+  "@stable_version": {
     "placeholders": {
       "version": {}
     }

@@ -748,21 +748,26 @@ class AppLocalizationsTr extends AppLocalizations {
   String get version => 'Versiyon';
 
   @override
-  String beta_version(Object version) {
-    return 'Beta ($version)';
+  String stable_version(Object version) {
+    return 'Kararlı ($version)';
   }
 
   @override
   String get check_for_update => 'Güncelleme Kontrol Et';
 
   @override
-  String get logs_on => 'Günlük kaydını etkinleştir';
+  String get logs_on => 'Yeniden başlatıldığında günlükleri koru';
 
   @override
-  String get share_app_logs => 'Uygulama günlüklerini paylaş';
+  String get share_app_logs => 'Günlükleri paylaş';
 
   @override
-  String get no_app_logs => 'log.txt dosyası yok!';
+  String get share_app_logs_subtitle =>
+      'Son etkinlikleri, hataları, uygulama sürümünü ve cihaz bilgilerini içerir.';
+
+  @override
+  String get share_logs_failed =>
+      'Günlükler paylaşılamadı. Lütfen tekrar deneyin.';
 
   @override
   String get failed => 'Başarısız!';

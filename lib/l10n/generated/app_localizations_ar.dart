@@ -762,21 +762,26 @@ class AppLocalizationsAr extends AppLocalizations {
   String get version => 'الإصدار';
 
   @override
-  String beta_version(Object version) {
-    return 'تجريبي ($version)';
+  String stable_version(Object version) {
+    return 'مستقر ($version)';
   }
 
   @override
   String get check_for_update => 'التحقق من التحديثات';
 
   @override
-  String get logs_on => 'تفعيل التسجيل';
+  String get logs_on => 'الاحتفاظ بالسجلات بعد إعادة التشغيل';
 
   @override
-  String get share_app_logs => 'مشاركة سجلات التطبيق';
+  String get share_app_logs => 'مشاركة السجلات';
 
   @override
-  String get no_app_logs => 'لا يوجد ملف log.txt!';
+  String get share_app_logs_subtitle =>
+      'تشمل النشاط الأخير والأخطاء وإصدار التطبيق وتفاصيل الجهاز.';
+
+  @override
+  String get share_logs_failed =>
+      'تعذّرت مشاركة السجلات. يُرجى إعادة المحاولة.';
 
   @override
   String get failed => 'فشل!';

@@ -27,16 +27,22 @@ Future<void> shareOrCopy(
   bool? useFallback,
 }) async {
   if (!(useFallback ?? Platform.isLinux)) {
-    await SharePlus.instance.share(params);
-    return;
+    try {
+      await SharePlus.instance.share(params);
+      return;
+    } on UnimplementedError {
+      // Older Windows versions have no native file share sheet.
+      if (params.files?.isNotEmpty != true) rethrow;
+    }
   }
   Directory? directory;
-  try {
-    directory = await StorageProvider().getGalleryDirectory();
-  } catch (_) {
-    // Only needed to write byte-backed files out. Losing it costs those their
-    // path, but the point of this function is that sharing stops throwing.
-    directory = null;
+  if (params.files?.any((file) => file.path.isEmpty) == true) {
+    try {
+      directory = await StorageProvider().getGalleryDirectory();
+    } catch (_) {
+      // Existing paths, including log exports, can still be copied.
+      directory = null;
+    }
   }
   final text = await shareFallbackText(
     params,

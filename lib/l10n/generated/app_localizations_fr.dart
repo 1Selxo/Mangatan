@@ -760,21 +760,26 @@ class AppLocalizationsFr extends AppLocalizations {
   String get version => 'Version';
 
   @override
-  String beta_version(Object version) {
-    return 'Bêta ($version)';
+  String stable_version(Object version) {
+    return 'Stable ($version)';
   }
 
   @override
   String get check_for_update => 'Rechercher des mises à jour';
 
   @override
-  String get logs_on => 'Activer la journalisation';
+  String get logs_on => 'Conserver les journaux au redémarrage';
 
   @override
-  String get share_app_logs => 'Partager les journaux de l\'application';
+  String get share_app_logs => 'Partager les journaux';
 
   @override
-  String get no_app_logs => 'Aucun fichier log.txt disponible !';
+  String get share_app_logs_subtitle =>
+      'Inclut l’activité récente, les erreurs, la version de l’application et les informations sur l’appareil.';
+
+  @override
+  String get share_logs_failed =>
+      'Impossible de partager les journaux. Réessayez.';
 
   @override
   String get failed => 'Échoué !';

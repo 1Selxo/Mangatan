@@ -759,21 +759,25 @@ class AppLocalizationsIt extends AppLocalizations {
   String get version => 'Versione';
 
   @override
-  String beta_version(Object version) {
-    return 'Beta ($version)';
+  String stable_version(Object version) {
+    return 'Stabile ($version)';
   }
 
   @override
   String get check_for_update => 'Controlla aggiornamenti';
 
   @override
-  String get logs_on => 'Abilita registrazione';
+  String get logs_on => 'Conserva i log al riavvio';
 
   @override
-  String get share_app_logs => 'Condividi i log dell\'app';
+  String get share_app_logs => 'Condividi log';
 
   @override
-  String get no_app_logs => 'Nessun file log.txt disponibile!';
+  String get share_app_logs_subtitle =>
+      'Include attività recenti, errori, versione dell’app e dettagli del dispositivo.';
+
+  @override
+  String get share_logs_failed => 'Impossibile condividere i log. Riprova.';
 
   @override
   String get failed => 'Fallito!';

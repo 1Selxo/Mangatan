@@ -756,21 +756,26 @@ class AppLocalizationsPt extends AppLocalizations {
   String get version => 'Versão';
 
   @override
-  String beta_version(Object version) {
-    return 'Beta ($version)';
+  String stable_version(Object version) {
+    return 'Estável ($version)';
   }
 
   @override
   String get check_for_update => 'Verificar atualização';
 
   @override
-  String get logs_on => 'Ativar registro';
+  String get logs_on => 'Manter os registos ao reiniciar';
 
   @override
-  String get share_app_logs => 'Compartilhar logs do aplicativo';
+  String get share_app_logs => 'Partilhar registos';
 
   @override
-  String get no_app_logs => 'Nenhum arquivo log.txt disponível!';
+  String get share_app_logs_subtitle =>
+      'Inclui atividade recente, erros, versão da aplicação e detalhes do dispositivo.';
+
+  @override
+  String get share_logs_failed =>
+      'Não foi possível partilhar os registos. Tente novamente.';
 
   @override
   String get failed => 'Falhou!';
@@ -5892,21 +5897,26 @@ class AppLocalizationsPtBr extends AppLocalizationsPt {
   String get version => 'Versão';
 
   @override
-  String beta_version(Object version) {
-    return 'Beta ($version)';
+  String stable_version(Object version) {
+    return 'Estável ($version)';
   }
 
   @override
   String get check_for_update => 'Verificar atualização';
 
   @override
-  String get logs_on => 'Ativar registro';
+  String get logs_on => 'Manter os registros ao reiniciar';
 
   @override
-  String get share_app_logs => 'Compartilhar logs do aplicativo';
+  String get share_app_logs => 'Compartilhar registros';
 
   @override
-  String get no_app_logs => 'Nenhum arquivo log.txt disponível!';
+  String get share_app_logs_subtitle =>
+      'Inclui atividades recentes, erros, versão do aplicativo e detalhes do dispositivo.';
+
+  @override
+  String get share_logs_failed =>
+      'Não foi possível compartilhar os registros. Tente novamente.';
 
   @override
   String get failed => 'Falhou!';

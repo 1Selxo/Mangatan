@@ -394,16 +394,17 @@
   "nsfw_sources_show": "소스 및 확장 프로그램 목록에 표시",
   "nsfw_sources_info": "이 설정을 꺼도 비공식적이거나 플래그가 잘못 지정된 확장 프로그램에서 NSFW(18+) 콘텐츠가 노출되는 것을 막지는 못합니다.",
   "version": "버전",
-  "beta_version": "베타 ({version})",
-  "@beta_version": {
+  "stable_version": "안정 버전 ({version})",
+  "@stable_version": {
     "placeholders": {
       "version": {}
     }
   },
   "check_for_update": "업데이트 확인",
-  "logs_on": "로깅 활성화",
-  "share_app_logs": "앱 로그 공유",
-  "no_app_logs": "사용 가능한 log.txt가 없습니다!",
+  "logs_on": "다시 시작해도 로그 유지",
+  "share_app_logs": "로그 공유",
+  "share_app_logs_subtitle": "최근 활동, 오류, 앱 버전 및 기기 정보가 포함됩니다.",
+  "share_logs_failed": "로그를 공유할 수 없습니다. 다시 시도해 주세요.",
   "failed": "실패!",
   "n_days_ago": "{days}일 전",
   "today": "오늘",

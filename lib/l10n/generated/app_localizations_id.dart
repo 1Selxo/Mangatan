@@ -753,21 +753,25 @@ class AppLocalizationsId extends AppLocalizations {
   String get version => 'Versi';
 
   @override
-  String beta_version(Object version) {
-    return 'Beta ($version)';
+  String stable_version(Object version) {
+    return 'Stabil ($version)';
   }
 
   @override
   String get check_for_update => 'Periksa Pembaruan';
 
   @override
-  String get logs_on => 'Aktifkan pencatatan';
+  String get logs_on => 'Simpan log setelah aplikasi dimulai ulang';
 
   @override
-  String get share_app_logs => 'Bagikan log aplikasi';
+  String get share_app_logs => 'Bagikan log';
 
   @override
-  String get no_app_logs => 'Tidak ada file log.txt tersedia!';
+  String get share_app_logs_subtitle =>
+      'Mencakup aktivitas terbaru, kesalahan, versi aplikasi, dan detail perangkat.';
+
+  @override
+  String get share_logs_failed => 'Tidak dapat membagikan log. Coba lagi.';
 
   @override
   String get failed => 'Gagal!';

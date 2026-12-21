@@ -469,9 +469,10 @@
   "downloaded_only": "Téléchargés uniquement",
   "downloaded_only_description": "Afficher uniquement les entrées téléchargées dans votre bibliothèque",
   "concurrent_downloads": "Téléchargements simultanés",
-  "logs_on": "Activer la journalisation",
-  "share_app_logs": "Partager les journaux de l'application",
-  "no_app_logs": "Aucun fichier log.txt disponible !",
+  "logs_on": "Conserver les journaux au redémarrage",
+  "share_app_logs": "Partager les journaux",
+  "share_app_logs_subtitle": "Inclut l’activité récente, les erreurs, la version de l’application et les informations sur l’appareil.",
+  "share_logs_failed": "Impossible de partager les journaux. Réessayez.",
   "failed": "Échoué !",
   "next_week": "La semaine prochaine",
   "sync_button_upload": "Téléverser uniquement",
@@ -875,7 +876,7 @@
   "source": "Source",
   "label_value": "{label} : {value}",
   "url": "URL",
-  "beta_version": "Bêta ({version})",
+  "stable_version": "Stable ({version})",
   "empty_placeholder": "VIDE",
   "error": "Erreur",
   "error_with_message": "Erreur : {error}",
@@ -1220,7 +1221,7 @@
       "value": {}
     }
   },
-  "@beta_version": {
+  "@stable_version": {
     "placeholders": {
       "version": {}
     }

@@ -368,16 +368,17 @@
   "nsfw_sources_show": "Show in sources and extensions lists",
   "nsfw_sources_info": "This does not prevent unofficial or potentially incorrectly flagged extensions from surfacing NSFW (18+) content within the app",
   "version": "Version",
-  "beta_version": "Beta ({version})",
-  "@beta_version": {
+  "stable_version": "Stable ({version})",
+  "@stable_version": {
     "placeholders": {
       "version": {}
     }
   },
   "check_for_update": "Check for update",
-  "logs_on": "Enable logging",
-  "share_app_logs": "Share app logs",
-  "no_app_logs": "No log.txt available!",
+  "logs_on": "Save logs across restarts",
+  "share_app_logs": "Share logs",
+  "share_app_logs_subtitle": "Includes recent activity, errors, app version and device details.",
+  "share_logs_failed": "Couldn’t share logs. Please try again.",
   "failed": "Failed!",
   "n_days_ago": "{days} days ago",
   "today": "Today",

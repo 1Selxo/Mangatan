@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:mangayomi/modules/widgets/error_state.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
@@ -13,11 +11,10 @@ import 'package:mangayomi/modules/more/about/providers/get_package_info.dart';
 import 'package:mangayomi/modules/more/about/providers/logs_state.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
+import 'package:mangayomi/services/app_log_export.dart';
 import 'package:mangayomi/services/crash_report.dart';
-import 'package:mangayomi/providers/storage_provider.dart';
 import 'package:mangayomi/utils/log/logger.dart';
 import 'package:mangayomi/utils/share.dart';
-import 'package:path/path.dart' as path;
 import 'package:share_plus/share_plus.dart';
 import 'package:mangayomi/services/external_browser.dart';
 
@@ -50,7 +47,7 @@ class AboutScreen extends ConsumerWidget {
                         height: 88,
                       ),
                       Text(
-                        l10n.beta_version(data.version),
+                        l10n.stable_version(data.version),
                         style: context.shiori.caption,
                       ),
                     ],
@@ -83,24 +80,26 @@ class AboutScreen extends ConsumerWidget {
                       trailing: ShioriBadge(CrashReports.reports.length),
                       onTap: () => context.push('/errorReports'),
                     ),
+                    Builder(
+                      builder: (context) => ShioriSettingRow(
+                        icon: Symbols.share_rounded,
+                        title: l10n.share_app_logs,
+                        subtitle: l10n.share_app_logs_subtitle,
+                        onTap: () => _shareLogs(context),
+                      ),
+                    ),
                     ShioriSwitchRow(
                       title: l10n.logs_on,
                       value: enableLogs,
                       onChanged: (value) async {
                         ref.read(logsStateProvider.notifier).set(value);
                         if (value) {
-                          await AppLogger.init();
+                          await AppLogger.startSaving();
                         } else {
-                          await AppLogger.dispose();
+                          await AppLogger.stopSaving();
                         }
                       },
                     ),
-                    if (enableLogs)
-                      ShioriSettingRow(
-                        icon: Symbols.share_rounded,
-                        title: l10n.share_app_logs,
-                        onTap: () => _shareLogs(context),
-                      ),
                   ],
                 ),
                 ShioriSettingsGroup(
@@ -161,22 +160,27 @@ class AboutScreen extends ConsumerWidget {
   }
 
   Future<void> _shareLogs(BuildContext context) async {
-    final noLogs = context.l10n.no_app_logs;
-    final directory = await StorageProvider().getDefaultDirectory();
-    final file = File(path.join(directory!.path, 'logs.txt'));
-    if (!await file.exists()) {
-      botToast(noLogs);
-      return;
+    final l10n = context.l10n;
+    try {
+      final file = await createAppLogExport();
+      if (!context.mounted) return;
+      final box = context.findRenderObject() as RenderBox?;
+      final params = ShareParams(
+        title: l10n.share_app_logs,
+        subject: 'Mangatan – ${l10n.share_app_logs}',
+        files: [XFile(file.path, mimeType: 'text/plain')],
+        sharePositionOrigin: box == null
+            ? null
+            : box.localToGlobal(Offset.zero) & box.size,
+      );
+      await shareOrCopy(params);
+    } catch (error, stack) {
+      AppLogger.log(
+        'Share logs failed: $error\n$stack',
+        logLevel: LogLevel.error,
+      );
+      if (context.mounted) botToast(l10n.share_logs_failed);
     }
-    if (!context.mounted) return;
-    final box = context.findRenderObject() as RenderBox?;
-    await shareOrCopy(
-      ShareParams(
-        files: [XFile(file.path)],
-        text: "log.txt",
-        sharePositionOrigin: box!.localToGlobal(Offset.zero) & box.size,
-      ),
-    );
   }
 }
 

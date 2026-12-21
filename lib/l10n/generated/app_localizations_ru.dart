@@ -766,21 +766,26 @@ class AppLocalizationsRu extends AppLocalizations {
   String get version => 'Версия';
 
   @override
-  String beta_version(Object version) {
-    return 'Бета ($version)';
+  String stable_version(Object version) {
+    return 'Стабильная версия ($version)';
   }
 
   @override
   String get check_for_update => 'Проверить обновления';
 
   @override
-  String get logs_on => 'Включить ведение журнала';
+  String get logs_on => 'Сохранять журналы при перезапуске';
 
   @override
-  String get share_app_logs => 'Поделиться журналами приложения';
+  String get share_app_logs => 'Поделиться журналами';
 
   @override
-  String get no_app_logs => 'Файл log.txt недоступен!';
+  String get share_app_logs_subtitle =>
+      'Включает недавние действия, ошибки, версию приложения и сведения об устройстве.';
+
+  @override
+  String get share_logs_failed =>
+      'Не удалось поделиться журналами. Повторите попытку.';
 
   @override
   String get failed => 'Не удалось!';

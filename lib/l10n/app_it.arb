@@ -514,9 +514,10 @@
   "downloaded_only": "Solo scaricati",
   "downloaded_only_description": "Mostra solo le voci scaricate nella tua libreria",
   "concurrent_downloads": "Download simultanei",
-  "logs_on": "Abilita registrazione",
-  "share_app_logs": "Condividi i log dell'app",
-  "no_app_logs": "Nessun file log.txt disponibile!",
+  "logs_on": "Conserva i log al riavvio",
+  "share_app_logs": "Condividi log",
+  "share_app_logs_subtitle": "Include attività recenti, errori, versione dell’app e dettagli del dispositivo.",
+  "share_logs_failed": "Impossibile condividere i log. Riprova.",
   "failed": "Fallito!",
   "next_week": "Prossima settimana",
   "sync_button_upload": "Solo carica",
@@ -975,7 +976,7 @@
   "source": "Fonte",
   "label_value": "{label}: {value}",
   "url": "URL",
-  "beta_version": "Beta ({version})",
+  "stable_version": "Stabile ({version})",
   "empty_placeholder": "VUOTO",
   "error": "Errore",
   "error_with_message": "Errore: {error}",
@@ -1182,7 +1183,7 @@
       "value": {}
     }
   },
-  "@beta_version": {
+  "@stable_version": {
     "placeholders": {
       "version": {}
     }

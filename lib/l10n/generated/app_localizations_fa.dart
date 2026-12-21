@@ -749,21 +749,26 @@ class AppLocalizationsFa extends AppLocalizations {
   String get version => 'نسخه';
 
   @override
-  String beta_version(Object version) {
-    return 'بتا ($version)';
+  String stable_version(Object version) {
+    return 'پایدار ($version)';
   }
 
   @override
   String get check_for_update => 'بررسی به‌روزرسانی';
 
   @override
-  String get logs_on => 'فعال‌سازی ثبت گزارش';
+  String get logs_on => 'نگه‌داشتن گزارش‌ها پس از راه‌اندازی مجدد';
 
   @override
-  String get share_app_logs => 'اشتراک‌گذاری گزارش‌های برنامه';
+  String get share_app_logs => 'اشتراک‌گذاری گزارش‌ها';
 
   @override
-  String get no_app_logs => 'فایل log.txt موجود نیست!';
+  String get share_app_logs_subtitle =>
+      'شامل فعالیت‌های اخیر، خطاها، نسخهٔ برنامه و مشخصات دستگاه است.';
+
+  @override
+  String get share_logs_failed =>
+      'اشتراک‌گذاری گزارش‌ها ممکن نشد. دوباره تلاش کنید.';
 
   @override
   String get failed => 'ناموفق بود!';

@@ -514,9 +514,10 @@
   "downloaded_only": "Только загруженные",
   "downloaded_only_description": "Показывать только загруженные записи в вашей библиотеке",
   "concurrent_downloads": "Одновременные загрузки",
-  "logs_on": "Включить ведение журнала",
-  "share_app_logs": "Поделиться журналами приложения",
-  "no_app_logs": "Файл log.txt недоступен!",
+  "logs_on": "Сохранять журналы при перезапуске",
+  "share_app_logs": "Поделиться журналами",
+  "share_app_logs_subtitle": "Включает недавние действия, ошибки, версию приложения и сведения об устройстве.",
+  "share_logs_failed": "Не удалось поделиться журналами. Повторите попытку.",
   "failed": "Не удалось!",
   "next_week": "На следующей неделе",
   "sync_button_upload": "Только выгрузить",
@@ -1005,7 +1006,7 @@
   "source": "Источник",
   "label_value": "{label}: {value}",
   "url": "URL",
-  "beta_version": "Бета ({version})",
+  "stable_version": "Стабильная версия ({version})",
   "empty_placeholder": "ПУСТО",
   "error": "Ошибка",
   "error_with_message": "Ошибка: {error}",
@@ -1212,7 +1213,7 @@
       "value": {}
     }
   },
-  "@beta_version": {
+  "@stable_version": {
     "placeholders": {
       "version": {}
     }

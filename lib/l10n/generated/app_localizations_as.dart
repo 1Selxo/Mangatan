@@ -751,21 +751,25 @@ class AppLocalizationsAs extends AppLocalizations {
   String get version => 'সংস্কৰণ';
 
   @override
-  String beta_version(Object version) {
-    return 'বিটা ($version)';
+  String stable_version(Object version) {
+    return 'সুস্থিৰ ($version)';
   }
 
   @override
   String get check_for_update => 'আপডেটৰ বাবে পৰীক্ষা কৰক';
 
   @override
-  String get logs_on => 'লগিং সক্ষম কৰক';
+  String get logs_on => 'পুনৰাৰম্ভৰ পাছতো লগ ৰাখক';
 
   @override
-  String get share_app_logs => 'এপ লগ শ্বেয়াৰ কৰক';
+  String get share_app_logs => 'লগ শ্বেয়াৰ কৰক';
 
   @override
-  String get no_app_logs => 'কোনো log.txt ফাইল উপলব্ধ নাই!';
+  String get share_app_logs_subtitle =>
+      'শেহতীয়া কাৰ্যকলাপ, ত্ৰুটি, এপৰ সংস্কৰণ আৰু ডিভাইচৰ বিৱৰণ অন্তৰ্ভুক্ত থাকে।';
+
+  @override
+  String get share_logs_failed => 'লগ শ্বেয়াৰ কৰিব পৰা নগ’ল। আকৌ চেষ্টা কৰক।';
 
   @override
   String get failed => 'বিফল!';

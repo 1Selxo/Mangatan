@@ -516,9 +516,10 @@
   "downloaded_only": "ที่ดาวน์โหลดแล้วเท่านั้น",
   "downloaded_only_description": "แสดงเฉพาะรายการที่ดาวน์โหลดแล้วในห้องสมุดของคุณ",
   "concurrent_downloads": "ดาวน์โหลดพร้อมกัน",
-  "logs_on": "เปิดการบันทึก",
-  "share_app_logs": "แชร์บันทึกแอป",
-  "no_app_logs": "ไม่มีไฟล์ log.txt!",
+  "logs_on": "เก็บบันทึกไว้หลังเปิดแอปใหม่",
+  "share_app_logs": "แชร์บันทึก",
+  "share_app_logs_subtitle": "รวมกิจกรรมล่าสุด ข้อผิดพลาด เวอร์ชันแอป และรายละเอียดอุปกรณ์",
+  "share_logs_failed": "แชร์บันทึกไม่ได้ โปรดลองอีกครั้ง",
   "failed": "ล้มเหลว!",
   "next_week": "สัปดาห์หน้า",
   "sync_button_upload": "อัปโหลดเท่านั้น",
@@ -842,7 +843,7 @@
   "source": "แหล่งที่มา",
   "label_value": "{label}: {value}",
   "url": "URL",
-  "beta_version": "เบต้า ({version})",
+  "stable_version": "รุ่นเสถียร ({version})",
   "empty_placeholder": "ว่าง",
   "error": "ข้อผิดพลาด",
   "error_with_message": "ข้อผิดพลาด: {error}",
@@ -1185,7 +1186,7 @@
       "value": {}
     }
   },
-  "@beta_version": {
+  "@stable_version": {
     "placeholders": {
       "version": {}
     }

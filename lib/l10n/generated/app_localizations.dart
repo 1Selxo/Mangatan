@@ -1383,11 +1383,11 @@ abstract class AppLocalizations {
   /// **'Version'**
   String get version;
 
-  /// No description provided for @beta_version.
+  /// No description provided for @stable_version.
   ///
   /// In en, this message translates to:
-  /// **'Beta ({version})'**
-  String beta_version(Object version);
+  /// **'Stable ({version})'**
+  String stable_version(Object version);
 
   /// No description provided for @check_for_update.
   ///
@@ -1398,20 +1398,26 @@ abstract class AppLocalizations {
   /// No description provided for @logs_on.
   ///
   /// In en, this message translates to:
-  /// **'Enable logging'**
+  /// **'Save logs across restarts'**
   String get logs_on;
 
   /// No description provided for @share_app_logs.
   ///
   /// In en, this message translates to:
-  /// **'Share app logs'**
+  /// **'Share logs'**
   String get share_app_logs;
 
-  /// No description provided for @no_app_logs.
+  /// No description provided for @share_app_logs_subtitle.
   ///
   /// In en, this message translates to:
-  /// **'No log.txt available!'**
-  String get no_app_logs;
+  /// **'Includes recent activity, errors, app version and device details.'**
+  String get share_app_logs_subtitle;
+
+  /// No description provided for @share_logs_failed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t share logs. Please try again.'**
+  String get share_logs_failed;
 
   /// No description provided for @failed.
   ///

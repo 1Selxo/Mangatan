@@ -773,9 +773,10 @@
   "downloaded_only": "Nur heruntergeladene",
   "downloaded_only_description": "Nur heruntergeladene Einträge in deiner Bibliothek anzeigen",
   "concurrent_downloads": "Gleichzeitige Downloads",
-  "logs_on": "Protokollierung aktivieren",
-  "share_app_logs": "App-Protokolle teilen",
-  "no_app_logs": "Keine log.txt Datei verfügbar!",
+  "logs_on": "Protokolle nach Neustarts behalten",
+  "share_app_logs": "Protokolle teilen",
+  "share_app_logs_subtitle": "Enthält letzte Aktivitäten, Fehler, App-Version und Geräteinformationen.",
+  "share_logs_failed": "Protokolle konnten nicht geteilt werden. Bitte erneut versuchen.",
   "failed": "Fehlgeschlagen!",
   "next_week": "Nächste Woche",
   "sync_button_upload": "Nur hochladen",
@@ -988,7 +989,7 @@
   "source": "Quelle",
   "label_value": "{label}: {value}",
   "url": "URL",
-  "beta_version": "Beta ({version})",
+  "stable_version": "Stabil ({version})",
   "empty_placeholder": "LEER",
   "error": "Fehler",
   "error_with_message": "Fehler: {error}",
@@ -1185,7 +1186,7 @@
       "value": {}
     }
   },
-  "@beta_version": {
+  "@stable_version": {
     "placeholders": {
       "version": {}
     }

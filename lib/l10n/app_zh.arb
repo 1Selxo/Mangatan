@@ -517,9 +517,10 @@
   "downloaded_only": "仅已下载",
   "downloaded_only_description": "仅显示库中已下载的条目",
   "concurrent_downloads": "并发下载",
-  "logs_on": "启用日志",
-  "share_app_logs": "分享应用日志",
-  "no_app_logs": "没有可用的 log.txt 文件！",
+  "logs_on": "重启后保留日志",
+  "share_app_logs": "分享日志",
+  "share_app_logs_subtitle": "包含近期活动、错误、应用版本和设备信息。",
+  "share_logs_failed": "无法分享日志，请重试。",
   "failed": "失败！",
   "next_week": "下周",
   "sync_button_upload": "仅上传",
@@ -1009,7 +1010,7 @@
   "source": "来源",
   "label_value": "{label}：{value}",
   "url": "URL",
-  "beta_version": "测试版 ({version})",
+  "stable_version": "稳定版 ({version})",
   "empty_placeholder": "空",
   "error": "错误",
   "error_with_message": "错误：{error}",
@@ -1216,7 +1217,7 @@
       "value": {}
     }
   },
-  "@beta_version": {
+  "@stable_version": {
     "placeholders": {
       "version": {}
     }

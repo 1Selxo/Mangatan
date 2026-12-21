@@ -258,24 +258,33 @@ String fingerprintOf(Object error) {
 /// also removes the account name from every file path in a stack.
 String redact(String text) {
   var out = text.replaceAllMapped(
-    RegExp(r'https?://([^\s/"\)]+)(/[^\s"\)]*)?'),
-    (m) => 'https://${m.group(1)}/...',
+    RegExp(
+      r'''https?://([^\s/"'?#)]+)(?:[/?#][^\s"')]*)?''',
+      caseSensitive: false,
+    ),
+    (m) => 'https://${m.group(1)!.split('@').last}/...',
   );
-  out = out.replaceAll(RegExp(r'/(?:Users|home)/[^/\s]+'), '~');
   out = out.replaceAll(
-    RegExp(r'C:\\Users\\[^\\\s]+', caseSensitive: false),
+    RegExp(
+      r'''(?:[a-z]:)?[\\/](?:Users|home)[\\/][^\\/\r\n"']+''',
+      caseSensitive: false,
+    ),
     '~',
   );
-  // Anything that looks like a credential, in a header dump or a query.
+  // A cookie can contain several values and an authorization header includes
+  // the scheme and the credential. Hiding only the first word leaks the rest.
   out = out.replaceAllMapped(
     RegExp(
       r'(authorization|cookie|token|api[_-]?key|password|secret)'
-      r'''(["']?\s*[:=]\s*["']?)([^\s,;"'}\)]+)''',
+      r'''(["']?[ \t]*[:=][ \t]*)[^\r\n]*''',
       caseSensitive: false,
     ),
     (m) => '${m.group(1)}${m.group(2)}<removed>',
   );
-  return out;
+  return out.replaceAll(
+    RegExp(r'\bBearer\s+[^\s,;]+', caseSensitive: false),
+    '<removed>',
+  );
 }
 
 /// The errors the app caught, kept across launches so they can be reported.

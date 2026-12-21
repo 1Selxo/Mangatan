@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:mangayomi/providers/storage_provider.dart';
@@ -6,51 +7,56 @@ import 'package:mangayomi/repositories/settings_repository.dart';
 import 'package:path/path.dart' as path;
 
 class AppLogger {
-  static File? _logFile;
   static IOSink? _sink;
-  static bool _initialized = false;
-  static bool _busy = false;
+  static int _savingGeneration = 0;
 
-  // Startup errors are raised before the settings are read, so they are held
-  // here until init decides whether to write them. Bounded so a disabled
-  // logger cannot grow without limit.
-  static const _maxPending = 200;
-  static final List<String> _pending = [];
+  // Keep the latest messages available for an explicit share even when
+  // saving logs across launches is off or storage is unavailable.
+  static const _maxEntries = 200;
+  static const _maxBytes = 100 * 1024;
+  static final List<String> _recent = [];
+  static String _previous = '';
 
-  /// Initialize the logger
   static Future<void> init() async {
-    if (_initialized || _busy) return;
-    _busy = true;
+    if ((await settingsRepository.currentAsync)?.enableLogs ?? false) {
+      await startSaving(includeStartup: true);
+    }
+  }
+
+  static Future<void> startSaving({
+    Directory? directory,
+    bool includeStartup = false,
+  }) async {
+    if (_sink != null) return;
+    final generation = ++_savingGeneration;
     try {
-      final enabled =
-          (await settingsRepository.currentAsync)?.enableLogs ?? false;
-      if (!enabled) {
-        _pending.clear();
-        return;
-      }
-      final storage = StorageProvider();
-      final directory = await storage.getDefaultDirectory();
-      _logFile = File(path.join(directory!.path, 'logs.txt'));
-
-      if (await _logFile!.exists() && await _logFile!.length() > 100 * 1024) {
-        await _logFile!.delete();
-      }
-
-      if (!await _logFile!.exists()) {
-        await _logFile!.create(recursive: true);
+      directory ??= await StorageProvider().getDefaultDirectory();
+      if (directory == null) return;
+      final file = File(path.join(directory.path, 'logs.txt'));
+      await file.create(recursive: true);
+      // The end of the last session can be the only trace of a crash.
+      final size = await file.length();
+      if (includeStartup || size > _maxBytes) {
+        final tail = await _readTail(file, size);
+        if (generation != _savingGeneration) return;
+        if (includeStartup) _previous = tail;
+        if (size > _maxBytes) await file.writeAsString(tail);
       }
 
-      _sink = _logFile!.openWrite(mode: FileMode.append);
-      _initialized = true;
+      // The switch may already be off by the time storage is ready.
+      if (generation != _savingGeneration) return;
+      _sink = file.openWrite(mode: FileMode.append);
 
-      for (final line in _pending) {
-        _sink!.writeln(line);
+      // Switching saving on mid-session must not persist older activity.
+      if (includeStartup) {
+        for (final line in _recent) {
+          _sink!.writeln(line);
+        }
       }
-      _pending.clear();
-
-      log('\n\nLogger initialized\n\n');
-    } finally {
-      _busy = false;
+      log('Logger initialized');
+    } on IOException catch (error) {
+      // A failure to open optional log storage must not abort app startup.
+      log('Could not save logs: $error', logLevel: LogLevel.warning);
     }
   }
 
@@ -61,26 +67,43 @@ class AppLogger {
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
 
     final logMessage = '[$timestamp][${logLevel.toString()}] $message';
-    if (!_initialized || _sink == null) {
-      if (_pending.length >= _maxPending) _pending.removeAt(0);
-      _pending.add(logMessage);
-      return;
-    }
-    _sink!.writeln(logMessage);
+    if (_recent.length >= _maxEntries) _recent.removeAt(0);
+    _recent.add(
+      logMessage.length > 4096
+          ? '${logMessage.substring(0, 4096)}…'
+          : logMessage,
+    );
+    _sink?.writeln(logMessage);
+  }
+
+  // Reading from memory includes messages still buffered by IOSink. Flushing
+  // the live sink would prevent other callbacks from logging during the share.
+  static String snapshot() =>
+      [if (_previous.isNotEmpty) _previous.trimRight(), ..._recent].join('\n');
+
+  static Future<String> _readTail(File file, int size) async {
+    final start = size > _maxBytes ? size - _maxBytes : 0;
+    final text = await file
+        .openRead(start, size)
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join();
+    // Drop a partial first line, which can start in the middle of a secret.
+    if (start == 0) return text;
+    final newline = text.indexOf('\n');
+    return newline < 0 ? '' : text.substring(newline + 1);
+  }
+
+  static Future<void> stopSaving() async {
+    _savingGeneration++;
+    final sink = _sink;
+    _sink = null;
+    _previous = '';
+    await sink?.close();
   }
 
   static Future<void> dispose() async {
-    if (!_initialized || _busy) return;
-    _busy = true;
-    try {
-      await _sink?.flush();
-      await _sink?.close();
-      _sink = null;
-      _logFile = null;
-      _initialized = false;
-    } finally {
-      _busy = false;
-    }
+    _recent.clear();
+    await stopSaving();
   }
 }
 

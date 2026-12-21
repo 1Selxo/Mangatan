@@ -735,21 +735,24 @@ class AppLocalizationsKo extends AppLocalizations {
   String get version => '버전';
 
   @override
-  String beta_version(Object version) {
-    return '베타 ($version)';
+  String stable_version(Object version) {
+    return '안정 버전 ($version)';
   }
 
   @override
   String get check_for_update => '업데이트 확인';
 
   @override
-  String get logs_on => '로깅 활성화';
+  String get logs_on => '다시 시작해도 로그 유지';
 
   @override
-  String get share_app_logs => '앱 로그 공유';
+  String get share_app_logs => '로그 공유';
 
   @override
-  String get no_app_logs => '사용 가능한 log.txt가 없습니다!';
+  String get share_app_logs_subtitle => '최근 활동, 오류, 앱 버전 및 기기 정보가 포함됩니다.';
+
+  @override
+  String get share_logs_failed => '로그를 공유할 수 없습니다. 다시 시도해 주세요.';
 
   @override
   String get failed => '실패!';

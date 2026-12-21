@@ -368,9 +368,10 @@
   "default_subtitle_language": "ডিফল্ট উপশিৰোনাম ভাষা",
   "follow_system_theme": "ছিষ্টেম থিম অনুসৰণ কৰক",
   "concurrent_downloads": "সমসাময়িক ডাউনলোড",
-  "logs_on": "লগিং সক্ষম কৰক",
-  "share_app_logs": "এপ লগ শ্বেয়াৰ কৰক",
-  "no_app_logs": "কোনো log.txt ফাইল উপলব্ধ নাই!",
+  "logs_on": "পুনৰাৰম্ভৰ পাছতো লগ ৰাখক",
+  "share_app_logs": "লগ শ্বেয়াৰ কৰক",
+  "share_app_logs_subtitle": "শেহতীয়া কাৰ্যকলাপ, ত্ৰুটি, এপৰ সংস্কৰণ আৰু ডিভাইচৰ বিৱৰণ অন্তৰ্ভুক্ত থাকে।",
+  "share_logs_failed": "লগ শ্বেয়াৰ কৰিব পৰা নগ’ল। আকৌ চেষ্টা কৰক।",
   "failed": "বিফল!",
   "next_week": "পৰৱৰ্তী সপ্তাহ",
   "by_episode_number": "খণ্ড নম্বৰ অনুসৰি",
@@ -975,7 +976,7 @@
   "source": "উত্স",
   "label_value": "{label}: {value}",
   "url": "URL",
-  "beta_version": "বিটা ({version})",
+  "stable_version": "সুস্থিৰ ({version})",
   "empty_placeholder": "খালি",
   "error": "ত্ৰুটি",
   "error_with_message": "ত্ৰুটি: {error}",
@@ -1182,7 +1183,7 @@
       "value": {}
     }
   },
-  "@beta_version": {
+  "@stable_version": {
     "placeholders": {
       "version": {}
     }

@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:mangayomi/services/crash_native.dart';
 import 'package:mangayomi/services/crash_report.dart';
+import 'package:mangayomi/utils/log/logger.dart';
 
 /// Tells [CrashReports] which screen the app is on, so a recorded error says
 /// where it happened.
@@ -26,6 +27,7 @@ class CrashRouteObserver extends NavigatorObserver {
   void _record(String? screen) {
     CrashReports.screen = screen;
     NativeCrashHandler.setContext(screen ?? '');
+    if (screen != null) AppLogger.log('Screen $screen');
   }
 
   static String? _name(Route<dynamic>? route) {
@@ -34,7 +36,8 @@ class CrashRouteObserver extends NavigatorObserver {
     final name = settings.name;
     if (name == null || name.isEmpty) return null;
     // A go_router path can carry ids: /mangaDetail/1234 says which manga.
-    final firstSegment = name.split('/').where((e) => e.isNotEmpty).firstOrNull;
+    final path = name.split(RegExp('[?#]')).first;
+    final firstSegment = path.split('/').where((e) => e.isNotEmpty).firstOrNull;
     return firstSegment == null ? '/' : '/$firstSegment';
   }
 }

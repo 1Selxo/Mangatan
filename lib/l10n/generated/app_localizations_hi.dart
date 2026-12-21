@@ -751,21 +751,25 @@ class AppLocalizationsHi extends AppLocalizations {
   String get version => 'संस्करण';
 
   @override
-  String beta_version(Object version) {
-    return 'बीटा ($version)';
+  String stable_version(Object version) {
+    return 'स्थिर ($version)';
   }
 
   @override
   String get check_for_update => 'अपडेट के लिए जांचें';
 
   @override
-  String get logs_on => 'लॉगिंग सक्षम करें';
+  String get logs_on => 'रीस्टार्ट के बाद भी लॉग रखें';
 
   @override
-  String get share_app_logs => 'ऐप लॉग साझा करें';
+  String get share_app_logs => 'लॉग शेयर करें';
 
   @override
-  String get no_app_logs => 'कोई log.txt फ़ाइल उपलब्ध नहीं!';
+  String get share_app_logs_subtitle =>
+      'इसमें हाल की गतिविधि, गड़बड़ियाँ, ऐप्लिकेशन का वर्शन और डिवाइस की जानकारी होती है।';
+
+  @override
+  String get share_logs_failed => 'लॉग शेयर नहीं हो सके। फिर से कोशिश करें।';
 
   @override
   String get failed => 'विफल!';

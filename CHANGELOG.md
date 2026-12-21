@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 1.3.5+227 - 2026-12-21
+
+- Added a second subtitle track at the top of the video with an optional
+  hover or touch reveal. Jimaku now finds ASS, SSA and WebVTT files too.
+- Fixed missing imported novels after Chimahon sync, added EPUB downloads
+  for supported LNReader sources and corrected stretched EPUB covers.
+- Improved stability when looking up words inside dictionary popups.
+- Added **Share logs** to **Settings → About** and updated the release
+  label to **Stable**.
+
+See the [full release notes](docs/releases/v1.3.5.md).
+
 ## 1.3.4+226 - 2026-12-20
 
 - Jimaku now finds matching anime and live-action subtitle tracks for the

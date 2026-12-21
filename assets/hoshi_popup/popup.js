@@ -2079,6 +2079,10 @@ window.navigateBack = () => navigate(backStack, forwardStack);
 window.navigateForward = () => navigate(forwardStack, backStack);
 window.resetHoshiNavigation = () => {
     resetDictionaryMediaObserver();
+    // A reused popup may now belong to a different parent or mining context.
+    selectedDictionaries = {};
+    lastSelection = '';
+    closeOverlay();
     backStack.length = 0;
     forwardStack.length = 0;
     reportNavigationState();

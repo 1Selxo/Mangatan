@@ -400,16 +400,66 @@ class _DictionaryPopupRequest {
 }
 
 class _DictionaryChildPopup {
-  _DictionaryChildPopup({
-    required this.id,
-    required this.request,
-    required this.rect,
-  });
+  _DictionaryChildPopup({required this.request, required this.rect});
 
-  final int id;
   final _DictionaryPopupRequest request;
   final Rect rect;
   final controller = HoshiDictionaryPopupController();
+}
+
+/// The root has its own persistent WebView. On Windows, keep three more for
+/// nested definitions. WebView2 can still be creating a texture or replying
+/// to JavaScript when a sibling lookup replaces a child. Reuse those views
+/// instead of destroying them on every click, and keep the full back stack
+/// independently of the number of native surfaces.
+@visibleForTesting
+class DictionaryPopupChildren<T extends Object> {
+  DictionaryPopupChildren({required this.reuseViews});
+
+  static const _viewLimit = 3;
+  final bool reuseViews;
+  final _stack = <T>[];
+  int _allocated = 0;
+  int _generation = 0;
+
+  int get length => _stack.length;
+  T operator [](int index) => _stack[index];
+
+  int get _first => reuseViews ? math.max(0, length - _viewLimit) : 0;
+  Iterable<T> get visible => _stack.skip(_first);
+
+  /// Slots stay mounted offstage when unused. On overflow, the oldest
+  /// visible slot moves to the front, leaving the other views untouched.
+  Iterable<({Key key, int index, T? child})> get views sync* {
+    for (var i = _first; i < math.max(length, _allocated); i++) {
+      final child = i < length ? _stack[i] : null;
+      final key = reuseViews ? ValueKey(i % _viewLimit) : ObjectKey(child);
+      yield (key: key, index: i, child: child);
+    }
+  }
+
+  bool contains(int index, T child) =>
+      index >= _first && index < length && identical(_stack[index], child);
+
+  int beginLookup() => ++_generation;
+  bool isCurrent(int generation) => generation == _generation;
+
+  void replaceAfter(int parentIndex, T child) {
+    closeAfter(parentIndex);
+    _stack.add(child);
+    if (reuseViews && _allocated < length && _allocated < _viewLimit) {
+      _allocated++;
+    }
+  }
+
+  bool closeAfter(int parentIndex) {
+    // A second click can clear the selection before its first result arrives.
+    _generation++;
+    final keep = parentIndex + 1;
+    if (keep >= length) return false;
+    _stack.removeRange(keep, length);
+    return true;
+  }
 }
 
 class _DictionaryPopupOverlayHost extends StatefulWidget {
@@ -447,9 +497,9 @@ class _DictionaryPopupOverlayHostState
   int? _pendingOutsidePointer;
   int? _pendingOutsideGeneration;
   final _rootController = HoshiDictionaryPopupController();
-  final List<_DictionaryChildPopup> _children = [];
-  int _nextChildId = 0;
-  int _childLookupGeneration = 0;
+  final _children = DictionaryPopupChildren<_DictionaryChildPopup>(
+    reuseViews: defaultTargetPlatform == TargetPlatform.windows,
+  );
 
   bool get isVisible => _visible;
 
@@ -514,7 +564,7 @@ class _DictionaryPopupOverlayHostState
 
   Iterable<Rect> get _visiblePopupBounds sync* {
     yield _popupBounds;
-    for (final child in _children) {
+    for (final child in _children.visible) {
       yield child.rect;
     }
   }
@@ -587,7 +637,7 @@ class _DictionaryPopupOverlayHostState
   bool _handleHardwareKey(KeyEvent event) {
     if (!_visible || event is! KeyDownEvent) return false;
     if (!dictionaryPopupIsDismissKey(event.logicalKey)) return false;
-    if (_children.isNotEmpty) {
+    if (_children.length > 0) {
       _dismissChild(_children.length - 1);
       return true;
     }
@@ -619,8 +669,7 @@ class _DictionaryPopupOverlayHostState
     final completer = Completer<void>();
     _rememberFocusBeforePopup();
     setState(() {
-      _children.clear();
-      _childLookupGeneration++;
+      _children.closeAfter(-1);
       _request = _DictionaryPopupRequest(
         text: text,
         miningContext: miningContext,
@@ -686,8 +735,7 @@ class _DictionaryPopupOverlayHostState
     setState(() {
       _visible = false;
       _reportedHovered = false;
-      _children.clear();
-      _childLookupGeneration++;
+      _children.closeAfter(-1);
       _dismissOnOutsideTap = true;
       _left = -_width - 100;
       _top = 0;
@@ -709,15 +757,15 @@ class _DictionaryPopupOverlayHostState
     required HoshiDictionaryTextSelection selection,
   }) async {
     final query = selection.text.trim();
-    if (query.isEmpty) return 0;
+    if (!mounted || !_visible || query.isEmpty) return 0;
     unawaited(MiningPreferences.recordDictionaryLookup(query));
-    final generation = ++_childLookupGeneration;
+    final generation = _children.beginLookup();
     final resultsFuture = DictionaryLookupPopup.lookup(
       query,
       profile: _request.profile,
     );
     final results = await resultsFuture;
-    if (!mounted || generation != _childLookupGeneration || results.isEmpty) {
+    if (!mounted || !_children.isCurrent(generation) || results.isEmpty) {
       return 0;
     }
     final matched = results.first.matched.length;
@@ -732,7 +780,6 @@ class _DictionaryPopupOverlayHostState
       preferredSize: Size(_preferences.width, _preferences.height),
     );
     final child = _DictionaryChildPopup(
-      id: ++_nextChildId,
       rect: rect,
       request: _DictionaryPopupRequest(
         text: query,
@@ -743,32 +790,22 @@ class _DictionaryPopupOverlayHostState
         onHoverChanged: _request.onHoverChanged,
       ),
     );
-    setState(() {
-      final keep = parentIndex + 1;
-      if (_children.length > keep) {
-        _children.removeRange(keep, _children.length);
-      }
-      _children.add(child);
-    });
+    setState(() => _children.replaceAfter(parentIndex, child));
     return matched;
   }
 
   void _closeChildrenAfter(int parentIndex) {
-    final keep = parentIndex + 1;
-    if (_children.length <= keep) return;
-    _childLookupGeneration++;
-    setState(() => _children.removeRange(keep, _children.length));
+    if (_children.closeAfter(parentIndex)) setState(() {});
   }
 
   void _dismissChild(int index) {
     if (index < 0 || index >= _children.length) return;
-    _childLookupGeneration++;
     if (index == 0) {
       unawaited(_rootController.clearSelection());
     } else {
       unawaited(_children[index - 1].controller.clearSelection());
     }
-    setState(() => _children.removeRange(index, _children.length));
+    _closeChildrenAfter(index - 1);
   }
 
   @override
@@ -841,12 +878,22 @@ class _DictionaryPopupOverlayHostState
                       },
                       onDismiss: () =>
                           dismiss(expectedGeneration: presentationGeneration),
-                      onTextSelected: (selection) => _openChild(
-                        parentIndex: -1,
-                        parentRect: _popupBounds,
-                        selection: selection,
-                      ),
-                      onTapOutside: () => _closeChildrenAfter(-1),
+                      onTextSelected: (selection) {
+                        if (presentationGeneration != _presentationGeneration ||
+                            !identical(request, _request)) {
+                          return 0;
+                        }
+                        return _openChild(
+                          parentIndex: -1,
+                          parentRect: _popupBounds,
+                          selection: selection,
+                        );
+                      },
+                      onTapOutside: () {
+                        if (presentationGeneration == _presentationGeneration) {
+                          _closeChildrenAfter(-1);
+                        }
+                      },
                     ),
                   ),
                 ),
@@ -854,50 +901,77 @@ class _DictionaryPopupOverlayHostState
             ),
           ),
         ),
-        for (final indexed in _children.indexed)
-          Positioned(
-            key: ValueKey('dictionary-child-popup-${indexed.$2.id}'),
-            left: indexed.$2.rect.left,
-            top: indexed.$2.rect.top,
-            width: indexed.$2.rect.width,
-            height: indexed.$2.rect.height,
-            child: MouseRegion(
-              onEnter: (_) => _reportHover(true),
-              onExit: (_) => _reportHover(false),
-              child: Theme(
-                data: popupTheme.copyWith(
-                  textTheme: popupTheme.textTheme.apply(
-                    fontSizeFactor: _preferences.fontSize / 14,
-                  ),
+        for (final view in _children.views)
+          _buildChild(view.key, view.index, view.child, popupTheme),
+      ],
+    );
+  }
+
+  Widget _buildChild(
+    Key key,
+    int index,
+    _DictionaryChildPopup? child,
+    ThemeData popupTheme,
+  ) {
+    final rect = child?.rect ?? _popupBounds;
+    // Drop the previous results and mining context when a slot is parked.
+    final request = child?.request ?? _warmRequest;
+    bool active() =>
+        mounted && child != null && _children.contains(index, child);
+    return Positioned(
+      key: key,
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+      child: Offstage(
+        offstage: child == null,
+        child: ExcludeFocus(
+          excluding: child == null,
+          child: MouseRegion(
+            onEnter: (_) => _reportHover(true),
+            onExit: (_) => _reportHover(false),
+            child: Theme(
+              data: popupTheme.copyWith(
+                textTheme: popupTheme.textTheme.apply(
+                  fontSizeFactor: _preferences.fontSize / 14,
                 ),
-                child: Material(
-                  elevation: _preferences.eInkMode ? 0 : 12,
-                  clipBehavior: Clip.antiAlias,
-                  borderRadius: BorderRadius.circular(
-                    _preferences.eInkMode ? 0 : 8,
-                  ),
-                  color: popupTheme.colorScheme.surface,
-                  child: _dictionaryPopupRenderer(
-                    controller: indexed.$2.controller,
-                    text: indexed.$2.request.text,
-                    profile: indexed.$2.request.profile,
-                    miningContext: indexed.$2.request.miningContext,
-                    initialResults: indexed.$2.request.initialResults,
-                    preferences: _preferences,
-                    onMatchChanged: (_) {},
-                    onDismiss: () => _dismissChild(indexed.$1),
-                    onTextSelected: (selection) => _openChild(
-                      parentIndex: indexed.$1,
-                      parentRect: indexed.$2.rect,
+              ),
+              child: Material(
+                elevation: _preferences.eInkMode ? 0 : 12,
+                clipBehavior: Clip.antiAlias,
+                borderRadius: BorderRadius.circular(
+                  _preferences.eInkMode ? 0 : 8,
+                ),
+                color: popupTheme.colorScheme.surface,
+                child: _dictionaryPopupRenderer(
+                  controller: child?.controller,
+                  text: request.text,
+                  profile: _request.profile,
+                  miningContext: request.miningContext,
+                  initialResults: request.initialResults,
+                  preferences: _preferences,
+                  onMatchChanged: (_) {},
+                  onDismiss: () {
+                    if (active()) _dismissChild(index);
+                  },
+                  onTextSelected: (selection) {
+                    if (!active()) return 0;
+                    return _openChild(
+                      parentIndex: index,
+                      parentRect: rect,
                       selection: selection,
-                    ),
-                    onTapOutside: () => _closeChildrenAfter(indexed.$1),
-                  ),
+                    );
+                  },
+                  onTapOutside: () {
+                    if (active()) _closeChildrenAfter(index);
+                  },
                 ),
               ),
             ),
           ),
-      ],
+        ),
+      ),
     );
   }
 

@@ -64,6 +64,13 @@ void main() {
           resolved.jarPath,
           path.join(root.path, 'MExtensionServer-v1.0.6.0.jar'),
         );
+        final selected = await findExistingExtensionServer(
+          root,
+          java: '',
+          jar: '',
+        );
+        expect(selected?.jrePath, resolved.jrePath);
+        expect(selected?.jarPath, resolved.jarPath);
       },
       skip: !Platform.isLinux,
     );
@@ -123,6 +130,33 @@ void main() {
       );
     }, skip: !Platform.isLinux);
   });
+
+  test(
+    'folder detection still finds nested custom files without markers',
+    () async {
+      final root = await Directory.systemTemp.createTemp('custom-server-');
+      addTearDown(() => root.delete(recursive: true));
+      final java = await File(
+        path.join(
+          root.path,
+          'tools',
+          'bin',
+          Platform.isWindows ? 'java.exe' : 'java',
+        ),
+      ).create(recursive: true);
+      final jar = await File(
+        path.join(root.path, 'lib', 'MExtensionServer-v1.5.jar'),
+      ).create(recursive: true);
+
+      final selected = await findExistingExtensionServer(
+        root,
+        java: '',
+        jar: '',
+      );
+      expect(selected?.jrePath, java.path);
+      expect(selected?.jarPath, jar.path);
+    },
+  );
 
   group('managed directory guard', () {
     test('recognises the documented system locations', () {
@@ -221,6 +255,17 @@ void main() {
         ),
         21,
       );
+    });
+
+    test('reads the actual JRE version from a bundled release file', () {
+      expect(
+        parseJreMajorVersion(
+          'IMPLEMENTOR_VERSION="99"\nJAVA_VERSION="21.0.13.1"\n',
+        ),
+        21,
+      );
+      expect(parseJreMajorVersion('JAVA_VERSION="1.8.0_452"'), 8);
+      expect(parseJreMajorVersion('OS_VERSION="10.0"'), isNull);
     });
 
     test('parses a too-old runtime so the launch can be refused', () {

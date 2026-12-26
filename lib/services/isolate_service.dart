@@ -17,8 +17,13 @@ import 'package:mangayomi/utils/log/log.dart';
 class _IsolateData {
   final SendPort sendPort;
   final RootIsolateToken rootIsolateToken;
+  final String databaseDirectory;
 
-  _IsolateData({required this.sendPort, required this.rootIsolateToken});
+  _IsolateData({
+    required this.sendPort,
+    required this.rootIsolateToken,
+    required this.databaseDirectory,
+  });
 }
 
 class _IsolateWorker {
@@ -35,6 +40,7 @@ class _IsolateWorker {
       _IsolateData(
         sendPort: receivePort!.sendPort,
         rootIsolateToken: rootToken,
+        databaseDirectory: isar.directory!,
       ),
     );
 
@@ -143,7 +149,12 @@ class GetIsolateService {
 
     await initializeDateFormatting();
 
-    isar = await StorageProvider().initDB(null, inspector: kDebugMode);
+    // The main isolate already selected the directory and ran migrations.
+    // Repeating them here can mark an already refreshed tracker as pending.
+    isar = await StorageProvider().openDatabase(
+      isolateData.databaseDirectory,
+      inspector: kDebugMode,
+    );
 
     final receivePort = ReceivePort();
     Zone.current

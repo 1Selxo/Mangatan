@@ -319,6 +319,7 @@ class CustomExtendedNetworkImageProvider
     bool includeLive = true,
   }) async {
     final String md5Key = cacheKey ?? keyToMd5(normalizeCacheUrl(url));
+    _failedUntil.remove(md5Key);
     try {
       final Directory cacheImagesDirectory = await StorageProvider()
           .createCacheDirectory(imageCacheFolderName);
@@ -368,7 +369,9 @@ class CustomExtendedNetworkImageProvider
     }
 
     final String md5Key = cacheKey ?? keyToMd5(normalizeCacheUrl(key.url));
-    final failedUntil = _failedUntil[md5Key];
+    // A thumbnail timeout must not block opening the full image or a reader
+    // page, which may already have its own file on disk.
+    final failedUntil = timeLimit == null ? null : _failedUntil[md5Key];
     if (failedUntil != null) {
       if (DateTime.now().isBefore(failedUntil)) {
         return Future<ui.Codec>.error(

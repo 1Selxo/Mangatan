@@ -36,6 +36,7 @@ class ExtensionServerInstaller {
     required String asset,
     required String installedVersion,
     ExtensionServerRelease? release,
+    bool stageForNextLaunch = false,
     void Function(int received, int total)? onProgress,
   }) async {
     if (isManagedExtensionServerDirectory(root.path)) {
@@ -49,7 +50,7 @@ class ExtensionServerInstaller {
       return null;
     }
     await root.create(recursive: true);
-    final staging = await root.createTemp('mangatan-runtime-');
+    final staging = await root.createTemp(extensionRuntimePrefix);
     final zip = File(path.join(staging.path, 'bundle.zip'));
     try {
       await latest.download(client, zip, onProgress: onProgress);
@@ -70,7 +71,13 @@ class ExtensionServerInstaller {
           throw FileSystemException('Could not make Java executable', java);
         }
       }
-      await File(path.join(staging.path, '.mangatan-runtime'))
+      // Write the owner marker last so folder detection never sees a staged
+      // bundle as a finished installation while these writes are in progress.
+      if (stageForNextLaunch) {
+        await File(path.join(staging.path, extensionRuntimePendingMarker))
+            .writeAsString(asset, flush: true);
+      }
+      await File(path.join(staging.path, extensionRuntimeOwnerMarker))
           .writeAsString(path.basename(jar));
       return SystemExtensionServerPaths(jrePath: java, jarPath: jar);
     } catch (_) {
@@ -79,16 +86,77 @@ class ExtensionServerInstaller {
     }
   }
 
+  /// Claim an update from a previous session once. Only inspect our own
+  /// immediate child directories, never a path read from the marker.
+  static Future<SystemExtensionServerPaths?> takeStagedUpdate(
+    Directory root, {
+    required String asset,
+    required String java,
+    required String jar,
+  }) async {
+    if (!canAutoUpdateServer(root, java, jar)) return null;
+    final currentVersion = resolveInstalledExtensionServerVersion(jar);
+    try {
+      await for (final dir in root.list(followLinks: false)) {
+        if (dir is! Directory ||
+            !path.basename(dir.path).startsWith(extensionRuntimePrefix) ||
+            path.isWithin(dir.path, java) ||
+            path.isWithin(dir.path, jar)) {
+          continue;
+        }
+        try {
+          final pending = File(
+            path.join(dir.path, extensionRuntimePendingMarker),
+          );
+          if (!await pending.exists() ||
+              await pending.readAsString() != asset) {
+            continue;
+          }
+          final owner = File(path.join(dir.path, extensionRuntimeOwnerMarker));
+          final candidateJar = await findExtensionServerJar(dir);
+          if (candidateJar == null ||
+              !await owner.exists() ||
+              await owner.readAsString() != path.basename(candidateJar)) {
+            continue;
+          }
+          final candidateJava = await findExtensionServerJavaExecutable(dir);
+          final version = resolveInstalledExtensionServerVersion(candidateJar);
+          await pending.delete();
+          if (candidateJava == null ||
+              !path.isWithin(
+                await dir.resolveSymbolicLinks(),
+                await File(candidateJava).resolveSymbolicLinks(),
+              ) ||
+              compareVersions(currentVersion, version) >= 0) {
+            await discard(root, candidateJar);
+            continue;
+          }
+          return SystemExtensionServerPaths(
+            jrePath: candidateJava,
+            jarPath: candidateJar,
+          );
+        } on FileSystemException {
+          // An unreadable sibling must not hide the next complete update.
+        } on FormatException {
+          // Ignore a corrupt marker and continue searching.
+        }
+      }
+    } on FileSystemException {
+      // An unavailable root must never block the working runtime.
+    }
+    return null;
+  }
+
   /// Only clean directories this installer created, never a legacy installation
   /// folder, which may contain unrelated user data.
   static Future<void> discard(Directory root, String jar) async {
     if (jar.isEmpty || isManagedExtensionServerDirectory(root.path)) return;
     final dir = File(jar).parent;
     if (!path.equals(dir.parent.path, root.path) ||
-        !path.basename(dir.path).startsWith('mangatan-runtime-')) {
+        !path.basename(dir.path).startsWith(extensionRuntimePrefix)) {
       return;
     }
-    final marker = File(path.join(dir.path, '.mangatan-runtime'));
+    final marker = File(path.join(dir.path, extensionRuntimeOwnerMarker));
     try {
       if (await marker.exists() &&
           await marker.readAsString() == path.basename(jar)) {

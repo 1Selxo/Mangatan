@@ -1,10 +1,15 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:isolate';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:mangayomi/models/manga.dart';
+import 'package:mangayomi/models/page.dart';
 import 'package:mangayomi/services/download_manager/download_isolate_pool.dart';
 import 'package:mangayomi/services/download_manager/m3u8/models/download.dart';
+import 'package:path/path.dart' as p;
 
 void fakeWorker(SendPort mainPort) {
   final port = ReceivePort();
@@ -20,6 +25,80 @@ void brokenWorker(SendPort mainPort) =>
     throw StateError('Test startup failure');
 
 void main() {
+  group('manga page downloads', () {
+    late Directory directory;
+    late ReceivePort port;
+
+    setUp(() async {
+      directory = await Directory.systemTemp.createTemp('manga-page-');
+      port = ReceivePort();
+      addTearDown(port.close);
+      addTearDown(() => directory.delete(recursive: true));
+    });
+
+    Future<void> download(MockClient client) {
+      addTearDown(client.close);
+      return downloadFile(
+        PageUrl(
+          'https://example.com/page',
+          fileName: p.join(directory.path, '001'),
+        ),
+        client,
+        ItemType.manga,
+        port.sendPort,
+      );
+    }
+
+    test('empty and error responses never become cached pages', () async {
+      const errors = [
+        '',
+        '  <!DOCTYPE html><html>Unavailable</html>',
+        '{"error":"unavailable"}',
+      ];
+      var attempts = 0;
+      final client = MockClient(
+        (_) async => http.Response(
+          errors[attempts++],
+          200,
+          headers: {'content-type': 'image/jpeg'},
+        ),
+      );
+      await expectLater(
+        download(client),
+        throwsA(isA<DownloadPoolException>()),
+      );
+      expect(attempts, errors.length);
+      expect(await directory.list().toList(), isEmpty);
+    });
+
+    test(
+      'a short page is retried and only a complete image is published',
+      () async {
+        final partial = File(p.join(directory.path, '001.part'));
+        await partial.writeAsString('interrupted write');
+        final image = MockClient.pngResponse().bodyBytes;
+        var attempts = 0;
+        final client = MockClient(
+          (_) async => http.Response.bytes(
+            ++attempts == 1 ? image.sublist(0, 12) : image,
+            200,
+            headers: {
+              'content-type': 'text/html',
+              'content-length': '${image.length}',
+            },
+          ),
+        );
+        await download(client);
+        expect(attempts, 2);
+        expect(await partial.exists(), isFalse);
+        expect(
+          await File(p.join(directory.path, '001.png')).readAsBytes(),
+          image,
+        );
+      },
+    );
+  });
+
   test(
     'cancellation during cold worker initialization prevents submission',
     () async {

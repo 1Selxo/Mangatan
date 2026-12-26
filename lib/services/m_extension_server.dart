@@ -47,13 +47,31 @@ String? embeddedMihonBaseUrlFromResponse(Map<Object?, Object?>? response) {
   return 'http://127.0.0.1:$port';
 }
 
-/// Extracts the feature (major) version from `java -version` output.
+/// A reader retry can outlive the scene that requested it. Only a resumed
+/// scene may override an explicit suspension. During route restoration the
+/// binding can still report inactive after the foreground callback.
+@visibleForTesting
+bool canStartIosMihonBridge(
+  AppLifecycleState? state, {
+  required bool foregroundRequest,
+  required bool wasForeground,
+}) => switch (state) {
+  AppLifecycleState.resumed => true,
+  AppLifecycleState.inactive => foregroundRequest && wasForeground,
+  null => wasForeground,
+  _ => false,
+};
+
+/// Extracts the feature version from a JRE release file or `java -version`.
 ///
 /// Handles both the modern scheme (`"21.0.12"` -> 21) and the legacy `1.x`
 /// scheme (`"1.8.0_452"` -> 8). Returns null when no version is present.
 @visibleForTesting
 int? parseJreMajorVersion(String output) {
-  final match = RegExp(r'version\s+"(\d+)(?:\.(\d+))?').firstMatch(output);
+  final match = RegExp(
+    r'(?:^JAVA_VERSION=|version\s+)"(\d+)(?:\.(\d+))?',
+    multiLine: true,
+  ).firstMatch(output);
   if (match == null) return null;
   final first = int.tryParse(match.group(1)!);
   if (first == null) return null;
@@ -86,7 +104,9 @@ class MExtensionServerPlatform {
   static int _lifecycleGeneration = 0;
   static bool _iosAppIsForeground = true;
   static bool _iosBridgeWasRequested = false;
-  static bool _iosBridgeIsReady = false;
+  // Only publish the exact loopback URL whose capabilities we verified.
+  // A saved fallback URL can change while the same JVM is still running.
+  static String? _verifiedIosBaseUrl;
   static bool _iosRestartOnResume = false;
   static int? _iosResumePort;
   static String? _lastIosBridgeError;
@@ -140,6 +160,8 @@ class MExtensionServerPlatform {
 
   String get baseUrl => _baseUrl;
 
+  bool get hasBridgeAddress => _baseUrl != _unavailableBaseUrl;
+
   Future<bool> _checkHealth(String baseUrl) async {
     if (baseUrl == _unavailableBaseUrl) return false;
     try {
@@ -164,36 +186,42 @@ class MExtensionServerPlatform {
   }) {
     if (Platform.isIOS) {
       _iosBridgeWasRequested = true;
-      final lifecycleState = WidgetsBinding.instance.lifecycleState;
-      if (foregroundRequest ||
-          lifecycleState == AppLifecycleState.resumed ||
-          lifecycleState == null) {
-        // Lifecycle notifications and image retries can race during route
-        // restoration. Trust Flutter's current state instead of a stale
-        // notification cached before the route became visible.
-        _iosAppIsForeground = true;
-      } else {
-        _iosAppIsForeground = false;
-      }
-      if (!_iosAppIsForeground) {
+      if (!canStartIosMihonBridge(
+        WidgetsBinding.instance.lifecycleState,
+        foregroundRequest: foregroundRequest,
+        wasForeground: _iosAppIsForeground,
+      )) {
         _iosRestartOnResume = true;
         return Future<void>.value();
       }
+      _iosAppIsForeground = true;
     }
 
     final pending = _pendingStart;
-    if (pending != null) return pending;
+    final replacing = isDesktop && install != null;
+    if (pending != null && !replacing) return pending;
 
+    // Reserve the whole stop-and-install operation. A source opening while
+    // the old JVM shuts down must join the explicit update, not race it.
+    final stopping = replacing ? stopServer() : null;
     final generation = _lifecycleGeneration;
     final requestedPort = preferredPort ?? _preferredRestartPort;
     _preferredRestartPort = null;
     late final Future<void> operation;
-    final startOperation = Platform.isIOS
-        ? _startEmbeddedIosBridge(generation, requestedPort)
-        : _startServer(generation, requestedPort, install);
-    operation = startOperation.whenComplete(() {
+    Future<void> start() async {
+      if (stopping != null) {
+        await stopping;
+        if (_isCancelled(generation)) return;
+      }
+      return Platform.isIOS
+          ? _startEmbeddedIosBridge(generation, requestedPort)
+          : _startServer(generation, requestedPort, install);
+    }
+
+    operation = start().whenComplete(() {
       if (identical(_pendingStart, operation)) {
         _pendingStart = null;
+        setupProgress.value = null;
       }
     });
     _pendingStart = operation;
@@ -219,8 +247,9 @@ class MExtensionServerPlatform {
         await lifecycleTransition;
       } catch (_) {}
       await startServer(preferredPort: preferredPort, foregroundRequest: true);
-      if (_iosBridgeIsReady &&
+      if (_verifiedIosBaseUrl == _baseUrl &&
           identical(lifecycleTransition, _iosLifecycleTransition)) {
+        _iosRestartOnResume = false;
         return;
       }
       if (round == 0) {
@@ -239,10 +268,12 @@ class MExtensionServerPlatform {
       final runningBaseUrl = _baseUrl;
       if (_isLoopbackServer(runningBaseUrl) &&
           await _supportsMangatanMihonBridge(runningBaseUrl)) {
-        _iosBridgeIsReady = true;
+        if (_isCancelled(generation) || !_iosAppIsForeground) return;
+        _verifiedIosBaseUrl = runningBaseUrl;
+        _lastIosBridgeError = null;
         return;
       }
-      _iosBridgeIsReady = false;
+      _verifiedIosBaseUrl = null;
 
       final runningUri = Uri.tryParse(runningBaseUrl);
       if (_isLoopbackServer(runningBaseUrl) &&
@@ -259,6 +290,7 @@ class MExtensionServerPlatform {
       }
 
       for (var attempt = 1; attempt <= _embeddedIosLaunchAttempts; attempt++) {
+        if (_isCancelled(generation) || !_iosAppIsForeground) return;
         try {
           final response = await _embeddedIosChannel
               .invokeMapMethod<String, Object?>('start', <String, Object?>{
@@ -276,8 +308,9 @@ class MExtensionServerPlatform {
                 generation,
                 deadline: const Duration(seconds: 8),
               )) {
+            if (_isCancelled(generation) || !_iosAppIsForeground) return;
             _writeRuntimeBaseUrl(baseUrl);
-            _iosBridgeIsReady = true;
+            _verifiedIosBaseUrl = baseUrl;
             _lastIosBridgeError = null;
             _log('Embedded iPhone Mihon bridge is ready at $baseUrl.');
             return;
@@ -301,7 +334,7 @@ class MExtensionServerPlatform {
         '${lastLaunchError ?? 'unknown startup failure'}',
       );
     } catch (error, stackTrace) {
-      _iosBridgeIsReady = false;
+      _verifiedIosBaseUrl = null;
       _lastIosBridgeError = error.toString();
       _restoreSavedBaseUrl();
       if (_isLoopbackServer(_baseUrl)) {
@@ -332,7 +365,7 @@ class MExtensionServerPlatform {
   Future<void> suspendEmbeddedIosBridge() {
     if (!Platform.isIOS) return Future<void>.value();
     _iosAppIsForeground = false;
-    _iosBridgeIsReady = false;
+    _verifiedIosBaseUrl = null;
     if (!_iosBridgeWasRequested) return Future<void>.value();
     _iosRestartOnResume = true;
 
@@ -369,15 +402,8 @@ class MExtensionServerPlatform {
       final resumePort = _iosResumePort;
       _iosResumePort = null;
       await startServer(preferredPort: resumePort);
-      final restarted =
-          _isLoopbackServer(_baseUrl) &&
-          await _supportsMangatanMihonBridge(_baseUrl);
-      _iosBridgeIsReady = restarted;
-      if (_iosAppIsForeground && restarted) {
-        _iosRestartOnResume = false;
-      } else {
-        _iosRestartOnResume = true;
-      }
+      _iosRestartOnResume =
+          !_iosAppIsForeground || _verifiedIosBaseUrl != _baseUrl;
     });
   }
 
@@ -404,6 +430,13 @@ class MExtensionServerPlatform {
   ) async {
     try {
       final currentBaseUrl = _baseUrl;
+      // Every source request comes through here, including the factory
+      // refresh at launch. One capabilities response already proves health.
+      if (isDesktop &&
+          currentBaseUrl == _desktopServerStartedThisSession &&
+          await _supportsMangatanMihonBridge(currentBaseUrl)) {
+        return;
+      }
       var isRunning = await _checkHealth(currentBaseUrl);
       if (_isCancelled(generation)) return;
       if (isDesktop &&
@@ -446,57 +479,89 @@ class MExtensionServerPlatform {
       }
       if (_isCancelled(generation)) return;
       final asset = extensionServerAssetNameForCurrentPlatform();
+      Directory? root;
       if (asset != null &&
           (install != null || !_checkedForUpdate || !installed)) {
         try {
-          final root =
+          final directory =
               install?.root ??
               await StorageProvider().getExtensionServerDirectory();
-          if (install != null || canAutoUpdateServer(root, java, jar)) {
-            _checkedForUpdate = true;
-            final client = _installerClient = http.Client();
-            setupProgress.value = (received: 0, total: 0);
-            final candidate = await ExtensionServerInstaller(client).prepare(
-              root,
-              asset: asset,
-              release: install?.release,
-              installedVersion: installed
-                  ? resolveInstalledExtensionServerVersion(jar)
-                  : '',
-              onProgress: (received, total) {
-                final previous = setupProgress.value?.received ?? 0;
-                if (received == total || received - previous >= 256 * 1024) {
-                  setupProgress.value = (received: received, total: total);
-                }
-              },
-            );
-            if (candidate != null) {
-              if (!_isCancelled(generation) &&
-                  await _tryLaunch(
-                    generation,
-                    preferredPort,
-                    candidate.jrePath,
-                    candidate.jarPath,
-                  )) {
-                _persistResolvedServerPaths(
-                  candidate.jrePath,
-                  candidate.jarPath,
-                );
-                await ExtensionServerInstaller.discard(root, jar);
-                return;
-              }
-              await ExtensionServerInstaller.discard(root, candidate.jarPath);
-            }
+          if (install != null || canAutoUpdateServer(directory, java, jar)) {
+            root = directory;
           }
         } catch (error) {
           _log(
-            'Extension server setup failed: $error',
+            'Extension server directory unavailable: $error',
             level: LogLevel.warning,
           );
-        } finally {
-          _installerClient?.close();
-          _installerClient = null;
-          setupProgress.value = null;
+        }
+      }
+
+      if (root != null && asset != null && !_isCancelled(generation)) {
+        _checkedForUpdate = true;
+        final installedJar = installed ? jar : '';
+        SystemExtensionServerPaths? candidate;
+        if (install == null) {
+          // A verified bundle can also repair a missing local runtime while
+          // offline. Explicit updates always use the requested release.
+          candidate = await ExtensionServerInstaller.takeStagedUpdate(
+            root,
+            asset: asset,
+            java: java,
+            jar: jar,
+          );
+          if (_isCancelled(generation)) {
+            if (candidate != null) {
+              await ExtensionServerInstaller.discard(root, candidate.jarPath);
+            }
+            return;
+          }
+          if (installed && candidate == null) {
+            final ready = await _tryLaunch(
+              generation,
+              preferredPort,
+              java,
+              jar,
+            );
+            if (_isCancelled(generation)) return;
+            if (ready) {
+              unawaited(
+                _prepareServer(
+                  generation,
+                  root,
+                  asset,
+                  installedJar: jar,
+                  stageForNextLaunch: true,
+                ),
+              );
+              return;
+            }
+            // A newer release can still repair this session. Don't retry
+            // the same broken runtime or download a downgrade.
+            installed = false;
+          }
+        }
+        // First installation, explicit updates and repairs run immediately.
+        candidate ??= await _prepareServer(
+          generation,
+          root,
+          asset,
+          installedJar: installedJar,
+          release: install?.release,
+        );
+        if (candidate != null) {
+          if (!_isCancelled(generation) &&
+              await _tryLaunch(
+                generation,
+                preferredPort,
+                candidate.jrePath,
+                candidate.jarPath,
+              )) {
+            _persistResolvedServerPaths(candidate.jrePath, candidate.jarPath);
+            await ExtensionServerInstaller.discard(root, jar);
+            return;
+          }
+          await ExtensionServerInstaller.discard(root, candidate.jarPath);
         }
       }
 
@@ -511,6 +576,45 @@ class MExtensionServerPlatform {
         'Mihon bridge startup failed: $error\n$stackTrace',
         level: LogLevel.error,
       );
+    }
+  }
+
+  Future<SystemExtensionServerPaths?> _prepareServer(
+    int generation,
+    Directory root,
+    String asset, {
+    required String installedJar,
+    ExtensionServerRelease? release,
+    bool stageForNextLaunch = false,
+  }) async {
+    final client = _installerClient = http.Client();
+    try {
+      if (!stageForNextLaunch) setupProgress.value = (received: 0, total: 0);
+      return await ExtensionServerInstaller(client).prepare(
+        root,
+        asset: asset,
+        release: release,
+        stageForNextLaunch: stageForNextLaunch,
+        installedVersion: resolveInstalledExtensionServerVersion(installedJar),
+        onProgress: (received, total) {
+          if (stageForNextLaunch || _isCancelled(generation)) return;
+          final previous = setupProgress.value?.received ?? 0;
+          if (received == total || received - previous >= 256 * 1024) {
+            setupProgress.value = (received: received, total: total);
+          }
+        },
+      );
+    } catch (error) {
+      if (!_isCancelled(generation)) {
+        _log('Extension server setup failed: $error', level: LogLevel.warning);
+      }
+      return null;
+    } finally {
+      client.close();
+      // A manual update can supersede a background download.
+      if (identical(_installerClient, client)) {
+        _installerClient = null;
+      }
     }
   }
 
@@ -581,6 +685,7 @@ class MExtensionServerPlatform {
       } catch (_) {}
     }
     if (Platform.isIOS) {
+      _verifiedIosBaseUrl = null;
       await _stopEmbeddedIosBridge();
       _restoreSavedBaseUrl();
       return;
@@ -616,6 +721,7 @@ class MExtensionServerPlatform {
   }
 
   Future<void> _pauseEmbeddedIosBridge() async {
+    _verifiedIosBaseUrl = null;
     try {
       await _embeddedIosChannel.invokeMethod<void>('pause');
     } catch (error, stackTrace) {
@@ -647,7 +753,8 @@ class MExtensionServerPlatform {
     if (_baseUrl == value) return;
     for (final write in [_stableWriteBaseUrl, _writeBaseUrl]) {
       try {
-        write?.call(value);
+        if (write == null) continue;
+        write(value);
         return;
       } catch (_) {}
     }
@@ -683,9 +790,9 @@ class MExtensionServerPlatform {
   /// JAR, or null when it looks usable (including when the version can't be
   /// determined — never block a launch on a failed probe).
   ///
-  /// Worth the extra process spawn on Linux: the plugin redirects the JVM's
-  /// stdout and stderr to /dev/null, so an UnsupportedClassVersionError would
-  /// otherwise surface only as three silent 20-second readiness timeouts.
+  /// On Linux the plugin redirects the JVM's stdout and stderr to /dev/null,
+  /// so an UnsupportedClassVersionError would otherwise surface only as
+  /// three silent 20-second readiness timeouts.
   Future<String?> _describeJreIncompatibility(String jrePath) async {
     final version = await _readJreMajorVersion(jrePath);
     if (version == null || version >= _minimumJreMajorVersion) return null;
@@ -697,6 +804,22 @@ class MExtensionServerPlatform {
   }
 
   Future<int?> _readJreMajorVersion(String jrePath) async {
+    // Both the bundled runtime and standard JDKs ship this file. Follow
+    // distro symlinks so we don't start a second JVM just to ask its version.
+    try {
+      final executable = File(await File(jrePath).resolveSymbolicLinks());
+      if (path.basename(executable.parent.path) == 'bin') {
+        final release = File(
+          path.join(executable.parent.parent.path, 'release'),
+        );
+        final version = parseJreMajorVersion(await release.readAsString());
+        if (version != null) return version;
+      }
+    } on FileSystemException {
+      // Wrappers and custom runtimes may not have a release file.
+    } on FormatException {
+      // Fall back to asking the executable.
+    }
     try {
       final result = await Process.run(jrePath, [
         '-version',
@@ -751,6 +874,7 @@ class MExtensionServerPlatform {
       runInShell: false,
     );
     _windowsProcess = process;
+    final generation = _lifecycleGeneration;
     _windowsStdout = process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
@@ -781,7 +905,9 @@ class MExtensionServerPlatform {
           _automaticRestartHistory.removeWhere(
             (restart) => now.difference(restart) > const Duration(minutes: 1),
           );
-          if (_pendingStart == null && _automaticRestartHistory.length < 2) {
+          if (!_isCancelled(generation) &&
+              _pendingStart == null &&
+              _automaticRestartHistory.length < 2) {
             _automaticRestartHistory.add(now);
             _preferredRestartPort = port;
             _restartTimer?.cancel();
@@ -823,6 +949,7 @@ class MExtensionServerPlatform {
     String baseUrl, {
     Duration timeout = const Duration(seconds: 2),
   }) async {
+    if (baseUrl == _unavailableBaseUrl) return false;
     try {
       final response = await PerfMetrics.network(
         () => http.get(Uri.parse('$baseUrl/capabilities')).timeout(timeout),
@@ -863,6 +990,9 @@ class MExtensionServerPlatform {
     final elapsed = Stopwatch()..start();
     while (elapsed.elapsed < deadline) {
       if (_isCancelled(generation)) return false;
+      // A process that exited during startup cannot become ready. Try the
+      // next port or fall back without waiting out the 20-second deadline.
+      if (Platform.isWindows && _windowsProcess == null) return false;
       if (await _supportsMangatanMihonBridge(
         baseUrl,
         timeout: const Duration(milliseconds: 500),
@@ -917,21 +1047,25 @@ Future<String?> prepareYouTubeResolverBridge() async {
 /// image URL. Image tokens live in the retained JVM, so only the loopback
 /// origin needs to be updated if iOS could not reclaim the previous port.
 Future<String> prepareActiveIosMihonProxyUrl(String url) async {
-  if (!Platform.isIOS || !isTransientMihonImageUrl(url)) return url;
+  if (!Platform.isIOS || !isLoopbackMihonImageProxyUrl(url)) return url;
 
   // Wake the bridge before the first restored reader request. Concurrent
   // pages await the same pending launch; later healthy requests take this
   // synchronous fast path and avoid per-image capability probes.
-  if (MExtensionServerPlatform._iosBridgeIsReady &&
+  final active = MExtensionServerPlatform._verifiedIosBaseUrl;
+  if (active != null &&
       !MExtensionServerPlatform._iosRestartOnResume &&
-      MExtensionServerPlatform._pendingStart == null) {
-    return url;
+      MExtensionServerPlatform._pendingStart == null &&
+      active == MExtensionServerPlatform._stableInstance?.baseUrl) {
+    // A resumed listener can have a new port. Reuse its retained tokens
+    // without first waiting for a request to the old listener to fail.
+    return resolveMihonImageUrl(active, url);
   }
   return resolveActiveIosMihonProxyUrl(url);
 }
 
 Future<String> resolveActiveIosMihonProxyUrl(String url) async {
-  if (!Platform.isIOS || !isTransientMihonImageUrl(url)) return url;
+  if (!Platform.isIOS || !isLoopbackMihonImageProxyUrl(url)) return url;
 
   final server = MExtensionServerPlatform._stableInstance;
   final proxyUri = Uri.tryParse(url);
@@ -941,9 +1075,7 @@ Future<String> resolveActiveIosMihonProxyUrl(String url) async {
     preferredPort: proxyUri.hasPort && proxyUri.port > 0 ? proxyUri.port : null,
   );
   final baseUrl = server.baseUrl;
-  if (baseUrl == MExtensionServerPlatform._unavailableBaseUrl ||
-      !server._isLoopbackServer(baseUrl) ||
-      !await server._supportsMangatanMihonBridge(baseUrl)) {
+  if (baseUrl != MExtensionServerPlatform._verifiedIosBaseUrl) {
     return url;
   }
   return resolveMihonImageUrl(baseUrl, url);
@@ -954,23 +1086,21 @@ Future<String> prepareMihonBridge(Ref ref, Source? source) async {
   if ((isDesktop || Platform.isIOS) &&
       source?.sourceCodeLanguage == SourceCodeLanguage.mihon) {
     await server.startForegroundServer();
+    // The shared foreground start has just verified /capabilities. Reuse
+    // that result across concurrent callers instead of probing once per
+    // source. Non-Mihon operations never need to contact this listener.
+    final baseUrl = server.baseUrl;
+    if (baseUrl == MExtensionServerPlatform._unavailableBaseUrl ||
+        (Platform.isIOS &&
+            server._isLoopbackServer(baseUrl) &&
+            MExtensionServerPlatform._verifiedIosBaseUrl != baseUrl)) {
+      throw MihonBridgeUnavailableException(
+        Platform.isIOS ? MExtensionServerPlatform._lastIosBridgeError : null,
+      );
+    }
+    return baseUrl;
   }
-  final baseUrl = server.baseUrl;
-  final requiresMihonBridge =
-      (isDesktop || Platform.isIOS) &&
-      source?.sourceCodeLanguage == SourceCodeLanguage.mihon;
-  final unusableIosLoopback =
-      Platform.isIOS &&
-      server._isLoopbackServer(baseUrl) &&
-      !await server._supportsMangatanMihonBridge(baseUrl);
-  if (requiresMihonBridge &&
-      (baseUrl == MExtensionServerPlatform._unavailableBaseUrl ||
-          unusableIosLoopback)) {
-    throw MihonBridgeUnavailableException(
-      Platform.isIOS ? MExtensionServerPlatform._lastIosBridgeError : null,
-    );
-  }
-  return baseUrl;
+  return server.baseUrl;
 }
 
 class MihonBridgeUnavailableException implements Exception {

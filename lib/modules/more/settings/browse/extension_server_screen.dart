@@ -53,6 +53,7 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
     super.initState();
     MExtensionServerPlatform.setupProgress.addListener(_syncProgress);
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       _syncProgress();
       unawaited(_refreshRuntimeStatus());
     });
@@ -92,6 +93,7 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
 
   bool get _canDownloadOrUpdate =>
       !_isDownloading &&
+      !_isChecking &&
       _latestRelease != null &&
       (!_isInstalled || _hasUpdateAvailable);
 
@@ -419,6 +421,7 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
       final selectedInstallDirectory = await _resolveSelectedInstallDirectory(
         configuredPaths,
       );
+      if (!mounted) return;
       _applyStatusState(
         selectedInstallDirectory: selectedInstallDirectory,
         configuredPaths: configuredPaths,
@@ -478,18 +481,21 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
     setState(() => _isDownloading = true);
     try {
       final root = await _resolveDownloadDirectory(l10n);
-      await server.stopServer();
       await server.startServer(install: (root: root, release: release));
       if (!mounted) return;
       final actual = _readConfiguredPaths().extensionServerPath;
+      final ready =
+          resolveInstalledExtensionServerVersion(actual) == release.version &&
+          await server.check();
+      if (!mounted) return;
       botToast(
-        resolveInstalledExtensionServerVersion(actual) == release.version &&
-                await server.check()
+        ready
             ? l10n.extension_server_files_ready
             : l10n.could_not_check_proxy_server_updates,
       );
     } finally {
-      if (mounted) _syncProgress();
+      // A completed setup already triggered the listener and its status fetch.
+      if (mounted && _isDownloading) _syncProgress();
     }
   }
 
@@ -526,8 +532,13 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
       botToast(l10n.selected_folder_does_not_exist, second: 5);
       return;
     }
-    final resolvedPaths = await _resolvePathsInDirectory(installDir);
-    if (!_hasResolvedPaths(resolvedPaths)) {
+    final configured = _readConfiguredPaths();
+    final resolvedPaths = await findExistingExtensionServer(
+      installDir,
+      java: configured.jrePath,
+      jar: configured.extensionServerPath,
+    );
+    if (resolvedPaths == null) {
       botToast(
         l10n.no_extension_server_files_found_in_selected_folder,
         second: 5,
@@ -701,8 +712,9 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
       return (await _defaultInstallDirectory()).path;
     }
     final installed = File(paths.extensionServerPath).parent;
-    if (path.basename(installed.path).startsWith('mangatan-runtime-') &&
-        await File(path.join(installed.path, '.mangatan-runtime')).exists()) {
+    if (path.basename(installed.path).startsWith(extensionRuntimePrefix) &&
+        await File(path.join(installed.path, extensionRuntimeOwnerMarker))
+            .exists()) {
       return installed.parent.path;
     }
     return extensionServerDirectoryFromPaths(
@@ -745,28 +757,16 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
     return release;
   }
 
-  Future<_ResolvedPaths> _resolvePathsInDirectory(Directory installDir) async {
-    return _ResolvedPaths(
-      jrePath: await findExtensionServerJavaExecutable(installDir),
-      extensionServerPath: await findExtensionServerJar(installDir),
-    );
-  }
-
-  bool _hasResolvedPaths(_ResolvedPaths paths) {
-    return (!_requiresJre || paths.jrePath != null) &&
-        paths.extensionServerPath != null;
-  }
-
   Future<void> _persistResolvedPaths(
-    _ResolvedPaths paths,
+    SystemExtensionServerPaths paths,
     String installDirectory,
   ) async {
     if (_requiresJre && !Platform.isWindows) {
-      await Process.run('chmod', ['+x', paths.jrePath!]);
+      await Process.run('chmod', ['+x', paths.jrePath]);
     }
     await _saveResolvedPaths(
       jrePath: _requiresJre ? paths.jrePath : '',
-      extensionServerPath: paths.extensionServerPath!,
+      extensionServerPath: paths.jarPath,
       installDirectory: installDirectory,
     );
   }
@@ -836,15 +836,5 @@ class _LatestReleaseState {
     required this.latestRelease,
     required this.latestVersion,
     required this.releaseCheckMessage,
-  });
-}
-
-class _ResolvedPaths {
-  final String? jrePath;
-  final String? extensionServerPath;
-
-  const _ResolvedPaths({
-    required this.jrePath,
-    required this.extensionServerPath,
   });
 }

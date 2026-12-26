@@ -307,12 +307,15 @@ Future<void> installMissingMihonSiblings(
     final installedStates = prefetched.isEmpty
         ? await Future.wait(group.map((source) => isar.sources.get(source.id!)))
         : [for (final source in group) prefetched[source.id!]];
-    // A shared native id does not authorize replacing a different APK.
+    // Adding a sibling downloads the entire APK. Leave version changes to
+    // applyExtensionUpdates so a refresh respects the automatic update setting.
     if (installedStates.any(
       (source) =>
           source != null &&
           source.isAdded == true &&
-          (!isSameRepo(source.repo, repo) ||
+          (source.version != group.first.version ||
+              isLocallyImportedMihonExtension(source) ||
+              !isSameRepo(source.repo, repo) ||
               mihonSourceMetadata(source)?.packageName !=
                   mihonSourceMetadata(group.first)?.packageName),
     )) {

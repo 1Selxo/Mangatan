@@ -135,20 +135,33 @@ class ErrorState extends StatelessWidget {
   }
 }
 
+// Bridge errors include a local URL and sometimes JVM bytecode offsets. A
+// substring like 429 inside port 44291 is unrelated to the response status.
+final _httpStatus = RegExp(
+  r'(?:^|\bhttp(?:/\d(?:\.\d)?)?(?: error)?\s*[:=]?\s+|'
+  r'\bstatus(?:\s*code)?(?: of)?\s*[:=]?\s*|\bcode=)(401|403|429)\b',
+);
+
 String? recoveryHint(String? detail) {
-  final value = detail?.toLowerCase() ?? '';
+  final value = detail?.trim().toLowerCase() ?? '';
+  if (value.contains('call to wrong <init> method') ||
+      value.contains('verifyerror') ||
+      value.contains('nosuchmethoderror') ||
+      value.contains('noclassdeffounderror')) {
+    return 'This extension is incompatible with the current server. '
+        'Update the extension and the extension server, then retry.';
+  }
   if (value.contains('opds url')) {
     return 'Set your OPDS address in the Kavita extension settings.';
   }
   if (value.contains('tachidesk')) {
     return 'Set your Suwayomi server address in extension settings.';
   }
-  if (value.contains('429') || value.contains('too many requests')) {
+  final status = _httpStatus.firstMatch(value)?.group(1);
+  if (status == '429' || value.contains('too many requests')) {
     return 'The source is rate limiting requests. Wait a few minutes before retrying.';
   }
-  if (value.contains('401') ||
-      value.contains('403') ||
-      value.contains('cloudflare')) {
+  if (status == '401' || status == '403' || value.contains('cloudflare')) {
     return 'Open the source in WebView, sign in if needed, then retry.';
   }
   if (value.contains('no space left') || value.contains('disk full')) {
@@ -159,10 +172,6 @@ String? recoveryHint(String? detail) {
       value.contains('socketexception') ||
       value.contains('unknownhost')) {
     return 'Check your network and the source address, then retry.';
-  }
-  if (value.contains('nosuchmethoderror') ||
-      value.contains('noclassdeffounderror')) {
-    return 'Update the extension server. This source may require Android features.';
   }
   return null;
 }

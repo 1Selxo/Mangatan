@@ -58,7 +58,16 @@ class SManga {
       artist: json['artist'],
       author: json['author'],
       description: json['description'],
-      genre: (json['genres'] as List?)?.map((e) => e.toString()).toList() ?? [],
+      genre: switch (json['genres'] ?? json['genre']) {
+        final List genres => genres.map((e) => e.toString()).toList(),
+        final String genres =>
+          genres
+              .split(',')
+              .map((genre) => genre.trim())
+              .where((genre) => genre.isNotEmpty)
+              .toList(),
+        _ => [],
+      },
       status: switch (json['status'] as int?) {
         1 => Status.ongoing,
         2 => Status.completed,

@@ -1,3 +1,10 @@
+/// Only local image requests need to wake the embedded listener. External
+/// bridge tokens and legacy CBZ entries can also expire between sessions.
+bool isLoopbackMihonImageProxyUrl(String url) {
+  final uri = Uri.tryParse(url);
+  return uri != null && _isLoopbackMihonImageProxyUri(uri);
+}
+
 bool isTransientMihonImageUrl(String url) {
   final uri = Uri.tryParse(url);
   if (uri == null) return false;
@@ -8,8 +15,7 @@ bool isTransientMihonImageUrl(String url) {
     return true;
   }
 
-  return _isLoopbackMihonImageProxyUri(uri) ||
-      _isBridgeImageProxyTokenUri(uri);
+  return _isLoopbackMihonImageProxyUri(uri) || _isBridgeImageProxyTokenUri(uri);
 }
 
 /// Replaces the bridge server's loopback image origin with the origin the
@@ -73,20 +79,21 @@ bool _isLoopbackMihonImageProxyUri(Uri uri) {
   return _isLoopbackMihonProxyUri(uri, const {'image'});
 }
 
+// The current server returns 64 hex digits. Older bridges use UUIDs. Both
+// require a page registration in the running JVM, even on LAN or HTTPS.
+final _bridgeImageToken = RegExp(
+  r'^(?:[0-9a-f]{64}|'
+  r'[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$',
+  caseSensitive: false,
+);
+
 bool _isBridgeImageProxyTokenUri(Uri uri) {
   if (uri.scheme != 'http' && uri.scheme != 'https') return false;
-  if (uri.pathSegments.length != 2 ||
-      uri.pathSegments.first != 'image') {
+  if (uri.pathSegments.length != 2 || uri.pathSegments.first != 'image') {
     return false;
   }
 
-  // M-Extension-Server image registrations use UUID tokens. Their URLs remain
-  // valid only while the JVM process that registered them is alive, regardless
-  // of whether the bridge was reached through loopback, LAN, or hosted HTTPS.
-  return RegExp(
-    r'^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
-    caseSensitive: false,
-  ).hasMatch(uri.pathSegments.last);
+  return _bridgeImageToken.hasMatch(uri.pathSegments.last);
 }
 
 bool _isLoopbackMihonProxyUri(Uri uri, Set<String> routeNames) {

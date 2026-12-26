@@ -3,6 +3,21 @@ import 'package:mangayomi/eval/mihon/image_proxy.dart';
 
 void main() {
   group('Mihon image proxy URLs', () {
+    test('only local image tokens move to a new listener on wake', () {
+      const active = 'http://127.0.0.1:42884';
+      const path = '/image/token?size=full#page';
+      for (final host in ['127.0.0.1', 'localhost', '[::1]']) {
+        final url = 'http://$host:39641$path';
+        expect(isLoopbackMihonImageProxyUrl(url), isTrue);
+        expect(resolveMihonImageUrl(active, url), '$active$path');
+      }
+      for (final path in ['/video/token', '/image/', '/image/path/page.jpg']) {
+        final url = 'http://localhost:39641$path';
+        expect(isLoopbackMihonImageProxyUrl(url), isFalse);
+        expect(resolveMihonImageUrl(active, url), url);
+      }
+    });
+
     test('recognizes transient loopback image URLs', () {
       expect(
         isTransientMihonImageUrl('http://127.0.0.1:39641/image/6e7a9ad0-token'),
@@ -36,29 +51,30 @@ void main() {
       );
     });
 
-    test('recognizes bridge UUID tokens through LAN and hosted origins', () {
-      const token = '6e7a9ad0-a45a-4cb7-8b34-e83cdd38c985';
-      expect(
-        isTransientMihonImageUrl(
-          'http://192.168.2.112:8080/image/$token',
-        ),
-        isTrue,
-      );
-      expect(
-        isTransientMihonImageUrl(
-          'https://bridge.example/image/$token',
-        ),
-        isTrue,
-      );
+    test('external tokens expire without waking the embedded listener', () {
+      const current =
+          '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      const legacy = '6e7a9ad0-a45a-4cb7-8b34-e83cdd38c985';
+      for (final server in [
+        'http://192.168.2.112:8080',
+        'https://bridge.example',
+      ]) {
+        for (final token in [current, legacy]) {
+          final url = '$server/image/$token';
+          expect(isTransientMihonImageUrl(url), isTrue);
+          expect(canReuseCachedMihonPageUrls([url]), isFalse);
+          expect(isLoopbackMihonImageProxyUrl(url), isFalse);
+          expect(resolveMihonImageUrl('http://127.0.0.1:42884', url), url);
+        }
+        expect(isTransientMihonImageUrl('$server/image/$current.jpg'), isFalse);
+      }
     });
 
     test('recognizes legacy Mokuro CBZ-entry URLs as transient', () {
-      expect(
-        isTransientMihonImageUrl(
-          'https://mokuro.moe/volume.cbz#%7B%22name%22:%22001.jpg%22%7D',
-        ),
-        isTrue,
-      );
+      const url =
+          'https://mokuro.moe/volume.cbz#%7B%22name%22:%22001.jpg%22%7D';
+      expect(isTransientMihonImageUrl(url), isTrue);
+      expect(isLoopbackMihonImageProxyUrl(url), isFalse);
     });
 
     test('routes loopback proxy images through a LAN bridge', () {
@@ -98,8 +114,7 @@ void main() {
 
     test('persists transient URLs for metadata but never reuses them', () {
       final proxyUrls = [
-        'http://192.168.2.112:8080/image/'
-            '6e7a9ad0-a45a-4cb7-8b34-e83cdd38c985',
+        'http://192.168.2.112:8080/image/6e7a9ad0-a45a-4cb7-8b34-e83cdd38c985',
       ];
       final ordinaryUrls = ['https://cdn.example/001.jpg'];
 

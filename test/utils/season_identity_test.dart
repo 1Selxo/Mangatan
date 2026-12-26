@@ -84,6 +84,62 @@ void main() {
     });
   });
 
+  group('compact season and episode names', () {
+    test('each episode survives a refresh regardless of label style', () {
+      final keys = <String?>{};
+      for (var s = 1; s <= 2; s++) {
+        for (var e = 1; e <= 3; e++) {
+          final key = identity('Show', '${s}x0$e');
+          expect(key, identity('Show', 'Season $s Episode $e'));
+          expect(key, identity('Show', '0${s}X0$e'));
+          expect(key, identity('Show', '[1080p] S0${s}E0$e'));
+          keys.add(key);
+        }
+      }
+      expect(keys, hasLength(6));
+    });
+
+    test('tracks the episode within the season, including split episodes', () {
+      expect(recognition.rawSeasonAndNumber('Show', 'Show - 2x03.5'), (2, 3.5));
+      expect(recognition.parseEpisodeNumber('Show', '[1080p] S02E03'), 3);
+      expect(identity('Show', '2x03.5'), isNot(identity('Show', '2x03')));
+      expect(identity('Show', 'S02E03.a'), isNot(identity('Show', 'S02E03.b')));
+      expect(identity('Show', '2x03.a'), identity('Show', 'S02E03.a'));
+    });
+
+    test('resolution tags do not supply a season or override a label', () {
+      for (final resolution in ['1920x1080', '720x480']) {
+        expect(recognition.rawSeasonAndNumber('Show', resolution).$1, 0);
+        expect(recognition.rawSeasonAndNumber('Show', '[$resolution] S01E03'), (
+          1,
+          3.0,
+        ));
+      }
+    });
+
+    test(
+      'preserves explicit episode and chapter markers and strips titles',
+      () {
+        expect(recognition.rawSeasonAndNumber('Show', 'S2E01 Episode 4'), (
+          2,
+          4.0,
+        ));
+        expect(recognition.rawSeasonAndNumber('Book', '1x02 Ch. 7.5'), (
+          0,
+          7.5,
+        ));
+        expect(recognition.rawSeasonAndNumber('Book', 'Chapter 7 - 1x02'), (
+          0,
+          7.0,
+        ));
+        expect(
+          recognition.rawSeasonAndNumber('Room 1x02', 'Room 1x02 Chapter 3'),
+          (0, 3.0),
+        );
+      },
+    );
+  });
+
   group('what the key refuses to answer', () {
     test('a name with no number is not an identity', () {
       // Otherwise every Special is the same chapter as every other one, which

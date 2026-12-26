@@ -1,4 +1,5 @@
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:isolate';
 import 'dart:async';
 import 'dart:io';
@@ -593,6 +594,10 @@ Future<void> downloadFile(
           response.headers['retry-after'],
         );
         if (limited != null) throw limited;
+        if (itemType == ItemType.manga &&
+            response.statusCode == HttpStatus.ok) {
+          _validateMangaPage(response);
+        }
         return response;
       }, 3);
       if (response.statusCode != 200) {
@@ -606,7 +611,16 @@ Future<void> downloadFile(
       // fileName has no extension at this point (see download_provider.dart)
       // - the real one is only knowable now that the bytes are in hand.
       final targetFile = File(path.setExtension(pageUrl.fileName!, realExt));
-      await targetFile.writeAsBytes(bytes);
+      // Resume and CBZ packing trust the final filename. If a pause kills
+      // this worker mid-write, only the temporary file may be left behind.
+      final partial = File('${pageUrl.fileName!}.part');
+      try {
+        await partial.writeAsBytes(bytes);
+        await partial.rename(targetFile.path);
+      } catch (_) {
+        if (await partial.exists()) await partial.delete();
+        rethrow;
+      }
     } else {
       // Retain bytes between attempts only when the server supplies a validator.
       // If it ignores Range/If-Range, restart instead of appending a full body.
@@ -735,6 +749,39 @@ Future<void> downloadFile(
     throw DownloadPoolException(
       'Failed to process file: ${pageUrl.fileName!}',
       e,
+    );
+  }
+}
+
+final _pageErrorPrefix = RegExp(
+  r'^(?:<!doctype|<html\b|<head\b|<body\b|\{|\[)',
+  caseSensitive: false,
+);
+
+void _validateMangaPage(Response response) {
+  final bytes = response.bodyBytes;
+  // Content-Length refers to the encoded body when the client decompresses it.
+  final encoding = response.headers[HttpHeaders.contentEncodingHeader];
+  final expected = int.tryParse(
+    response.headers[HttpHeaders.contentLengthHeader] ?? '',
+  );
+  if ((encoding == null || encoding == 'identity') &&
+      expected != null &&
+      bytes.length < expected) {
+    throw DownloadPoolException('Incomplete manga page');
+  }
+
+  // Some sources serve real images with the wrong Content-Type. Check the
+  // body for common error documents while preserving unknown image formats.
+  final prefix = utf8
+      .decode(
+        Uint8List.sublistView(bytes, 0, min(bytes.length, 256)),
+        allowMalformed: true,
+      )
+      .trimLeft();
+  if (prefix.isEmpty || _pageErrorPrefix.hasMatch(prefix)) {
+    throw DownloadPoolException(
+      'Expected a manga page, received an empty or error response',
     );
   }
 }

@@ -384,40 +384,38 @@ class StorageProvider {
     }
   }
 
-  Future<Isar> initDB(String? path, {bool inspector = false}) async {
-    Directory? dir;
-    if (path == null) {
-      dir = await getDatabaseDirectory();
-    } else {
-      dir = Directory(path);
-    }
+  /// Each worker needs its own Isar handle. Only [initDB] on the main
+  /// isolate runs launch migrations and marks trackers for refresh.
+  Future<Isar> openDatabase(String directory, {bool inspector = false}) =>
+      Isar.open(
+        appIsarSchemas,
+        directory: directory,
+        name: "mangayomiDb",
+        inspector: inspector,
+      );
 
-    final isar = await Isar.open(
-      appIsarSchemas,
-      directory: dir!.path,
-      name: "mangayomiDb",
-      inspector: inspector,
-    );
-    try {
-      final settings = await isar.settings.get(227);
-      if (settings == null) {
-        // TV defaults to dark on first run (a fresh library). Only the
-        // initial Settings row is seeded, so switching to light later sticks.
+  Future<Isar> initDB(String? path, {bool inspector = false}) async {
+    final dir = path == null
+        ? (await getDatabaseDirectory())!
+        : Directory(path);
+    final isar = await openDatabase(dir.path, inspector: inspector);
+
+    Future<void> seedSettingsIfMissing() async {
+      // A full settings row can include thousands of chapter page indexes.
+      if (await isar.settings.where().idEqualTo(227).isEmpty()) {
+        // Only the initial row defaults to dark on TV, so later edits stick.
         await isar.writeTxn(
           () async => isar.settings.put(Settings()..themeIsDark = isTv),
         );
       }
+    }
+
+    try {
+      await seedSettingsIfMissing();
     } catch (_) {
       if (await requestPermission()) {
         try {
-          final settings = await isar.settings.get(227);
-          if (settings == null) {
-            // TV defaults to dark on first run (a fresh library). Only the
-            // initial Settings row is seeded, so switching to light later sticks.
-            await isar.writeTxn(
-              () async => isar.settings.put(Settings()..themeIsDark = isTv),
-            );
-          }
+          await seedSettingsIfMissing();
         } catch (e) {
           if (kDebugMode) {
             debugPrint("Failed after retry with permission: $e");
@@ -445,11 +443,7 @@ class StorageProvider {
       );
     }
 
-    final customButton = await isar.customButtons
-        .filter()
-        .idIsNotNull()
-        .findFirst();
-    if (customButton == null) {
+    if (await isar.customButtons.where().isEmpty()) {
       await isar.writeTxn(
         () => isar.customButtons.put(
           CustomButton(
@@ -492,10 +486,15 @@ end""",
     );
     if (await marker.exists()) return;
     try {
-      final settings = await isar.settings.get(227);
-      if (settings?.fullScreenReader == true) {
+      final settings = await isar.settings
+          .where()
+          .idEqualTo(227)
+          .filter()
+          .fullScreenReaderEqualTo(true)
+          .findFirst();
+      if (settings != null) {
         await isar.writeTxn(() async {
-          await isar.settings.put(settings!..fullScreenReader = false);
+          await isar.settings.put(settings..fullScreenReader = false);
         });
       }
       await marker.writeAsString('done', flush: true);
@@ -512,11 +511,16 @@ end""",
   /// this only restates the same choice.
   Future<void> _migrateLegacyCoverPageMode(Isar isar) async {
     try {
-      final settings = await isar.settings.get(227);
-      if (settings?.defaultPageMode != PageMode.legacyDoublePageCover) return;
+      final settings = await isar.settings
+          .where()
+          .idEqualTo(227)
+          .filter()
+          .defaultPageModeEqualTo(PageMode.legacyDoublePageCover)
+          .findFirst();
+      if (settings == null) return;
       await isar.writeTxn(() async {
         await isar.settings.put(
-          settings!
+          settings
             ..defaultPageMode = PageMode.doublePage
             ..doublePageSingleFirstPage = true,
         );

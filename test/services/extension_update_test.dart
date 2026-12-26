@@ -229,6 +229,57 @@ void main() {
       expect(isar.sources.getSync(listed.last.id!)!.isAdded, isFalse);
     });
 
+    for (final (scenario, listedVersion, local) in [
+      ('an update awaiting approval', '1.4.2', false),
+      ('an older build', '1.4.0', false),
+      ('a local import with the same version', '1.4.1', true),
+    ]) {
+      test(
+        'sibling discovery preserves the installed APK for $scenario',
+        () async {
+          final installed = listing(_origin, ItemType.manga, '101')
+            ..isAdded = true
+            ..sourceCode = 'original'
+            ..version = '1.4.1'
+            ..versionLast = '1.4.1';
+          if (local) installed.sourceCodeUrl = 'mihon-apk://example.manga';
+          await isar.writeTxn(() => isar.sources.put(installed));
+          final listed = [
+            for (final id in ['101', '102'])
+              listing(_origin, ItemType.manga, id)..version = listedVersion,
+          ];
+          await recordRepoSources(listed, _origin, ItemType.manga);
+          await applyExtensionUpdates(
+            offers: {
+              for (final source in listed)
+                source.id!: [ExtensionOffer(_origin, source)],
+            },
+            readRepos: {_origin.jsonUrl!},
+            autoUpdate: false,
+            androidProxyServer: '',
+            itemType: ItemType.manga,
+          );
+          await installMissingMihonSiblings(
+            listed,
+            '',
+            _origin,
+            ItemType.manga,
+          );
+
+          final saved = isar.sources.getSync(installed.id!)!;
+          expect(saved.version, '1.4.1');
+          expect(saved.sourceCode, 'original');
+          expect(saved.sourceCodeUrl, installed.sourceCodeUrl);
+          expect(
+            saved.versionLast,
+            listedVersion == '1.4.2' ? '1.4.2' : '1.4.1',
+          );
+          expect(saved.updateRepo, listedVersion == '1.4.2' ? _origin : null);
+          expect(isar.sources.getSync(listed.last.id!)!.isAdded, isFalse);
+        },
+      );
+    }
+
     Source stored() => isar.sources.getSync(1)!;
 
     Future<void> apply(List<ExtensionOffer> offers, {Set<String>? read}) =>

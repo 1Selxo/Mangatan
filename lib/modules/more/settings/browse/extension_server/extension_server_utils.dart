@@ -4,6 +4,9 @@ import 'dart:io';
 import 'package:mangayomi/utils/extensions/string_extensions.dart';
 import 'package:path/path.dart' as path;
 
+const extensionRuntimePrefix = 'mangatan-runtime-';
+const extensionRuntimeOwnerMarker = '.mangatan-runtime';
+const extensionRuntimePendingMarker = '.mangatan-pending';
 const extensionServerFallbackVersion = '1.0.0';
 const extensionServerJarPrefix = 'MExtensionServer-';
 const extensionServerReleaseApiUrl =
@@ -74,7 +77,7 @@ Future<SystemExtensionServerPaths?> findSystemExtensionServer({
   return null;
 }
 
-/// A resolved pair of paths from a package-managed extension server install.
+/// A resolved pair of paths from an extension server install.
 class SystemExtensionServerPaths {
   final String jrePath;
   final String jarPath;
@@ -98,6 +101,49 @@ String? extensionServerDirectoryFromPaths({
   return null;
 }
 
+/// The installer can be extracting a sibling while Settings is open. Keep
+/// the configured pair together when detecting files in its parent folder.
+Future<SystemExtensionServerPaths?> findExistingExtensionServer(
+  Directory root, {
+  required String java,
+  required String jar,
+}) async {
+  if (path.isWithin(root.path, java) &&
+      path.isWithin(root.path, jar) &&
+      await File(java).exists() &&
+      await File(jar).exists()) {
+    return SystemExtensionServerPaths(jrePath: java, jarPath: jar);
+  }
+
+  // A directly selected runtime needs the same check as a nested one.
+  if (await _isUnfinishedRuntime(root)) return null;
+  final jrePath = await findExtensionServerJavaExecutable(root);
+  if (jrePath == null) return null;
+  final jarPath = await findExtensionServerJar(root);
+  if (jarPath == null) return null;
+  return SystemExtensionServerPaths(jrePath: jrePath, jarPath: jarPath);
+}
+
+Future<bool> _isUnfinishedRuntime(Directory dir) async {
+  if (!path.basename(dir.path).startsWith(extensionRuntimePrefix)) return false;
+  return !await File(path.join(dir.path, extensionRuntimeOwnerMarker))
+          .exists() ||
+      await File(path.join(dir.path, extensionRuntimePendingMarker)).exists();
+}
+
+// The installer inspects its own root before publishing it. Only filter
+// descendants so it can still discover files in the freshly extracted ZIP.
+Future<bool> _insideUnfinishedRuntime(Directory root, File file) async {
+  for (
+    var dir = file.parent;
+    path.isWithin(root.path, dir.path);
+    dir = dir.parent
+  ) {
+    if (await _isUnfinishedRuntime(dir)) return true;
+  }
+  return false;
+}
+
 Future<String?> findExtensionServerJavaExecutable(Directory root) async {
   final executableName = Platform.isWindows ? 'java.exe' : 'java';
   final preferredPath = path.join(
@@ -112,7 +158,8 @@ Future<String?> findExtensionServerJavaExecutable(Directory root) async {
   }
   await for (final entity in root.list(recursive: true, followLinks: false)) {
     if (entity is File &&
-        path.basename(entity.path).toLowerCase() == executableName) {
+        path.basename(entity.path).toLowerCase() == executableName &&
+        !await _insideUnfinishedRuntime(root, entity)) {
       return entity.path;
     }
   }
@@ -124,7 +171,8 @@ Future<String?> findExtensionServerJar(Directory root) async {
     final fileName = path.basename(entity.path);
     if (entity is File &&
         fileName.startsWith(extensionServerJarPrefix) &&
-        fileName.endsWith('.jar')) {
+        fileName.endsWith('.jar') &&
+        !await _insideUnfinishedRuntime(root, entity)) {
       return entity.path;
     }
   }

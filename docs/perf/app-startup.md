@@ -1,8 +1,8 @@
 # App startup performance (work in progress)
 
-Status: two optimizations (S1, S2), both covered by equivalence tests. S1 is
-measured in profile builds (see "After S1"); S2 so far only by a
-micro-benchmark. The "Baseline" section was measured on the code before S1.
+S1 has profile measurements (see "After S1") and S2 has a micro-benchmark.
+The later launch changes below have operation counts only.
+The "Baseline" section was measured on the code before S1.
 The first-launch stall turned out to be a harness artifact (see "The
 first-launch stall").
 
@@ -243,6 +243,25 @@ median (p90), ms:
 
 The longest remaining stall is the first build, as in warm launches.
 
+## Running startup work only once
+
+The main isolate still opens Isar and completes all launch migrations before
+`runApp`. Isar now checks whether settings and a custom button exist and
+filters for legacy reader settings before returning a row. On a normal
+launch with no migration due, these checks skip two full settings decodes
+and one custom button decode on the main isolate.
+
+After the first frame the four LNReader workers each open an Isar handle in
+the directory selected by the main isolate. They skip four repeats of the
+launch checks and, when trackers are configured, four writes that could mark
+an already refreshed tracker as pending. The app also starts one tracker
+refresh and one local library scan. The previous two-second timer could
+start a second scan if the first had finished and its provider was disposed.
+
+`test/providers/storage_provider_startup_test.dart` covers first launch,
+existing data, reader migrations and a second isolate opening the live
+database. `test/services/ios_launch_wiring_test.dart` checks the launch calls.
+
 ## Still to do
 
 - Measure S2 in a profile build: a request-heavy flow such as global search
@@ -253,15 +272,9 @@ The longest remaining stall is the first build, as in warm launches.
 - `window` (40–85 ms quiet): `windowManager.ensureInitialized` and
   `WindowGeometry.restore` are platform calls that size and place the window
   before the first frame; moving them would change what the user sees first.
-- `database` (about 55 ms quiet): Isar open plus launch migrations (settings
-  seed check, windowed-reader marker, tracker `refreshing` reset, default
-  custom button). Each is a side effect that must stay before `runApp`.
 - `refreshInstalledMihonFactorySources` deserializing every installed source
   with its extension body: in the real app it starts after the desktop
   extension server is ready, not at the first frame, and it needs the bodies.
-- Worker isolates (`GetIsolateService`, download pool) each open the database
-  and repeat `initDB`'s launch migrations after the first frame. Not changed:
-  that is existing behavior with side effects.
 - Spawn-to-`main` (engine and plugin startup, about 460 ms quiet) is outside
   Dart.
 - `backfillMissingClientIds` on the first launch after an upgrade (about

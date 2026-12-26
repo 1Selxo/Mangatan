@@ -600,41 +600,57 @@ class MihonExtensionService implements ExtensionService {
     return decodeMihonSourcePreferences(source.preferenceList);
   }
 
-  List<dynamic> _convertFilters(List<dynamic> filters) {
-    return filters.expand((e) sync* {
-      if (e is TextFilter) {
-        yield {"name": e.name, "stateString": e.state, "type": "TextFilter"};
-      } else if (e is GroupFilter) {
-        yield {
-          "name": e.name,
-          "stateList": e.state.expand((e) sync* {
-            if (e is CheckBoxFilter) {
-              yield {
-                "name": e.name,
-                "stateBoolean": e.state,
-                "type": "CheckBoxFilter",
-              };
-            } else if (e is TriStateFilter) {
-              yield {
-                "name": e.name,
-                "stateInt": e.state,
-                "type": "TriStateFilter",
-              };
-            }
-          }).toList(),
-          "type": "GroupFilter",
-        };
-      } else if (e is SelectFilter) {
-        yield {"name": e.name, "stateInt": e.state, "type": "SelectFilter"};
-      } else if (e is SortFilter) {
-        yield {
-          "name": e.name,
-          "stateSort": {"ascending": e.state.ascending, "index": e.state.index},
-          "type": "SortFilter",
-        };
-      }
-    }).toList();
-  }
+  Map<String, Object>? _choiceFilter(Object? filter) => switch (filter) {
+    CheckBoxFilter() => {
+      'name': filter.name,
+      'stateBoolean': filter.state,
+      'type': 'CheckBoxFilter',
+    },
+    TriStateFilter() => {
+      'name': filter.name,
+      'stateInt': filter.state,
+      'type': 'TriStateFilter',
+    },
+    SelectFilter() => {
+      'name': filter.name,
+      'stateInt': filter.state,
+      'type': 'SelectFilter',
+    },
+    _ => null,
+  };
+
+  List<Map<String, Object>> _convertFilters(List<dynamic> filters) => [
+    for (final filter in filters)
+      if (filter is TextFilter)
+        {'name': filter.name, 'stateString': filter.state, 'type': 'TextFilter'}
+      else if (filter is GroupFilter)
+        {
+          'name': filter.name,
+          'stateList': [
+            for (final child in filter.state) ?_choiceFilter(child),
+          ],
+          'type': 'GroupFilter',
+        }
+      else if (filter is CheckBoxFilter)
+        // Only JGroupFilter has stateBoolean. For standalone checkboxes the
+        // manga and anime bridges both read it from the first stateList entry.
+        {
+          'name': filter.name,
+          'stateList': [_choiceFilter(filter)],
+          'type': 'CheckBoxFilter',
+        }
+      else if (filter is SortFilter)
+        {
+          'name': filter.name,
+          'stateSort': {
+            'ascending': filter.state.ascending,
+            'index': filter.state.index,
+          },
+          'type': 'SortFilter',
+        }
+      else
+        ?_choiceFilter(filter),
+  ];
 
   Map<String, String> getCookie() {
     if (requestHeaders != null) {

@@ -52,6 +52,12 @@ class ChapterRecognition {
   static final _episodeKeyword = RegExp(
     r"\b(?:folge|episode|episodio|ep\.?)\s*([0-9]+(?:\.[0-9]+)?)",
   );
+  // Only accept a leading label after the title and optional release tags.
+  // Limit the season in 1x02 to two digits so 1920x1080 stays a resolution.
+  static final _compactSeasonPrefix = RegExp(
+    r'^(?:\[[^\]]+\]\s*)*(?:\.\s*)?'
+    r'(?:s([0-9]{1,3})[ ._]*e|([0-9]{1,2})x)',
+  );
   static final _japaneseVolume = RegExp(
     r"第\s*([0-9]+)(\.[0-9]+)?(\.?[a-z]+)?\s*巻",
   );
@@ -194,6 +200,17 @@ class ChapterRecognition {
     final japaneseVolumeMatch = _japaneseVolume.firstMatch(name);
     if (japaneseVolumeMatch != null) {
       return (season, _fromMatch(japaneseVolumeMatch));
+    }
+
+    // A bare-number fallback would use the season in 1x02 or the resolution
+    // in [1080p] S01E02, collapsing a whole season into a single episode.
+    final compact = _compactSeasonPrefix.firstMatch(name);
+    if (compact != null) {
+      final episode = _bareNumber.matchAsPrefix(name, compact.end);
+      if (episode != null) {
+        final seasonNumber = int.parse(compact.group(1) ?? compact.group(2)!);
+        return (seasonNumber, _fromMatch(episode));
+      }
     }
 
     final stripped = name.replaceAll(_unwanted, '');

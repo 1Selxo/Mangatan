@@ -28,6 +28,13 @@ void main() {
     expect(postLaunchSection, contains('unawaited(ffiImageDecoder.start())'));
   });
 
+  test('workers open the database without rerunning launch migrations', () {
+    final workers = File('lib/services/isolate_service.dart')
+        .readAsStringSync();
+    expect(workers, isNot(contains('.initDB(')));
+    expect(workers, contains('StorageProvider().openDatabase('));
+  });
+
   test('renders a startup error instead of leaving iOS without a frame', () {
     final source = File('lib/main.dart').readAsStringSync();
 
@@ -37,6 +44,16 @@ void main() {
       source,
       contains('runApp(_StartupErrorApp(error: error.toString()))'),
     );
+  });
+
+  test('launch schedules just one tracker refresh and local scan', () {
+    final source = File('lib/main.dart').readAsStringSync();
+    final init = source.substring(
+      source.indexOf('void initState()'),
+      source.indexOf('void didChangeAppLifecycleState('),
+    );
+    expect('_checkTrackerRefresh()'.allMatches(init), hasLength(1));
+    expect('scanLocalLibraryProvider.future'.allMatches(init), hasLength(1));
   });
 
   test('always finishes the Flutter application delegate launch', () {

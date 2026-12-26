@@ -321,11 +321,20 @@ class DesktopSceneCaptureService {
       }
       session.throwIfCancelled();
 
-      final probeResult = await _run(
+      Future<FfmpegOutput> runInput(String tool, List<String> arguments) =>
+          runWithHlsCompatibility(arguments, (args) {
+            session.throwIfCancelled();
+            return _run(
+              tool,
+              args,
+              remaining: _remaining(stopwatch, preparationTimeout),
+              onStarted: (value) => process = value,
+            );
+          });
+
+      final probeResult = await runInput(
         resolvedTools.ffprobe,
         sceneFfprobeArguments(source: source.input, headers: capture.headers),
-        remaining: _remaining(stopwatch, preparationTimeout),
-        onStarted: (value) => process = value,
       );
       process = null;
       if (probeResult.exitCode != 0) {
@@ -359,7 +368,7 @@ class DesktopSceneCaptureService {
           'mangatan-scene-${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 32)}.avif',
         ),
       );
-      final encodeResult = await _run(
+      final encodeResult = await runInput(
         resolvedTools.ffmpeg,
         animatedAvifFfmpegArguments(
           source: source.input,
@@ -371,8 +380,6 @@ class DesktopSceneCaptureService {
           videoStreamIndex: video.index,
           outputPath: output.path,
         ),
-        remaining: _remaining(stopwatch, preparationTimeout),
-        onStarted: (value) => process = value,
       );
       process = null;
       session.throwIfCancelled();
@@ -432,14 +439,7 @@ List<String> sceneFfprobeArguments({
   return [
     '-v',
     'error',
-    if (_isHls(source)) ...[
-      '-allowed_extensions',
-      'ALL',
-      '-allowed_segment_extensions',
-      'ALL',
-      '-extension_picky',
-      '0',
-    ],
+    if (_isHls(source)) ...hlsInputOptions,
     if (headerValue != null) ...['-headers', headerValue],
     '-show_format',
     '-show_streams',
@@ -464,14 +464,7 @@ List<String> animatedAvifFfmpegArguments({
     '-loglevel',
     'error',
     '-y',
-    if (isHls) ...[
-      '-allowed_extensions',
-      'ALL',
-      '-allowed_segment_extensions',
-      'ALL',
-      '-extension_picky',
-      '0',
-    ],
+    if (isHls) ...hlsInputOptions,
     if (headerValue != null) ...['-headers', headerValue],
     '-ss',
     _seconds(timing.start),
@@ -573,7 +566,7 @@ String _imageExtension(Uint8List bytes) {
   return 'png';
 }
 
-Future<_ProcessResult> _run(
+Future<FfmpegOutput> _run(
   String executable,
   List<String> arguments, {
   required Duration remaining,
@@ -592,11 +585,7 @@ Future<_ProcessResult> _run(
       .then((value) => _bounded(value));
   try {
     final exitCode = await process.exitCode.timeout(remaining);
-    return _ProcessResult(
-      exitCode: exitCode,
-      stdout: await stdout,
-      stderr: await stderr,
-    );
+    return (exitCode: exitCode, stdout: await stdout, stderr: await stderr);
   } on TimeoutException {
     process.kill();
     rethrow;
@@ -717,15 +706,3 @@ final _signedQueryKey = RegExp(
   r'(^|[_-])(auth|authorization|credential|expires?|key|policy|signature|signed|token)([_-]|$)',
   caseSensitive: false,
 );
-
-class _ProcessResult {
-  const _ProcessResult({
-    required this.exitCode,
-    required this.stdout,
-    required this.stderr,
-  });
-
-  final int exitCode;
-  final String stdout;
-  final String stderr;
-}

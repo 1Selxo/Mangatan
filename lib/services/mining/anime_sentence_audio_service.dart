@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:media_kit/media_kit.dart';
 import 'package:mangayomi/services/mining/desktop_ffmpeg.dart';
 import 'package:mangayomi/services/mining/mining_models.dart';
+import 'package:mangayomi/services/mining/scene_capture_timing.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
@@ -24,10 +25,28 @@ class AnimeSentenceAudioSnapshot {
   const AnimeSentenceAudioSnapshot({
     required this.source,
     required this.timing,
+    this.audioStreamIndex,
   });
+
+  /// Stream indexes are local to the input file. An external audio track
+  /// should never reuse an index from the episode's video container.
+  factory AnimeSentenceAudioSnapshot.fromScene({
+    required String playerSource,
+    required String? externalAudioSource,
+    required int? audioStreamIndex,
+    required SceneTimingRange audio,
+  }) {
+    final source = externalAudioSource ?? playerSource;
+    return AnimeSentenceAudioSnapshot(
+      source: source,
+      timing: SubtitleAudioTiming(start: audio.start, end: audio.end),
+      audioStreamIndex: source == playerSource ? audioStreamIndex : null,
+    );
+  }
 
   final String source;
   final SubtitleAudioTiming timing;
+  final int? audioStreamIndex;
 }
 
 class AnimeSentenceAudioService {
@@ -101,8 +120,8 @@ class AnimeSentenceAudioService {
       ),
     );
     try {
-      final result = await _runWithDeadline(
-        tools.ffmpeg,
+      final stopwatch = Stopwatch()..start();
+      final result = await runWithHlsCompatibility(
         sentenceAudioFfmpegArguments(
           source: source,
           headers: headers,
@@ -110,6 +129,11 @@ class AnimeSentenceAudioService {
           format: format,
           outputPath: output.path,
           audioStreamIndex: audioStreamIndex,
+        ),
+        (args) => _runWithDeadline(
+          tools.ffmpeg,
+          args,
+          timeout: const Duration(minutes: 2) - stopwatch.elapsed,
         ),
       );
       if (result.exitCode != 0 || !await output.exists()) {
@@ -135,11 +159,14 @@ class AnimeSentenceAudioService {
 /// Streamed sources can stall indefinitely. Desktop scene capture bounds its
 /// ffmpeg runs the same way; an unbounded run would leave the card export
 /// waiting with no way to cancel it.
-Future<ProcessResult> _runWithDeadline(
+Future<FfmpegOutput> _runWithDeadline(
   String executable,
   List<String> arguments, {
-  Duration timeout = const Duration(minutes: 2),
+  required Duration timeout,
 }) async {
+  if (timeout <= Duration.zero) {
+    throw StateError('Sentence audio capture timed out.');
+  }
   final process = await Process.start(executable, arguments);
   final stdout = process.stdout.transform(systemEncoding.decoder).join();
   final stderr = process.stderr.transform(systemEncoding.decoder).join();
@@ -150,7 +177,7 @@ Future<ProcessResult> _runWithDeadline(
     process.kill();
     throw StateError('Sentence audio capture timed out.');
   }
-  return ProcessResult(process.pid, exitCode, await stdout, await stderr);
+  return (exitCode: exitCode, stdout: await stdout, stderr: await stderr);
 }
 
 SubtitleAudioTiming subtitleAudioTimingForCue({
@@ -228,14 +255,7 @@ List<String> sentenceAudioFfmpegArguments({
     '-loglevel',
     'error',
     '-y',
-    if (isHlsInput) ...[
-      '-allowed_extensions',
-      'ALL',
-      '-allowed_segment_extensions',
-      'ALL',
-      '-extension_picky',
-      '0',
-    ],
+    if (isHlsInput) ...hlsInputOptions,
     if (httpHeaders != null) ...['-headers', httpHeaders],
     '-ss',
     _seconds(timing.start),

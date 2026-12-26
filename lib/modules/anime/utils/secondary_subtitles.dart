@@ -38,6 +38,7 @@ class SecondarySubtitles extends ChangeNotifier {
   }
 
   static const _textProperty = 'secondary-sub-text';
+  static const _delayProperty = 'secondary-sub-delay';
   final NativePlayer _player;
   final _added = <SubtitleTrack, String>{};
   int _generation = 0;
@@ -45,10 +46,46 @@ class SecondarySubtitles extends ChangeNotifier {
   SubtitleTrack? _selected;
   String _text = '';
   bool _loading = false;
+  int? _delayMs;
+  int _delayRequest = 0;
 
   SubtitleTrack? get selected => _nativeId == null ? null : _selected;
   String get text => _text;
   bool get loading => _loading;
+  int? get delayMs => _nativeId == null ? null : _delayMs;
+
+  Future<int?> _readDelayMs(String property) async {
+    try {
+      final seconds = double.tryParse(await _player.getProperty(property));
+      if (seconds == null || !seconds.isFinite) return null;
+      return (seconds * 1000).round();
+    } catch (_) {
+      // Some older libmpv builds can show a second track but cannot delay it.
+      return null;
+    }
+  }
+
+  /// A null value copies the current primary delay once. The two controls
+  /// remain independent after that.
+  Future<void> setDelayMs(int? milliseconds) async {
+    if (_loading || delayMs == null) return;
+    final generation = _generation;
+    final request = ++_delayRequest;
+    bool stale() => generation != _generation || request != _delayRequest;
+    final target = milliseconds ?? await _readDelayMs('sub-delay');
+    if (stale()) return;
+    if (target == null) throw StateError('Primary delay unavailable.');
+    await _player.setProperty(_delayProperty, (target / 1000).toString());
+    if (stale()) return;
+    // media_kit does not report mpv_set_property_string failures.
+    final actual = await _readDelayMs(_delayProperty);
+    if (stale()) return;
+    if (actual != target) {
+      throw StateError('Could not change the secondary subtitle delay.');
+    }
+    _delayMs = actual;
+    notifyListeners();
+  }
 
   String? _nativeIdFor(SubtitleTrack track) =>
       track.data || track.uri ? _added[track] : track.id;
@@ -101,6 +138,7 @@ class SecondarySubtitles extends ChangeNotifier {
   Future<void> select(SubtitleTrack? track, {bool remember = true}) async {
     if (_loading) return;
     final generation = _generation;
+    _delayRequest++;
     _loading = true;
     notifyListeners();
     try {
@@ -126,6 +164,7 @@ class SecondarySubtitles extends ChangeNotifier {
       _selected = track;
       _nativeId = id;
       _text = '';
+      _delayMs = null;
       if (id != null) {
         if (!wasActive) {
           await _player.observeProperty(
@@ -139,6 +178,9 @@ class SecondarySubtitles extends ChangeNotifier {
         final cue = await _player.getProperty(_textProperty);
         if (generation != _generation) return;
         _text = cue.trim();
+        final delay = await _readDelayMs(_delayProperty);
+        if (generation != _generation) return;
+        _delayMs = delay;
       } else if (wasActive) {
         await _stopObserving();
       }

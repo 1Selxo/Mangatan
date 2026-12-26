@@ -26,6 +26,61 @@ class SecondarySubtitlePicker extends StatefulWidget {
 
 class _SecondarySubtitlePickerState extends State<SecondarySubtitlePicker> {
   String? _error;
+  final _delay = TextEditingController();
+  int? _observedDelayMs;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.subtitles.addListener(_onSubtitlesChanged);
+    _syncDelayInput();
+  }
+
+  @override
+  void didUpdateWidget(SecondarySubtitlePicker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.subtitles == widget.subtitles) return;
+    oldWidget.subtitles.removeListener(_onSubtitlesChanged);
+    widget.subtitles.addListener(_onSubtitlesChanged);
+    _syncDelayInput();
+  }
+
+  @override
+  void dispose() {
+    widget.subtitles.removeListener(_onSubtitlesChanged);
+    _delay.dispose();
+    super.dispose();
+  }
+
+  void _onSubtitlesChanged() {
+    final delay = widget.subtitles.delayMs;
+    if (delay == _observedDelayMs) return;
+    _observedDelayMs = delay;
+    // Restore can finish with the picker open. Leave edits and the caret
+    // alone when a cue changes or the player confirms the typed value.
+    if (delay != null && int.tryParse(_delay.text) != delay) _syncDelayInput();
+  }
+
+  void _syncDelayInput() {
+    _observedDelayMs = widget.subtitles.delayMs;
+    final text = '${_observedDelayMs ?? 0}';
+    _delay.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
+
+  Future<void> _applyDelay(int? value, {bool editing = false}) async {
+    if (_error != null) setState(() => _error = null);
+    try {
+      await widget.subtitles.setDelayMs(value);
+      if (mounted && !editing) _syncDelayInput();
+    } catch (error) {
+      if (!mounted) return;
+      _syncDelayInput();
+      setState(() => _error = context.l10n.error_with_message(error));
+    }
+  }
 
   Future<void> _select(SubtitleTrack? track) async {
     setState(() => _error = null);
@@ -33,6 +88,7 @@ class _SecondarySubtitlePickerState extends State<SecondarySubtitlePicker> {
       final choice = track ?? await widget.pickFile();
       if (!mounted || choice == null) return;
       await widget.subtitles.select(choice.id == 'no' ? null : choice);
+      if (mounted) _syncDelayInput();
     } catch (error) {
       if (mounted) {
         setState(() => _error = context.l10n.error_with_message(error));
@@ -96,6 +152,49 @@ class _SecondarySubtitlePickerState extends State<SecondarySubtitlePicker> {
               ),
             ],
           ),
+          if (subtitles.delayMs case final delay?)
+            Row(
+              children: [
+                IconButton(
+                  tooltip: 'Decrease secondary delay by 50 ms',
+                  onPressed: () => _applyDelay(delay - 50),
+                  icon: const Icon(Icons.remove_circle),
+                ),
+                Expanded(
+                  child: TextField(
+                    controller: _delay,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      signed: true,
+                    ),
+                    decoration: const InputDecoration(
+                      labelText: 'Secondary delay',
+                      suffixText: 'ms',
+                      isDense: true,
+                    ),
+                    onChanged: (text) {
+                      final value = int.tryParse(text);
+                      if (value != null) _applyDelay(value, editing: true);
+                    },
+                    onSubmitted: (_) => _syncDelayInput(),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Increase secondary delay by 50 ms',
+                  onPressed: () => _applyDelay(delay + 50),
+                  icon: const Icon(Icons.add_circle),
+                ),
+                IconButton(
+                  tooltip: 'Match primary delay',
+                  onPressed: () => _applyDelay(null),
+                  icon: const Icon(Icons.sync),
+                ),
+                IconButton(
+                  tooltip: 'Reset secondary delay',
+                  onPressed: () => _applyDelay(0),
+                  icon: const Icon(Icons.refresh),
+                ),
+              ],
+            ),
           if (_error != null)
             Text(
               _error!,

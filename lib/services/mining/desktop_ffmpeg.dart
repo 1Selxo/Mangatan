@@ -2,6 +2,42 @@ import 'dart:io';
 
 import 'package:path/path.dart' as path;
 
+const hlsInputOptions = [
+  '-allowed_extensions',
+  'ALL',
+  '-allowed_segment_extensions',
+  'ALL',
+  '-extension_picky',
+  '0',
+];
+
+typedef FfmpegOutput = ({int exitCode, String stdout, String stderr});
+
+// FFmpeg 6.1.1 and some distro builds reject newer HLS options before they
+// open the input. ffprobe and ffmpeg use different diagnostics for this.
+final _unknownHlsOption = RegExp(
+  r"^(?:Unrecognized option|Failed to set value '(?:ALL|0)' for option) "
+  r"'(allowed_segment_extensions|extension_picky)'(?:\.|: Option not found)",
+  multiLine: true,
+);
+
+/// Drop only a rejected optional flag. Never retry a media or network error.
+Future<FfmpegOutput> runWithHlsCompatibility(
+  List<String> arguments,
+  Future<FfmpegOutput> Function(List<String>) run,
+) async {
+  var args = arguments;
+  while (true) {
+    final result = await run(args);
+    if (result.exitCode == 0) return result;
+    final option = _unknownHlsOption.firstMatch(result.stderr)?.group(1);
+    if (option == null) return result;
+    final index = args.indexOf('-$option');
+    if (index < 0 || index + 1 >= args.length) return result;
+    args = [...args]..removeRange(index, index + 2);
+  }
+}
+
 class DesktopFfmpegTools {
   const DesktopFfmpegTools({required this.ffmpeg, required this.ffprobe});
 

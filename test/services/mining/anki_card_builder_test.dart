@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -9,6 +10,17 @@ import 'package:mangayomi/services/mining/anki_card_builder.dart';
 import 'package:mangayomi/services/mining/anki_markers.dart';
 import 'package:mangayomi/services/mining/mining_models.dart';
 import 'package:mangayomi/src/rust/api/hoshidicts.dart';
+
+class _TestSceneCapture extends Fake implements AnkiSceneCaptureHandle {
+  _TestSceneCapture(this.jobController, this.prepareAnimatedScreenshot);
+
+  @override
+  final AnkiExportJobController jobController;
+
+  @override
+  final Future<AnkiScreenshotPreparation> Function(AnkiExportJobSession)
+  prepareAnimatedScreenshot;
+}
 
 void main() {
   test('Lapis autofill matches Chimahon sentence defaults', () async {
@@ -369,6 +381,124 @@ void main() {
 
     final draft = await build;
     expect(draft.mediaFiles.single.filename, 'sentence.mp3');
+  });
+
+  test('sentence audio failure preserves the screenshot and note', () async {
+    final bytes = Uint8List.fromList([0x89, 0x50, 0x4e, 0x47]);
+    Future<PreparedAnkiCard> prepare(Object error) async {
+      final pending = await const AnkiCardBuilder().buildPending(
+        result: _simpleResult(),
+        context: MiningContext(
+          sentence: '事件が起きた。',
+          imageBytesLoader: () => bytes,
+          sentenceAudioLoader: (_) async => throw error,
+        ),
+        profile: const AnkiMiningProfile(
+          fieldMap: {
+            'Front': AnkiMarker.expression,
+            'Picture': AnkiMarker.screenshot,
+            'Audio': AnkiMarker.sentenceAudio,
+          },
+        ),
+      );
+      return pending.prepare(null);
+    }
+
+    final prepared = await prepare(StateError('ffmpeg missing'));
+    addTearDown(prepared.dispose);
+    expect(prepared.draft.fields['Front'], '事件');
+    expect(prepared.draft.fields['Audio'], isEmpty);
+    expect(prepared.draft.fields['Picture'], contains('<img'));
+    expect(prepared.draft.screenshotBytes, bytes);
+    expect(prepared.draft.mediaFiles, isEmpty);
+    expect(prepared.warnings.single, contains('ffmpeg missing'));
+    await expectLater(
+      prepare(const AnkiExportCancelledException()),
+      throwsA(isA<AnkiExportCancelledException>()),
+    );
+  });
+
+  test('cancelling as a scene finishes releases all prepared files', () async {
+    final directory = await Directory.systemTemp.createTemp('anki-cancel-');
+    addTearDown(() => directory.delete(recursive: true));
+    Future<AnkiMediaSource> createMedia(String filename) async {
+      final file = await File('${directory.path}/$filename').create();
+      return AnkiMediaSource.file(file, deleteOnDispose: true);
+    }
+
+    final controller = AnkiExportJobController();
+    addTearDown(controller.dispose);
+    final capture = _TestSceneCapture(controller, (session) async {
+      final source = await createMedia('scene.avif');
+      controller.cancel();
+      return AnkiScreenshotPreparation(
+        filename: 'scene.avif',
+        source: source,
+        fallbackFilename: 'still.png',
+        fallbackSource: AnkiMediaSource.bytes(Uint8List(1)),
+        animated: true,
+      );
+    });
+    final pending = await const AnkiCardBuilder().buildPending(
+      result: _simpleResult(),
+      context: MiningContext(sceneCapture: capture),
+      profile: const AnkiMiningProfile(
+        fieldMap: {
+          'Picture': AnkiMarker.screenshot,
+          'Audio': AnkiMarker.wordAudio,
+        },
+      ),
+      screenshotMode: AnkiScreenshotMode.animatedScene,
+      dictionaryMediaLoader: () async => [
+        AnkiMediaFile.fromSource(
+          filename: 'dictionary.png',
+          source: await createMedia('dictionary.png'),
+        ),
+      ],
+      wordAudioLoader: () async => AnkiMediaFile.fromSource(
+        filename: 'word.mp3',
+        source: await createMedia('word.mp3'),
+      ),
+    );
+    final session = pending.jobController!.beginPreparing();
+    addTearDown(session.finish);
+    await expectLater(
+      pending.prepare(session),
+      throwsA(isA<AnkiExportCancelledException>()),
+    );
+    expect(await directory.list().toList(), isEmpty);
+  });
+
+  test('a cancelled crop releases audio that finishes later', () async {
+    final directory = await Directory.systemTemp.createTemp('anki-crop-');
+    addTearDown(() => directory.delete(recursive: true));
+    final file = File('${directory.path}/sentence.mp3');
+    final pending = await const AnkiCardBuilder().buildPending(
+      result: _simpleResult(),
+      context: MiningContext(
+        imageBytesLoader: () => throw const AnkiExportCancelledException(),
+        sentenceAudioLoader: (_) async => AnkiMediaFile.fromSource(
+          filename: 'sentence.mp3',
+          source: AnkiMediaSource.file(
+            await file.create(),
+            deleteOnDispose: true,
+          ),
+        ),
+      ),
+      profile: const AnkiMiningProfile(
+        fieldMap: {
+          'Picture': AnkiMarker.screenshot,
+          'Audio': AnkiMarker.sentenceAudio,
+        },
+      ),
+      screenshotMode: AnkiScreenshotMode.crop,
+    );
+
+    await expectLater(
+      pending.prepare(null),
+      throwsA(isA<AnkiExportCancelledException>()),
+    );
+    expect(await file.exists(), isFalse);
   });
 
   test('a failed screenshot capture only drops the image', () async {

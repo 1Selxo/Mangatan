@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:mangayomi/utils/subtitle_encoding.dart';
+
 class AnimeSubtitleCue {
   const AnimeSubtitleCue({
     required this.index,
@@ -93,8 +95,14 @@ String formatSubtitleCueTimestamp(Duration value) {
 }
 
 List<AnimeSubtitleCue> parseAnimeSubtitleFile(File file) {
-  if (!file.existsSync()) return const [];
-  return parseAnimeSubtitleContent(file.path, file.readAsStringSync());
+  try {
+    final decoded = decodeSubtitleBytes(file.readAsBytesSync());
+    if (decoded == null) return const [];
+    return parseAnimeSubtitleContent(file.path, decoded.text);
+  } on FileSystemException {
+    // A temporary sidecar may disappear between download and activation.
+    return const [];
+  }
 }
 
 List<AnimeSubtitleCue> parseAnimeSubtitleContent(
@@ -195,10 +203,10 @@ List<AnimeSubtitleCue> _parseAss(String content) {
     final values = line.substring(line.indexOf(':') + 1).trimLeft().split(',');
     if (values.length < format.length) continue;
     if (values.length > format.length) {
-      final tail = values.sublist(textIndex).join(',');
-      values
-        ..removeRange(textIndex, values.length)
-        ..add(tail);
+      // Commas belong to the text. Keep any columns following it aligned.
+      final textEnd = textIndex + 1 + values.length - format.length;
+      final text = values.sublist(textIndex, textEnd).join(',');
+      values.replaceRange(textIndex, textEnd, [text]);
     }
     final start = _parseTimestamp(values[startIndex]);
     final end = _parseTimestamp(values[endIndex]);
@@ -226,9 +234,13 @@ Duration? _parseTimestamp(String raw) {
   final minutes = int.tryParse(parts[parts.length - 2]);
   final hours = parts.length > 2 ? int.tryParse(parts[parts.length - 3]) : 0;
   if (seconds == null || minutes == null || hours == null) return null;
-  return Duration(
-    milliseconds: (((hours * 60 + minutes) * 60 + seconds) * 1000).round(),
-  );
+  final milliseconds =
+      ((hours * 60.0 + minutes) * 60 + seconds) *
+      Duration.millisecondsPerSecond;
+  // double.tryParse also accepts NaN, infinity and overflowing exponents.
+  const limit = 0x7fffffffffffffff ~/ Duration.microsecondsPerMillisecond;
+  if (!milliseconds.isFinite || milliseconds.abs() >= limit) return null;
+  return Duration(milliseconds: milliseconds.round());
 }
 
 String _cleanSubtitleText(String value) => value

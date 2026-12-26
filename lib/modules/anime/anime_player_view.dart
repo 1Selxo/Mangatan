@@ -505,9 +505,8 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   bool _includeSubtitles = false;
   bool _bitmapSubtitleActive = false;
   SecondarySubtitles? _secondarySubtitles;
-  bool _jimakuAutoLoadAttempted = false;
-  bool _jimakuLoading = false;
-  final List<SubtitleTrack> _jimakuSubtitleTracks = [];
+  final _subtitleSelection = PrimarySubtitleSelection();
+  Map<SubtitleTrack, List<AnimeSubtitleCue>> _jimakuTracks = const {};
   String? _activeJimakuSubtitlePath;
   bool _showSubtitleList = false;
   bool _videoOcrCapturing = false;
@@ -535,7 +534,6 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
     if (_showSubtitleList) setState(() {});
   }
 
-  final Map<String, List<AnimeSubtitleCue>> _subtitleCuesByTitle = {};
   String _lastSubtitleHistoryText = '';
   int _nextSubtitleHistoryIndex = 0;
   int _subDelay = 0;
@@ -1066,55 +1064,28 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     _setSkipPhase(currentSecs);
   }
 
-  Future<void> _setSubtitleTrack(SubtitleTrack track) async {
+  bool _canSelectSubtitle(int revision) =>
+      mounted &&
+      !_routeExitInProgress &&
+      _subtitleSelection.isCurrent(revision);
+
+  Future<void> _setSubtitleTrack(SubtitleTrack track, {int? revision}) async {
+    final request = revision ?? _subtitleSelection.selectManually();
+    if (!_canSelectSubtitle(request)) return;
     await _secondarySubtitles?.beforePrimaryChange(track);
-    if (!mounted || _routeExitInProgress) return;
+    if (!_canSelectSubtitle(request)) return;
     await _player.setSubtitleTrack(track);
-    _activeJimakuSubtitlePath = _jimakuSubtitlePathFor(track);
-    _activateSubtitleCuesForTrack(track);
-    _syncNativeSubtitlePaintSoon();
-  }
-
-  String? _jimakuSubtitlePathFor(SubtitleTrack track) {
-    for (final subtitle in _jimakuSubtitleTracks) {
-      if (track.id == subtitle.id || track.title == subtitle.title) {
-        return subtitle.id;
-      }
-    }
-    return null;
-  }
-
-  void _activateSubtitleCuesForTrack(SubtitleTrack track) {
-    List<AnimeSubtitleCue>? cues;
-    for (final key in [track.title, track.language, track.id]) {
-      if (key == null || key.trim().isEmpty) continue;
-      cues ??= _subtitleCuesByTitle[key];
-      cues ??= _subtitleCuesByTitle[path.basename(key)];
-    }
-    if (cues == null && track.uri) {
-      final uri = Uri.tryParse(track.id);
-      final filePath = uri?.scheme == 'file' ? uri!.toFilePath() : track.id;
-      final file = File(filePath);
-      if (file.existsSync()) {
-        cues = parseAnimeSubtitleFile(file);
-        _rememberSubtitleCues(track.title ?? path.basename(file.path), cues);
-      }
-    }
-    if (!mounted) return;
+    if (!_canSelectSubtitle(request)) return;
+    final selected = subtitleCuesForTrack(track, _jimakuTracks);
+    _activeJimakuSubtitlePath = selected.jimakuPath;
     setState(() {
-      _rawSubtitleCues = cues ?? const [];
+      _rawSubtitleCues = selected.cues;
       _hasParsedSubtitleTrack = _rawSubtitleCues.isNotEmpty;
       _filteredSubtitleCues = null;
       _lastSubtitleHistoryText = '';
       _nextSubtitleHistoryIndex = _rawSubtitleCues.length;
     });
-  }
-
-  void _rememberSubtitleCues(String title, List<AnimeSubtitleCue> cues) {
-    if (title.trim().isEmpty || cues.isEmpty) return;
-    _subtitleCuesByTitle[title] = cues;
-    _subtitleCuesByTitle[path.basename(title)] = cues;
-    _subtitleCuesByTitle['Jimaku $title'] = cues;
+    _syncNativeSubtitlePaintSoon();
   }
 
   void _updateSubtitleHistory(List<String> lines) {
@@ -1361,15 +1332,18 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
 
   Future<void> _initializeSubtitleAndAudio() async {
     final generation = _mediaGeneration;
-    final restoredJimaku = await _restoreJimakuSubtitles();
-    if (!mounted) return;
-    if (_subtitlePreference == 'off') {
-      await _setSubtitleTrack(SubtitleTrack.no());
+    final revision = _subtitleSelection.revision;
+    final restoredJimaku = await _restoreJimakuSubtitles(revision);
+    if (!mounted || _routeExitInProgress || generation != _mediaGeneration) {
+      return;
+    }
+    if (!restoredJimaku && _subtitlePreference == 'off') {
+      await _setSubtitleTrack(SubtitleTrack.no(), revision: revision);
     } else if (!restoredJimaku && (_firstVid.subtitles?.isEmpty ?? true)) {
       for (final t in _player.state.tracks.subtitle) {
         if (t.language == _subtitlePreference ||
             t.title == _subtitlePreference) {
-          await _setSubtitleTrack(t);
+          await _setSubtitleTrack(t, revision: revision);
           break;
         }
       }
@@ -1387,7 +1361,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         final track = (file.startsWith("http") || file.startsWith("file"))
             ? SubtitleTrack.uri(file, title: label, language: language)
             : SubtitleTrack.data(file, title: label, language: language);
-        await _setSubtitleTrack(track);
+        await _setSubtitleTrack(track, revision: revision);
       } catch (_) {}
     }
     if (!mounted || generation != _mediaGeneration) return;
@@ -1424,7 +1398,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         }
       } catch (_) {}
     }
-    await _autoLoadJimakuSubtitle();
+    if (!restoredJimaku) await _autoLoadJimakuSubtitle(revision);
   }
 
   void _setSkipPhase(int secs) {
@@ -1472,33 +1446,27 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         ? null
         : isar.sources.getSync(manga!.sourceId!);
     final capturePosition = frozenPosition ?? _currentPosition.value;
-    final imageBytes =
-        frozenImageBytes ??
-        await _player.screenshot(
+    // A missing frame must not make the entire subtitle lookup fail. Surface
+    // the error only if an Anki field actually requests this screenshot.
+    Uint8List? imageBytes = frozenImageBytes;
+    Object? frameError;
+    if (imageBytes == null) {
+      try {
+        imageBytes = await _player.screenshot(
           format: 'image/png',
           includeLibassSubtitles: _includeSubtitles,
         );
-    final capture = imageBytes == null || imageBytes.isEmpty
-        ? null
-        : await _createSceneCapture(
-            subtitleText: subtitleText,
-            frozenImageBytes: imageBytes,
-            frozenPosition: capturePosition,
-            ocrTiming: ocrTiming,
-          );
+      } catch (error) {
+        frameError = error;
+      }
+    }
+    final (capture, audio) = await _captureMiningMedia(
+      subtitleText: subtitleText,
+      frozenImageBytes: imageBytes,
+      frozenPosition: capturePosition,
+      ocrTiming: ocrTiming,
+    );
     final video = _video.value;
-    final fallbackSource = video?.videoTrack?.id ?? _firstVid.url;
-    final audioTiming = capture == null
-        ? subtitleAudioTimingForCue(
-            currentPosition: capturePosition,
-            subtitleDelay: Duration(milliseconds: _subDelay),
-          )
-        : SubtitleAudioTiming(start: capture.audioStart, end: capture.audioEnd);
-    final audioSource = capture?.playerSource ?? fallbackSource;
-    final activeAudio = _player.state.track.audio;
-    final selectedAudioSource = activeAudio.uri && activeAudio.id != 'no'
-        ? activeAudio.id
-        : audioSource;
     final headers = video?.headers == null
         ? const <String, String>{}
         : Map<String, String>.unmodifiable(video!.headers!);
@@ -1516,30 +1484,32 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       sentence: subtitleText,
       position: position,
       sourceUri: Uri.tryParse(_firstVid.originalUrl),
-      imageBytesLoader: imageBytes == null
-          ? null
-          : () async => Uint8List.fromList(imageBytes),
-      sentenceAudioLoader: selectedAudioSource.trim().isEmpty
+      imageBytesLoader: () {
+        final bytes = imageBytes;
+        if (bytes == null || bytes.isEmpty) {
+          throw frameError ?? StateError('No video frame was available.');
+        }
+        return Uint8List.fromList(bytes);
+      },
+      sentenceAudioLoader: audio.source.trim().isEmpty
           ? null
           : (format) => AnimeSentenceAudioService().capture(
-              source: selectedAudioSource,
+              source: audio.source,
               headers: headers,
-              timing: audioTiming,
+              timing: audio.timing,
               format: format,
               sourceTitle: widget.episode.manga.value?.name ?? '',
               chapterTitle: widget.episode.name ?? '',
-              audioStreamIndex:
-                  capture != null && selectedAudioSource == capture.playerSource
-                  ? capture.audioStreamIndex
-                  : null,
+              audioStreamIndex: audio.audioStreamIndex,
             ),
       sceneCapture: capture,
     );
   }
 
-  Future<AnkiSceneCaptureHandle> _createSceneCapture({
+  Future<(AnkiSceneCaptureHandle?, AnimeSentenceAudioSnapshot)>
+  _captureMiningMedia({
     required String subtitleText,
-    required Uint8List frozenImageBytes,
+    required Uint8List? frozenImageBytes,
     Duration? frozenPosition,
     required bool ocrTiming,
   }) async {
@@ -1601,7 +1571,21 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     final videoIndex = int.tryParse(values[6] ?? '');
     final audioIndex = int.tryParse(values[7] ?? '');
     final selectedVideoId = _player.state.track.video.id;
-    final selectedAudioId = _player.state.track.audio.id;
+    final activeAudio = _player.state.track.audio;
+    final selectedAudioId = activeAudio.id;
+    final audio = AnimeSentenceAudioSnapshot.fromScene(
+      playerSource: source,
+      externalAudioSource: activeAudio.uri && selectedAudioId != 'no'
+          ? selectedAudioId
+          : null,
+      audioStreamIndex: audioIndex,
+      audio: timing.audio,
+    );
+    // A frame capture failure must not lose the selected audio stream or
+    // move its clipping window away from the current subtitle.
+    if (frozenImageBytes == null || frozenImageBytes.isEmpty) {
+      return (null, audio);
+    }
     final headers = Map<String, String>.unmodifiable(
       video?.headers ?? const {},
     );
@@ -1633,16 +1617,24 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       },
     );
     _sceneCaptures.add(handle);
-    return handle;
+    return (handle, audio);
   }
 
-  Future<void> _autoLoadJimakuSubtitle() async {
-    if (_jimakuAutoLoadAttempted || _jimakuLoading) return;
-    _jimakuAutoLoadAttempted = true;
+  Future<void> _autoLoadJimakuSubtitle(int revision) async {
+    if (!_canSelectSubtitle(revision) ||
+        !_subtitleSelection.beginAutoJimaku(
+          off: _subtitlePreference == 'off',
+        )) {
+      return;
+    }
     if (!await MiningPreferences.getAutoJimakuEnabled()) return;
     final apiKey = await MiningPreferences.getJimakuApiKey();
-    if (apiKey.trim().isEmpty) return;
-    await _loadJimakuSubtitle(apiKey: apiKey, showFeedback: false);
+    if (apiKey.trim().isEmpty || !_canSelectSubtitle(revision)) return;
+    await _loadJimakuSubtitle(
+      apiKey: apiKey,
+      showFeedback: false,
+      revision: revision,
+    );
   }
 
   Future<void> _showJimakuSubtitleDialog({required bool resumePlayback}) async {
@@ -1686,6 +1678,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
           continue;
         }
 
+        final revision = _subtitleSelection.selectManually();
         final searchApiKey = apiKeyController?.text ?? apiKey;
         if (apiKeyController != null) {
           await MiningPreferences.setJimakuApiKey(searchApiKey);
@@ -1695,10 +1688,12 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
           titleController.text,
         );
         await restorePlayback();
+        if (!_canSelectSubtitle(revision)) return;
         await _loadJimakuSubtitle(
           apiKey: searchApiKey,
           titleOverride: titleController.text,
           showFeedback: true,
+          revision: revision,
         );
         return;
       }
@@ -1713,12 +1708,13 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     required String apiKey,
     String titleOverride = '',
     required bool showFeedback,
+    required int revision,
   }) async {
-    if (_jimakuLoading) return;
-    _jimakuLoading = true;
     final service = JimakuSubtitleService();
+    Directory? unusedDirectory;
     try {
       final guess = await _currentJimakuGuess(titleOverride);
+      if (!_canSelectSubtitle(revision)) return;
       if (guess.title.trim().isEmpty) {
         if (showFeedback) botToast('Set a Jimaku title first', second: 3);
         return;
@@ -1730,7 +1726,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         apiKey: apiKey,
         guess: guess,
       );
-      if (!mounted) return;
+      if (!_canSelectSubtitle(revision)) return;
       if (files.isEmpty) {
         if (showFeedback) {
           botToast(
@@ -1740,25 +1736,41 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         }
         return;
       }
-      final outputDir = Directory(
-        path.join((await getTemporaryDirectory()).path, 'jimaku_subtitles'),
+      // A superseded download may finish after a new search for the same
+      // filename. Keep each result separate until the player releases it.
+      final outputDir = await (await getTemporaryDirectory()).createTemp(
+        'jimaku_subtitles-',
       );
+      unusedDirectory = outputDir;
+      if (!_canSelectSubtitle(revision)) return;
       final subtitleFiles = await service.downloadFiles(
         apiKey: apiKey,
         files: files,
         outputDirectory: outputDir,
       );
-      if (!mounted) return;
-      _jimakuSubtitleTracks.clear();
+      if (!_canSelectSubtitle(revision)) return;
+      _player.platform?.release.add(() => outputDir.delete(recursive: true));
+      unusedDirectory = null;
+      _jimakuTracks = {};
+      String? firstParsedPath;
       for (final subtitleFile in subtitleFiles) {
         final title = path.basename(subtitleFile.path);
-        _jimakuSubtitleTracks.add(
-          SubtitleTrack.uri(subtitleFile.path, title: title, language: 'ja'),
+        final track = SubtitleTrack.uri(
+          subtitleFile.path,
+          title: title,
+          language: 'ja',
         );
-        _rememberSubtitleCues(title, parseAnimeSubtitleFile(subtitleFile));
+        final cues = parseAnimeSubtitleFile(subtitleFile);
+        if (cues.isNotEmpty) firstParsedPath ??= subtitleFile.path;
+        _jimakuTracks[track] = cues;
       }
-      await _attachJimakuSubtitles(_jimakuSubtitleTracks.first.id);
-      if (showFeedback) {
+      // Keep unknown encodings available for mpv's decoder, but prefer a
+      // track that can also populate the cue list and sentence timings.
+      await _attachJimakuSubtitles(
+        firstParsedPath ?? _jimakuTracks.keys.first.id,
+        revision,
+      );
+      if (showFeedback && _canSelectSubtitle(revision)) {
         botToast(
           subtitleFiles.length == 1
               ? 'Jimaku subtitle added'
@@ -1767,50 +1779,59 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         );
       }
     } catch (e) {
-      if (showFeedback) botToast('Jimaku failed: $e', second: 5);
+      if (showFeedback && _canSelectSubtitle(revision)) {
+        botToast('Jimaku failed: $e', second: 5);
+      }
     } finally {
       service.close();
-      _jimakuLoading = false;
+      if (unusedDirectory != null) {
+        try {
+          await unusedDirectory.delete(recursive: true);
+        } on FileSystemException {
+          // Temporary files may already have been evicted.
+        }
+      }
     }
   }
 
   Future<JimakuMediaGuess> _currentJimakuGuess(String titleOverride) async {
+    final chapter = widget.episode;
     final overrideTitle = titleOverride.trim().isNotEmpty
         ? titleOverride.trim()
         : await MiningPreferences.getJimakuTitleOverride(
-            widget.episode.manga.value?.id,
+            chapter.manga.value?.id,
           );
     // A file opened from the system has a filename in place of a series
     // title. Parse it so that S01E01 does not become part of the search.
-    if (widget.episode.id == null) {
+    if (chapter.id == null) {
       return buildChimahonJimakuGuess(
         overrideTitle: overrideTitle,
-        mediaTitle: widget.episode.name ?? '',
+        mediaTitle: chapter.name ?? '',
       );
     }
-    final animeTitle = widget.episode.manga.value?.name ?? '';
+    final animeTitle = chapter.manga.value?.name ?? '';
     final episode = ChapterRecognition().parseEpisodeNumber(
       animeTitle,
-      widget.episode.name ?? '',
+      chapter.name ?? '',
     );
     return buildChimahonJimakuGuess(
       overrideTitle: overrideTitle,
       animeTitle: animeTitle,
-      mediaTitle: widget.episode.name ?? '',
+      mediaTitle: chapter.name ?? '',
       videoTitle: _firstVid.quality,
       videoUrl: _firstVid.originalUrl,
       episodeNumber: episode > 0 ? episode : null,
     );
   }
 
-  Future<bool> _restoreJimakuSubtitles() async {
+  Future<bool> _restoreJimakuSubtitles(int revision) async {
     final activePath = _activeJimakuSubtitlePath;
     if (activePath == null ||
-        !_jimakuSubtitleTracks.any((track) => track.id == activePath)) {
+        !_jimakuTracks.keys.any((track) => track.id == activePath)) {
       return false;
     }
     try {
-      await _attachJimakuSubtitles(activePath);
+      await _attachJimakuSubtitles(activePath, revision);
       return true;
     } catch (error) {
       // The temporary subtitle files can be gone; fall back to the source's
@@ -1823,14 +1844,15 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     }
   }
 
-  Future<void> _attachJimakuSubtitles(String selectedPath) async {
-    final selected = _jimakuSubtitleTracks.firstWhere(
+  Future<void> _attachJimakuSubtitles(String selectedPath, int revision) async {
+    final selected = _jimakuTracks.keys.firstWhere(
       (track) => track.id == selectedPath,
     );
     final platform = _player.platform;
     if (platform is NativePlayer) {
-      for (final subtitle in _jimakuSubtitleTracks) {
+      for (final subtitle in _jimakuTracks.keys) {
         if (subtitle == selected) continue;
+        if (!_canSelectSubtitle(revision)) return;
         await platform.command([
           'sub-add',
           subtitle.id,
@@ -1840,7 +1862,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         ]);
       }
     }
-    await _setSubtitleTrack(selected);
+    await _setSubtitleTrack(selected, revision: revision);
   }
 
   void _updateRpcTimestamp() {
@@ -2148,6 +2170,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
 
   Future<void> _openMedia(VideoPrefs prefs, [Duration? position]) async {
     final generation = ++_mediaGeneration;
+    _subtitleSelection.resetForMedia();
     _switching = true;
     _mediaFailed = false;
     _openError = null;

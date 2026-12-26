@@ -36,6 +36,7 @@ class _Mpv extends Fake implements NativePlayer {
   };
   final commands = <List<String>>[];
   bool failImport = false;
+  bool rejectDelay = false;
   Completer<void>? pending;
   Future<void> Function(String)? onText;
 
@@ -75,6 +76,7 @@ class _Mpv extends Fake implements NativePlayer {
     String value, {
     bool waitForInitialization = true,
   }) async {
+    if (property == 'secondary-sub-delay' && rejectDelay) return;
     properties[property] = value;
   }
 
@@ -169,6 +171,23 @@ void main() {
       expect(subtitles.text, isEmpty);
       expect(subtitles.selected, isNull);
       expect(mpv.properties, isNot(contains('sid')));
+    },
+  );
+
+  test(
+    'missing or read-only secondary delay leaves both tracks intact',
+    () async {
+      await subtitles.select(second);
+      expect(subtitles.delayMs, isNull);
+      await subtitles.setDelayMs(500);
+      expect(mpv.properties, isNot(contains('secondary-sub-delay')));
+      mpv.properties['secondary-sub-delay'] = '0.75';
+      mpv.rejectDelay = true;
+      await subtitles.select(second);
+      await expectLater(subtitles.setDelayMs(-250), throwsStateError);
+      expect(subtitles.delayMs, 750);
+      expect(subtitles.selected, second);
+      expect(mpv.properties, isNot(contains('sub-delay')));
     },
   );
 
@@ -274,6 +293,54 @@ void main() {
     expect(subtitles.selected, isNull);
   });
 
+  testWidgets('changes secondary delay and copies primary delay once', (
+    tester,
+  ) async {
+    mpv.properties.addAll({'sub-delay': '0.75', 'secondary-sub-delay': '-0.1'});
+    await subtitles.select(second);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: SecondarySubtitlePicker(
+            subtitles: subtitles,
+            tracks: [primary, second],
+            primary: primary,
+            primaryId: '1',
+            pickFile: () async => null,
+          ),
+        ),
+      ),
+    );
+    expect(find.text('-100'), findsOneWidget);
+    await subtitles.resetForMedia();
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    mpv.properties['secondary-sub-delay'] = '-0.2';
+    await subtitles.restore([primary, second], primary: primary);
+    await tester.pumpAndSettle();
+    expect(find.text('-200'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '-');
+    await mpv.onText!('A new subtitle');
+    await tester.pump();
+    expect(find.text('-'), findsOneWidget);
+    await tester.tap(find.byTooltip('Increase secondary delay by 50 ms'));
+    await tester.pumpAndSettle();
+    expect(find.text('-150'), findsOneWidget);
+    await tester.tap(find.byTooltip('Match primary delay'));
+    await tester.pumpAndSettle();
+    expect(find.text('750'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '-0225');
+    await tester.pumpAndSettle();
+    expect(mpv.properties['secondary-sub-delay'], '-0.225');
+    expect(find.text('-0225'), findsOneWidget);
+    await tester.tap(find.byTooltip('Reset secondary delay'));
+    await tester.pumpAndSettle();
+    expect(subtitles.delayMs, 0);
+    expect(mpv.properties['sub-delay'], '0.75');
+  });
+
   testWidgets('choose, import, toggle hover and turn off from the picker', (
     tester,
   ) async {
@@ -299,6 +366,7 @@ void main() {
     await tester.tap(find.textContaining('Translation'));
     await tester.pumpAndSettle();
     expect(subtitles.selected, second);
+    expect(find.text('Secondary delay'), findsNothing);
     await tester.tap(find.text('Only on hover'));
     await tester.pumpAndSettle();
     expect(subtitles.onlyOnHover, isTrue);

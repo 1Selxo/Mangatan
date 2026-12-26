@@ -117,38 +117,40 @@ class AnkiCardBuilder {
       prepare: (session) async {
         session?.registerCancel(() {});
         session?.throwIfCancelled();
-        final dictionaryMedia = dictionaryMediaLoader == null
-            ? const <AnkiMediaFile>[]
-            : await dictionaryMediaLoader();
-        session?.throwIfCancelled();
-        final wordAudio = !usesWordAudio || wordAudioLoader == null
-            ? null
-            : await wordAudioLoader();
-        session?.throwIfCancelled();
-
+        var dictionaryMedia = const <AnkiMediaFile>[];
+        AnkiMediaFile? wordAudio;
         AnkiScreenshotPreparation? animatedScreenshot;
-        final capture = context.sceneCapture;
-        if (usesScreenshot &&
-            screenshotMode == AnkiScreenshotMode.animatedScene &&
-            capture != null) {
-          if (session == null) {
-            throw StateError(
-              'Animated scene preparation requires a player job session.',
-            );
-          }
-          try {
-            animatedScreenshot = await capture.prepareAnimatedScreenshot(
-              session,
-            );
-          } on AnkiExportCancelledException {
-            rethrow;
-          } catch (_) {
-            // The normal screenshot path below is the authoritative fallback.
-          }
-        }
-        session?.throwIfCancelled();
-        var handedOff = false;
+        // Own each result as soon as its loader returns. A cancellation can
+        // arrive while a file is being written, before the next check.
         try {
+          if (dictionaryMediaLoader != null) {
+            dictionaryMedia = await dictionaryMediaLoader();
+            session?.throwIfCancelled();
+          }
+          if (usesWordAudio && wordAudioLoader != null) {
+            wordAudio = await wordAudioLoader();
+            session?.throwIfCancelled();
+          }
+          final capture = context.sceneCapture;
+          if (usesScreenshot &&
+              screenshotMode == AnkiScreenshotMode.animatedScene &&
+              capture != null) {
+            if (session == null) {
+              throw StateError(
+                'Animated scene preparation requires a player job session.',
+              );
+            }
+            try {
+              animatedScreenshot = await capture.prepareAnimatedScreenshot(
+                session,
+              );
+            } on AnkiExportCancelledException {
+              rethrow;
+            } catch (_) {
+              // The normal screenshot path below is the authoritative fallback.
+            }
+            session.throwIfCancelled();
+          }
           final prepared = await _buildPrepared(
             result: result,
             context: context,
@@ -158,21 +160,20 @@ class AnkiCardBuilder {
             wordAudio: wordAudio,
             screenshotMode: screenshotMode,
             screenshotOverride: animatedScreenshot,
+            session: session,
           );
-          handedOff = true;
           return PreparedAnkiCard(
             draft: prepared.draft,
             screenshot: prepared.screenshot,
             warnings: [...prepared.warnings, ...?prepared.screenshot?.warnings],
           );
-        } finally {
-          if (!handedOff) {
-            await animatedScreenshot?.dispose();
-            for (final media in dictionaryMedia) {
-              await media.source.dispose();
-            }
-            await wordAudio?.source.dispose();
+        } catch (_) {
+          await animatedScreenshot?.dispose();
+          for (final media in dictionaryMedia) {
+            await media.source.dispose();
           }
+          await wordAudio?.source.dispose();
+          rethrow;
         }
       },
     );
@@ -194,13 +195,15 @@ class AnkiCardBuilder {
     AnkiMediaFile? wordAudio,
     required AnkiScreenshotMode screenshotMode,
     AnkiScreenshotPreparation? screenshotOverride,
+    AnkiExportJobSession? session,
   }) async {
     final fieldMap = profile.effectiveFieldMap;
     final warnings = <String>[];
     final sentenceAudioFuture = _usesMarker(fieldMap, AnkiMarker.sentenceAudio)
-        ? Future<AnkiMediaFile?>.sync(
-            () =>
-                context.sentenceAudioLoader?.call(profile.sentenceAudioFormat),
+        ? _loadSentenceAudioOrWarn(
+            context,
+            profile.sentenceAudioFormat,
+            warnings,
           )
         : Future<AnkiMediaFile?>.value();
     final screenshotFuture =
@@ -212,12 +215,21 @@ class AnkiCardBuilder {
             _ScreenshotPayload.fromPreparation(screenshotOverride),
           )
         : _loadScreenshotOrWarn(context, warnings);
-    final media = await Future.wait<Object?>([
-      sentenceAudioFuture,
-      screenshotFuture,
-    ]);
-    final sentenceAudio = media[0] as AnkiMediaFile?;
-    final screenshot = media[1] as _ScreenshotPayload?;
+    AnkiMediaFile? loadedAudio;
+    _ScreenshotPayload? loadedScreenshot;
+    try {
+      await Future.wait<void>([
+        sentenceAudioFuture.then<void>((file) => loadedAudio = file),
+        screenshotFuture.then<void>((image) => loadedScreenshot = image),
+      ]);
+      session?.throwIfCancelled();
+    } catch (_) {
+      // A cancelled crop can finish before or after its parallel audio job.
+      await loadedAudio?.source.dispose();
+      rethrow;
+    }
+    final sentenceAudio = loadedAudio;
+    final screenshot = loadedScreenshot;
     final screenshotName =
         screenshot?.filename ??
         (screenshot == null
@@ -454,6 +466,23 @@ class AnkiCardBuilder {
             _normalizeFieldName(entry.key) != 'definitionpicture' &&
             entry.value.contains(AnkiMarker.screenshot),
       );
+
+  /// An unavailable encoder or an unreadable stream should not discard a
+  /// successful screenshot and the rest of the note.
+  Future<AnkiMediaFile?> _loadSentenceAudioOrWarn(
+    MiningContext context,
+    AnkiSentenceAudioFormat format,
+    List<String> warnings,
+  ) async {
+    try {
+      return await context.sentenceAudioLoader?.call(format);
+    } on AnkiExportCancelledException {
+      rethrow;
+    } catch (error) {
+      warnings.add('The note was added without sentence audio ($error).');
+      return null;
+    }
+  }
 
   /// A failed capture costs only the image, as a failed upload already does.
   /// Cancelling, for example by closing the crop dialog, still stops the card.

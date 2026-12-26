@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:mangayomi/services/mining/media_file_name.dart';
+import 'package:mangayomi/utils/subtitle_encoding.dart';
 import 'package:path/path.dart' as p;
 
 class JimakuException implements Exception {
@@ -155,7 +156,13 @@ class JimakuSubtitleService {
         )
         .timeout(_requestTimeout);
     _throwIfBad(response);
-    await output.writeAsBytes(response.bodyBytes);
+    // Make native playback and the cue list agree on legacy encodings.
+    final decoded = decodeSubtitleBytes(response.bodyBytes);
+    if (decoded != null && !decoded.isUtf8) {
+      await output.writeAsString(decoded.text);
+    } else {
+      await output.writeAsBytes(response.bodyBytes);
+    }
     return output;
   }
 

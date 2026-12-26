@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 1.3.6+228 - 2026-12-26
+
+- Start the installed desktop extension server while checking for updates.
+  Fixed crashes when Mihon extensions return external links.
+- Reduced repeated work in the library, extension search and reader.
+  Fixed webtoon progress saves during repeated layout changes.
+- Added support for Chimahon's current Google Drive sync format on desktop.
+  Use two-way sync for libraries with incremental changes.
+- Improved Japanese subtitle decoding, secondary subtitle timing, Anki
+  media capture and recovery from interrupted downloads.
+
+See the [full release notes](docs/releases/v1.3.6.md).
+
 ## 1.3.5+227 - 2026-12-21
 
 - Added a second subtitle track at the top of the video with an optional

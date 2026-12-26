@@ -9,6 +9,7 @@ import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/modules/library/library_screen.dart';
 import 'package:mangayomi/modules/library/providers/isar_providers.dart';
+import 'package:mangayomi/modules/library/providers/library_filter_provider.dart';
 import 'package:mangayomi/modules/library/providers/library_state_provider.dart';
 import 'package:mangayomi/modules/library/widgets/library_dialogs.dart';
 import 'package:mangayomi/modules/library/widgets/library_settings_sheet.dart';
@@ -128,14 +129,12 @@ class LibraryAppBar extends ConsumerWidget implements PreferredSizeWidget {
       if (categoryId == null && !isCategory) {
         return allMangas;
       }
-      if (categoryId == null) {
-        return allMangas
-            .where((m) => m.categories == null || m.categories!.isEmpty)
-            .toList();
-      }
-      return allMangas
-          .where((m) => m.categories?.contains(categoryId) ?? false)
-          .toList();
+      return libraryTabEntries(
+        allMangas,
+        settings,
+        categoryId: categoryId,
+        withoutCategories: categoryId == null,
+      );
     });
     final l10n = l10nLocalizations(context)!;
 
@@ -171,7 +170,7 @@ class LibraryAppBar extends ConsumerWidget implements PreferredSizeWidget {
                               !collapsed
                           ? navGroupTitle(context, libraryRouteFor(itemType))
                           : itemType.localized(l10n),
-                      style: Theme.of(context).appBarTheme.titleTextStyle!,
+                      style: Theme.of(context).appBarTheme.titleTextStyle,
                     ),
                   ),
                 ),

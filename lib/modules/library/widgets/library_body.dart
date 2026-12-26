@@ -11,7 +11,6 @@ import 'package:mangayomi/modules/library/providers/library_source_badge_provide
 import 'package:mangayomi/modules/library/providers/library_state_provider.dart';
 import 'package:mangayomi/modules/library/widgets/library_gridview_widget.dart';
 import 'package:mangayomi/modules/library/widgets/library_listview_widget.dart';
-import 'package:mangayomi/modules/library/widgets/library_entry_utils.dart';
 import 'package:mangayomi/modules/widgets/cover_grid_skeleton.dart';
 import 'package:mangayomi/modules/widgets/error_state.dart';
 import 'package:mangayomi/modules/library/widgets/library_update_runner.dart';
@@ -192,88 +191,6 @@ class LibraryBody extends ConsumerWidget {
               ),
               titleBelowCover: displayType == DisplayType.comfortableGrid,
             ),
-    );
-  }
-}
-
-/// Badge showing the number of items in a category tab.
-///
-/// Uses the cached filtering provider for consistent results without
-/// re-running the filter logic.
-class CategoryBadge extends ConsumerWidget {
-  final ItemType itemType;
-  final int categoryId;
-  final int downloadFilterType;
-  final int unreadFilterType;
-  final int startedFilterType;
-  final int bookmarkedFilterType;
-  final int completedFilterType;
-  final int trackingFilterType;
-  final Settings settings;
-  final bool downloadedOnly;
-  final String searchQuery;
-  final bool ignoreFiltersOnSearch;
-  final List<String> sourceIds;
-
-  const CategoryBadge({
-    super.key,
-    required this.itemType,
-    required this.categoryId,
-    required this.downloadFilterType,
-    required this.unreadFilterType,
-    required this.startedFilterType,
-    required this.bookmarkedFilterType,
-    required this.completedFilterType,
-    required this.trackingFilterType,
-    required this.settings,
-    required this.downloadedOnly,
-    required this.searchQuery,
-    required this.ignoreFiltersOnSearch,
-    required this.sourceIds,
-  });
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final mangas = ref.watch(
-      getAllMangaStreamProvider(categoryId: null, itemType: itemType),
-    );
-    final sortType = ref
-        .watch(
-          sortLibraryMangaStateProvider(itemType: itemType, settings: settings),
-        )
-        .index;
-
-    return mangas.when(
-      data: (allMangas) {
-        final data = libraryTabEntries(
-          allMangas,
-          settings,
-          categoryId: categoryId,
-        );
-        final filtered = ref.watch(
-          filteredLibraryMangaProvider(
-            data: data,
-            downloadFilterType: downloadFilterType,
-            unreadFilterType: unreadFilterType,
-            startedFilterType: startedFilterType,
-            bookmarkedFilterType: bookmarkedFilterType,
-            completedFilterType: completedFilterType,
-            trackingFilterType: trackingFilterType,
-            sortType: sortType ?? 0,
-            downloadedOnly: downloadedOnly,
-            searchQuery: searchQuery,
-            ignoreFiltersOnSearch: ignoreFiltersOnSearch,
-            sourceIds: sourceIds,
-          ),
-        );
-        // The gap lives here so a tab with no badge keeps no trailing space.
-        return Padding(
-          padding: const EdgeInsetsDirectional.only(start: ShioriSpace.s4),
-          child: EntryBadgeChip(label: filtered.length.toString()),
-        );
-      },
-      error: (error, _) => const SizedBox.shrink(),
-      loading: () => const SizedBox.shrink(),
     );
   }
 }

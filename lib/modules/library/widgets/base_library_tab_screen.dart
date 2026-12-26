@@ -234,7 +234,7 @@ abstract class BaseLibraryTabScreenState<T extends ConsumerStatefulWidget>
                   grouped && !collapsed
                       ? navGroupTitle(context, navRoute!)
                       : title,
-                  style: Theme.of(context).appBarTheme.titleTextStyle!,
+                  style: Theme.of(context).appBarTheme.titleTextStyle,
                 ),
               ),
         actions: [

@@ -41,9 +41,24 @@ int Function(Manga manga) unreadChaptersCounter() {
 }
 
 class _TabEntriesCache {
-  _TabEntriesCache(this.settings);
+  _TabEntriesCache(this.settings, List<Manga> entries) {
+    // Preserve input order, including when this is the filtered app-bar list.
+    // A repeated category ID still places an entry in the tab just once.
+    for (final entry in entries) {
+      final ids = entry.categories;
+      if (ids == null || ids.isEmpty) {
+        uncategorized.add(entry);
+      } else {
+        for (final id in ids.length == 1 ? ids : ids.toSet()) {
+          byTab.putIfAbsent(id, () => []).add(entry);
+        }
+      }
+    }
+  }
+
   final Settings settings;
-  final byTab = <Object?, List<Manga>>{};
+  final uncategorized = <Manga>[];
+  final byTab = <int?, List<Manga>>{};
 }
 
 final _tabEntries = Expando<_TabEntriesCache>('libraryTabEntries');
@@ -51,11 +66,9 @@ final _tabEntries = Expando<_TabEntriesCache>('libraryTabEntries');
 /// The entries of one library tab: those in [categoryId], or with
 /// [withoutCategories] those that have no category.
 ///
-/// Returns the same list for the same library snapshot [all] and [settings].
-/// The filter provider below is keyed by its list, so a tab and its count
-/// badge reuse their filtered result when the library screen rebuilds
-/// without a change, for example when an entry is selected. A new snapshot
-/// or new settings start over, exactly as a new list did before.
+/// Groups a snapshot once, even when every tab needs a count. The filter
+/// provider below is keyed by its list, so rebuilding a tab with the same
+/// [all] and [settings] also reuses its filtered result.
 List<Manga> libraryTabEntries(
   List<Manga> all,
   Settings settings, {
@@ -64,18 +77,10 @@ List<Manga> libraryTabEntries(
 }) {
   var cache = _tabEntries[all];
   if (cache == null || !identical(cache.settings, settings)) {
-    cache = _tabEntries[all] = _TabEntriesCache(settings);
+    cache = _tabEntries[all] = _TabEntriesCache(settings, all);
   }
-  return cache.byTab.putIfAbsent(
-    withoutCategories ? #withoutCategories : categoryId,
-    () => withoutCategories
-        ? all
-              .where((m) => m.categories == null || m.categories!.isEmpty)
-              .toList()
-        : all
-              .where((m) => m.categories?.contains(categoryId) ?? false)
-              .toList(),
-  );
+  if (withoutCategories) return cache.uncategorized;
+  return cache.byTab.putIfAbsent(categoryId, () => []);
 }
 
 /// Pre-fetches all downloaded chapter IDs in a single Isar query.
@@ -85,15 +90,20 @@ Stream<Set<int>> downloadedChapterIds(Ref ref) {
   return isar.downloads
       .filter()
       .isDownloadEqualTo(true)
+      .idProperty()
       .watch(fireImmediately: true)
-      .map((list) => list.map((d) => d.id).whereType<int>().toSet());
+      .map((ids) => ids.toSet());
 }
 
 /// Pre-fetches all manga IDs that have at least one tracking entry.
 @riverpod
 Set<int> trackedMangaIds(Ref ref) {
-  final tracks = isar.tracks.where().findAllSync();
-  return tracks.map((t) => t.mangaId).whereType<int>().toSet();
+  return isar.tracks
+      .where()
+      .mangaIdProperty()
+      .findAllSync()
+      .whereType<int>()
+      .toSet();
 }
 
 /// Filters and sorts a list of [Manga] based on library filter/sort settings.
@@ -113,86 +123,94 @@ List<Manga> filteredLibraryManga(
   required bool ignoreFiltersOnSearch,
   required List<String> sourceIds,
 }) {
+  final keywords = searchQuery.isEmpty
+      ? null
+      : searchQuery
+            .toLowerCase()
+            .split(',')
+            .map((k) => k.trim())
+            .where((k) => k.isNotEmpty)
+            .toList(growable: false);
+  final searchOnly = keywords != null && ignoreFiltersOnSearch;
+
+  // Download badges watch their own stream. Only invalidate a whole
+  // filtered list on a download change if its membership depends on it.
   final downloadedIds =
-      ref.watch(downloadedChapterIdsProvider).asData?.value ?? const <int>{};
-  final trackedIds = ref.watch(trackedMangaIdsProvider);
+      !searchOnly && (downloadedOnly || downloadFilterType != 0)
+      ? ref.watch(downloadedChapterIdsProvider).asData?.value ?? const <int>{}
+      : const <int>{};
+  final trackedIds = !searchOnly && trackingFilterType != 0
+      ? ref.watch(trackedMangaIdsProvider)
+      : const <int>{};
 
-  List<Manga> mangas;
+  var mangas = data.where((element) {
+    // Exclude entries using their metadata before loading chapter links.
+    if (keywords != null && !_matchesSearchQuery(element, keywords)) {
+      return false;
+    }
+    if (searchOnly) return true;
 
-  // Skip all filters, just do search
-  if (searchQuery.isNotEmpty && ignoreFiltersOnSearch) {
-    mangas = data
-        .where((element) => _matchesSearchQuery(element, searchQuery))
-        .toList();
-  } else {
-    mangas = data.where((element) {
-      // Loaded only when a filter below reads them: loading every entry's
-      // chapters is most of the cost when no chapter filter is active.
-      late final chapters = userFacingChapters(element);
-      // Filter by download — uses Set lookup instead of per-chapter Isar query
-      if (downloadFilterType == 1 || downloadedOnly) {
-        final hasDownloaded = chapters.any(
-          (chap) => chap.id != null && downloadedIds.contains(chap.id),
-        );
-        if (!hasDownloaded) return false;
-      } else if (downloadFilterType == 2) {
-        final allNotDownloaded = chapters.every(
-          (chap) => chap.id == null || !downloadedIds.contains(chap.id),
-        );
-        if (!allNotDownloaded) return false;
+    // Filter by completed status
+    if (completedFilterType == 1) {
+      if (element.status != Status.completed) return false;
+    } else if (completedFilterType == 2) {
+      if (element.status == Status.completed) return false;
+    }
+
+    // Filter by tracking
+    if (trackingFilterType == 1) {
+      if (element.id == null || !trackedIds.contains(element.id)) {
+        return false;
       }
-
-      // Filter by unread or started
-      if (unreadFilterType == 1 || startedFilterType == 1) {
-        final hasUnread = chapters.any((chap) => !chap.isRead!);
-        if (!hasUnread) return false;
-      } else if (unreadFilterType == 2 || startedFilterType == 2) {
-        final allRead = chapters.every((chap) => chap.isRead!);
-        if (!allRead) return false;
+    } else if (trackingFilterType == 2) {
+      if (element.id != null && trackedIds.contains(element.id)) {
+        return false;
       }
+    }
 
-      // Filter by bookmarked
-      if (bookmarkedFilterType == 1) {
-        final hasBookmarked = chapters.any((chap) => chap.isBookmarked!);
-        if (!hasBookmarked) return false;
-      } else if (bookmarkedFilterType == 2) {
-        final allNotBookmarked = chapters.every((chap) => !chap.isBookmarked!);
-        if (!allNotBookmarked) return false;
+    // Filter by source
+    if (sourceIds.isNotEmpty) {
+      if (element.source == null || !sourceIds.contains(element.source)) {
+        return false;
       }
+    }
 
-      // Filter by completed status
-      if (completedFilterType == 1) {
-        if (element.status != Status.completed) return false;
-      } else if (completedFilterType == 2) {
-        if (element.status == Status.completed) return false;
-      }
+    // Loaded only when a filter below reads them: loading every entry's
+    // chapters is most of the cost when no chapter filter is active.
+    late final chapters = userFacingChapters(element);
+    // Filter by download — uses Set lookup instead of per-chapter Isar query
+    if (downloadFilterType == 1 || downloadedOnly) {
+      final hasDownloaded = chapters.any(
+        (chap) => chap.id != null && downloadedIds.contains(chap.id),
+      );
+      if (!hasDownloaded) return false;
+    } else if (downloadFilterType == 2) {
+      final allNotDownloaded = chapters.every(
+        (chap) => chap.id == null || !downloadedIds.contains(chap.id),
+      );
+      if (!allNotDownloaded) return false;
+    }
 
-      // Filter by tracking
-      if (trackingFilterType == 1) {
-        if (element.id == null || !trackedIds.contains(element.id)) {
-          return false;
-        }
-      } else if (trackingFilterType == 2) {
-        if (element.id != null && trackedIds.contains(element.id)) {
-          return false;
-        }
-      }
+    // Filter by unread or started
+    if (unreadFilterType == 1 || startedFilterType == 1) {
+      final hasUnread = chapters.any((chap) => !chap.isRead!);
+      if (!hasUnread) return false;
+    } else if (unreadFilterType == 2 || startedFilterType == 2) {
+      final allRead = chapters.every((chap) => chap.isRead!);
+      if (!allRead) return false;
+    }
 
-      // Filter by source
-      if (sourceIds.isNotEmpty) {
-        if (element.source == null || !sourceIds.contains(element.source)) {
-          return false;
-        }
-      }
+    // Filter by bookmarked
+    if (bookmarkedFilterType == 1) {
+      final hasBookmarked = chapters.any((chap) => chap.isBookmarked!);
+      if (!hasBookmarked) return false;
+    } else if (bookmarkedFilterType == 2) {
+      final allNotBookmarked = chapters.every((chap) => !chap.isBookmarked!);
+      if (!allNotBookmarked) return false;
+    }
 
-      // Search filter
-      if (searchQuery.isNotEmpty) {
-        if (!_matchesSearchQuery(element, searchQuery)) return false;
-      }
-
-      return true;
-    }).toList();
-  }
+    return true;
+  }).toList();
 
   // Sort
   if (mangas.isNotEmpty) {
@@ -222,6 +240,15 @@ List<Manga> filteredLibraryManga(
         final bVal = b.id != null ? (totalCounts[b.id] ?? 0) : 0;
         return aVal.compareTo(bVal);
       });
+    } else if (sortType == 5) {
+      if (mangas.length < 2) return mangas;
+      // Building the visible chapter list can include ordering EPUB
+      // navigation rows. Do that once per entry, outside the comparator.
+      final dates = {
+        for (final manga in mangas)
+          manga: userFacingChapters(manga).lastOrNull?.dateUpload ?? '',
+      };
+      mangas.sort((a, b) => dates[a]!.compareTo(dates[b]!));
     } else {
       mangas.sort((a, b) {
         switch (sortType) {
@@ -231,9 +258,6 @@ List<Manga> filteredLibraryManga(
             return a.lastRead!.compareTo(b.lastRead!);
           case 2:
             return a.lastUpdate?.compareTo(b.lastUpdate ?? 0) ?? 0;
-          case 5:
-            return (userFacingChapters(a).lastOrNull?.dateUpload ?? "")
-                .compareTo(userFacingChapters(b).lastOrNull?.dateUpload ?? "");
           case 6:
             return a.dateAdded?.compareTo(b.dateAdded ?? 0) ?? 0;
           default:
@@ -246,17 +270,13 @@ List<Manga> filteredLibraryManga(
   return mangas;
 }
 
-bool _matchesSearchQuery(Manga manga, String query) {
-  final keywords = query
-      .toLowerCase()
-      .split(',')
-      .map((k) => k.trim())
-      .where((k) => k.isNotEmpty);
+bool _matchesSearchQuery(Manga manga, List<String> keywords) {
+  bool matches(String? field) {
+    final text = field?.toLowerCase();
+    return text != null && keywords.any(text.contains);
+  }
 
-  return keywords.any(
-    (keyword) =>
-        (manga.name?.toLowerCase().contains(keyword) ?? false) ||
-        (manga.source?.toLowerCase().contains(keyword) ?? false) ||
-        (manga.genre?.any((g) => g.toLowerCase().contains(keyword)) ?? false),
-  );
+  return matches(manga.name) ||
+      matches(manga.source) ||
+      (manga.genre?.any(matches) ?? false);
 }

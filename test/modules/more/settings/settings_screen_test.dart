@@ -6,6 +6,7 @@ import 'package:mangayomi/modules/main_view/providers/tv_mode_provider.dart';
 import 'package:mangayomi/modules/more/settings/dictionary/dictionary_settings_section.dart';
 import 'package:mangayomi/modules/more/settings/settings_screen.dart';
 import 'package:mangayomi/providers/reader_state_provider.dart';
+import 'package:shiori/shiori.dart';
 
 void main() {
   test('dictionary settings match the Chimahon learning categories', () {
@@ -44,7 +45,13 @@ void main() {
       'Learning',
       'Sources and services',
     ]) {
-      expect(find.text(section.toUpperCase()), findsWidgets);
+      expect(
+        find.descendant(
+          of: find.byType(ShioriGroupLabel),
+          matching: find.text(section),
+        ),
+        findsOneWidget,
+      );
     }
     for (final section in DictionarySettingsSection.values) {
       expect(find.text(section.title), findsOneWidget);

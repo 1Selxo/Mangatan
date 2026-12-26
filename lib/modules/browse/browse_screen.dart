@@ -560,7 +560,7 @@ class _BrowseScreenState extends ConsumerState<BrowseScreen>
             collapsed && hasMediaSwitch
                 ? currentTab.type.localized(l10n)
                 : l10n.browse,
-            style: Theme.of(context).appBarTheme.titleTextStyle!,
+            style: Theme.of(context).appBarTheme.titleTextStyle,
           ),
         ),
         actions: _actions(context, isExtensionTab, currentTab.type),

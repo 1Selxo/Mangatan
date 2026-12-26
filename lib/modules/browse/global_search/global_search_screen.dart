@@ -42,7 +42,7 @@ class GlobalSearchScreen extends ConsumerStatefulWidget {
 }
 
 class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
-  String _query = "";
+  late String _query;
   final _textEditingController = TextEditingController();
   late final bool _showNSFW = ref.read(showNSFWStateProvider);
   final _fetchGate = FetchGate(3);
@@ -75,15 +75,26 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
   @override
   void initState() {
     super.initState();
-    _textEditingController.text = widget.search ?? "";
+    _query = widget.search ?? '';
+    _textEditingController.text = _query;
   }
 
-  void _reportNothingToShow(Source source, String reason) {
+  void _submitQuery(String query) {
+    if (query == _query) return;
+    // The keyed rows already refresh on a query change. Clearing the field
+    // for an intermediate frame also launched a Popular request per source.
+    setState(() {
+      _query = query;
+      _nothingToShow.clear();
+    });
+  }
+
+  void _reportNothingToShow(String query, Source source, String reason) {
     final id = source.id;
     if (id == null || _nothingToShow[id] == reason) return;
     // Reported from the child's build, so defer the parent rebuild a frame.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || query != _query) return;
       _nothingToShow[id] = reason;
       _nothingToShowRevision.value++;
     });
@@ -91,7 +102,7 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final query = _query.isNotEmpty ? _query : widget.search ?? "";
+    final query = _query;
 
     return Scaffold(
       appBar: AppBar(
@@ -102,23 +113,10 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
             onPressed: () {
               Navigator.pop(context);
             },
-            onFieldSubmitted: (value) async {
-              if (!(_query == _textEditingController.text)) {
-                setState(() {
-                  _query = "";
-                });
-                // Yield a frame so the empty state is rendered before re-querying
-                await WidgetsBinding.instance.endOfFrame;
-                setState(() {
-                  _query = value;
-                });
-              }
-            },
+            onFieldSubmitted: _submitQuery,
             onSuffixPressed: () {
               _textEditingController.clear();
-              setState(() {
-                _query = "";
-              });
+              _submitQuery('');
             },
             controller: _textEditingController,
           ),
@@ -160,7 +158,7 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
                         source: source,
                         fetchGate: _fetchGate,
                         onNothingToShow: (reason) =>
-                            _reportNothingToShow(source, reason),
+                            _reportNothingToShow(query, source, reason),
                       );
                     },
                   ),
@@ -257,14 +255,13 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
               ListTile(
                 dense: true,
                 onTap: () {
-                  final q = _query.isNotEmpty ? _query : widget.search ?? "";
                   Navigator.push(
                     context,
                     createRoute(
                       page: MangaHomeScreen(
-                        query: q,
+                        query: _query,
                         source: byId[entry.key]!,
-                        isSearch: q.trim().isNotEmpty,
+                        isSearch: _query.trim().isNotEmpty,
                       ),
                     ),
                   );

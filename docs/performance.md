@@ -270,6 +270,8 @@ stream delivers them, so chapter links start unloaded.
 | L2 | Count unread chapters for many entries with one settings read (`unreadChaptersCounter`) instead of one per entry | `manga_extensions.dart`, `library_filter_provider.dart`, `library_body.dart`, `tv_anime_home_view.dart` |
 | L3 | Build each category tab's entry list once per library snapshot and settings object, and reuse it for the tab and its badge | `library_filter_provider.dart`, `library_body.dart` |
 | L4 | Read only the scanlator filter list from the settings row (an Isar property query) where the unread count needs it, instead of decoding the whole row, which holds every entry's chapter settings | `manga_extensions.dart` |
+| L5 | Parse the search once, check metadata before loading chapters, and read download and tracking IDs only for active filters. Compute each latest chapter date once per sort. | `library_filter_provider.dart` |
+| L6 | Group each snapshot by category once. Count named tabs from the filtered list the app bar already uses. | `library_filter_provider.dart`, `library_screen.dart`, `library_app_bar.dart`, `library_body.dart` |
 
 Equivalence evidence: `test/modules/library/library_filter_equivalence_test.dart`
 compares the filter with a verbatim copy of the previous implementation over
@@ -326,6 +328,23 @@ of which are replaced whenever either changes. In the moment between a
 settings write and the settings stream delivering it, a tab shows the list
 built from the previous settings, exactly as the previous code would have,
 since it read the same settings object.
+
+The L5 and L6 regression tests in
+`test/modules/library/library_filter_equivalence_test.dart` count work on a
+60-entry Isar fixture. The earlier timings above predate these changes.
+
+| Work per operation | Before L5 and L6 | After |
+|---|---|---|
+| Chapter links loaded for an unread search matching one of four sources | 60 | 15 |
+| Visible chapter lists built for a latest-chapter sort | 2 per comparison | 60 total |
+| Download and tracking providers watched by an unfiltered list | 2 | 0 |
+| Category membership reads for 12 named badges with 24 search matches | 720 (12 × 60) | 24 |
+
+The category row counts just the work to produce the named badges. The
+unfiltered snapshot also takes one pass for the tab contents and the
+Default count. Default keeps its unfiltered count. Each tab still sorts its
+own results so ties keep the same order. The tests cover repeated category
+IDs, entries in several categories, and null and empty category lists.
 
 ## Library update
 
@@ -384,13 +403,41 @@ write instead of one by one, so a screen watching them updates once at the
 end instead of thousands of times during the refresh. Each source's
 `updatedAt` is still stamped at the moment it would have been written.
 
+## Desktop extension startup and Browse
+
+An installed desktop server starts while the automatic update check runs.
+For a healthy server started in this session, a successful `/capabilities`
+request also proves liveness. The previous path made two HTTP requests. The
+test in `test/services/extension_server_startup_test.dart` checks the
+request list and stalls an automatic download during startup.
+
+Browse groups packages when the extension list changes. A synthetic run
+with 2,000 sources in 1,500 packages compared the initial display and six
+search edits. Grouping ran once instead of seven times. Metadata decodes
+fell from 36,380 to 15,380. All 2,120 matching rows had the same source IDs
+in the same order. The package test covers reuse and invalidation.
+
+## Reader
+
+`ChapterPreloadManager.pages` returns the same read-only list until the
+page structure changes. In a synthetic loop of 3,000 reads on a 500-page
+chapter, list copies fell from 3,000 to one. The manager tests check
+invalidation when pages change and when the manager is disposed.
+
+The continuous reader measures item offsets without asking for a new
+layout. Repeated layout notifications at the same reading position leave
+the pending save timer alone. The desktop journey checks that the position
+survives a close and reopen even with repeated layouts. Under contention,
+the image decoder prioritizes foreground work over background color samples.
+The queue tests cover ordering and cancellation with all workers busy.
+
+These measurements count operations. Use the frame harness above to measure
+frame times on a device.
+
 ## Open findings
 
-- Every chapter open loads its page list twice.
-- Desktop extension requests make two health-check round trips first.
-
-Both were left unchanged because changing them changes when requests are
-made.
+- Every chapter open loads its page list twice. Caching the read-only view
+  above leaves the timing of those requests unchanged.
 
 - With O3a, the episode screen's worst build is about 6 ms longer while its
   processing is 4 ms shorter (see the O3 split above). The cause is believed

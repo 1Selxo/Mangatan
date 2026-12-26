@@ -106,7 +106,7 @@ class _ExtensionScreenState extends ConsumerState<ExtensionScreen> {
     );
 
     final streamExtensions = ref.watch(
-      getExtensionsStreamProvider(widget.itemType),
+      extensionPackagesProvider(widget.itemType),
     );
     final repositories = ref.watch(
       extensionsRepoStateProvider(widget.itemType),
@@ -126,9 +126,7 @@ class _ExtensionScreenState extends ConsumerState<ExtensionScreen> {
           right: tvHorizontalInset,
         ),
         child: streamExtensions.when(
-          data: (data) {
-            // A Mihon APK's sources are one extension.
-            final packages = groupExtensionPackages(data);
+          data: (packages) {
             final filteredData = widget.query.isEmpty
                 ? packages
                 : packages

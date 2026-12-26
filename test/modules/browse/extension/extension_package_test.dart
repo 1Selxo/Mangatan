@@ -1,11 +1,51 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mangayomi/eval/mihon/bridge_protocol.dart';
+import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/modules/browse/extension/extension_package.dart';
+import 'package:mangayomi/modules/browse/extension/providers/extensions_provider.dart';
 
 void main() {
   group('extension package catalog entries', () {
+    test('reuses packages until the source stream changes', () async {
+      final sources = StreamController<List<Source>>(sync: true);
+      addTearDown(sources.close);
+      final container = ProviderContainer(
+        overrides: [
+          getExtensionsStreamProvider(ItemType.manga)
+              .overrideWith((ref) => sources.stream),
+        ],
+      );
+      addTearDown(container.dispose);
+      final provider = extensionPackagesProvider(ItemType.manga);
+      final subscription = container.listen(provider, (_, _) {});
+      expect(subscription.read().isLoading, isTrue);
+
+      final english = _mihonSource(
+        '1',
+        name: 'Comick',
+        lang: 'en',
+        active: true,
+      );
+      sources.add([english]);
+      await container.pump();
+      final original = subscription.read().requireValue.single;
+      expect(original.matchesQuery('comic'), isTrue);
+      expect(container.read(provider).requireValue.single, same(original));
+
+      sources.add([
+        english,
+        _mihonSource('2', name: 'Comick', lang: 'fr', active: true),
+      ]);
+      await container.pump();
+      final updated = subscription.read().requireValue.single;
+      expect(updated.catalogEntries.map((entry) => entry.lang), ['en', 'fr']);
+    });
+
     test('expands an available package into enabled source languages', () {
       final sources = [
         _mihonSource('1', name: 'Comick', lang: 'en', active: true),
@@ -55,10 +95,10 @@ void main() {
         );
 
         japanese.isActive = false;
-        final available = groupExtensionPackages([
-          english,
-          japanese,
-        ]).single.catalogEntries.toList();
+        final available = groupExtensionPackages([english, japanese])
+            .single
+            .catalogEntries
+            .toList();
 
         expect(available.map((entry) => entry.lang), ['en']);
       },

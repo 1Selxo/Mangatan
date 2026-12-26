@@ -68,7 +68,13 @@ void main() {
     (tester) async {
       await pump(tester);
       expect(find.byType(ShioriGroupLabel), findsOneWidget);
-      expect(find.text('GENRES'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(ShioriGroupLabel),
+          matching: find.text('Genres'),
+        ),
+        findsOneWidget,
+      );
 
       await tester.tap(find.text('Completed'));
       await tester.pumpAndSettle();

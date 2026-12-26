@@ -46,7 +46,6 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 /// Decomposed into:
 /// - [LibraryAppBar] — search, selection, popup menu
 /// - [LibraryBody] — filtered/sorted manga grid or list per category
-/// - [CategoryBadge] — tab badge with item count
 /// - [showLibrarySettingsSheet] — filter/sort/display bottom sheet
 /// - [showDeleteMangaDialog] — bulk delete dialog
 /// - [showImportLocalDialog] — import local files dialog
@@ -341,27 +340,6 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                   );
                 }
 
-                Widget badgeForCategory(int categoryId) {
-                  return CategoryBadge(
-                    itemType: widget.itemType,
-                    categoryId: categoryId,
-                    downloadFilterType: downloadFilterType,
-                    unreadFilterType: unreadFilterType,
-                    startedFilterType: startedFilterType,
-                    bookmarkedFilterType: bookmarkedFilterType,
-                    completedFilterType: completedFilterType,
-                    trackingFilterType: trackingFilterType,
-                    settings: settings,
-                    downloadedOnly: downloadedOnly,
-                    searchQuery: searchQuery,
-                    ignoreFiltersOnSearch: _ignoreFiltersOnSearch,
-                    sourceIds: sourceFilterIds,
-                  );
-                }
-
-                final withoutCategory = man
-                    .where((m) => m.categories == null || m.categories!.isEmpty)
-                    .toList();
                 // Get the number of items for the app bar
                 final numberOfItemsList = ref.watch(
                   filteredLibraryMangaProvider(
@@ -383,7 +361,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                 if (data.isNotEmpty && showCategoryTabs) {
                   return _buildWithCategories(
                     data: data,
-                    withoutCategory: withoutCategory,
+                    withoutCategory: libraryTabEntries(
+                      man,
+                      settings,
+                      withoutCategories: true,
+                    ),
                     man: man,
                     settings: settings,
                     showNumbersOfItems: showNumbersOfItems,
@@ -391,9 +373,6 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                     numberOfItems: numberOfItemsList.length,
                     visibleEntries: numberOfItemsList,
                     bodyForCategory: bodyForCategory,
-                    badgeForCategory: badgeForCategory,
-                    downloadFilterType: downloadFilterType,
-                    downloadedOnly: downloadedOnly,
                   );
                 }
 
@@ -467,9 +446,6 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     required List<Manga> visibleEntries,
     required Widget Function({int? categoryId, bool withoutCategories})
     bodyForCategory,
-    required Widget Function(int categoryId) badgeForCategory,
-    required int downloadFilterType,
-    required bool downloadedOnly,
   }) {
     final sortedData = [...data]
       ..sort((a, b) => (a.pos ?? 0).compareTo(b.pos ?? 0));
@@ -526,12 +502,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
         ? null
         : entr[withoutCategory.isNotEmpty ? _tabIndex - 1 : _tabIndex].id!;
 
-    final tabEntries = visibleEntries.where((m) {
-      if (currentCategoryId == null) {
-        return m.categories == null || m.categories!.isEmpty;
-      }
-      return m.categories?.contains(currentCategoryId) ?? false;
-    }).toList();
+    // The app bar already filtered the whole library. Count its matches
+    // by category without running a filter and sort for every badge.
+    List<Manga> visibleInTab(int? categoryId) => libraryTabEntries(
+      visibleEntries,
+      settings,
+      categoryId: categoryId,
+      withoutCategories: categoryId == null,
+    );
 
     return DefaultTabController(
       length: entr.length,
@@ -541,7 +519,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
           isNotFiltering: isNotFiltering,
           showNumbersOfItems: showNumbersOfItems,
           numberOfItems: numberOfItems,
-          entries: tabEntries,
+          entries: visibleInTab(currentCategoryId),
           libraryEntries: man,
           isCategory: true,
           categoryId: currentCategoryId,
@@ -580,7 +558,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                       entr: entr,
                       withoutCategory: withoutCategory,
                       showNumbersOfItems: showNumbersOfItems,
-                      badgeForCategory: badgeForCategory,
+                      visibleInTab: visibleInTab,
                     ),
                     Flexible(
                       child: TabBarView(
@@ -603,7 +581,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     required List entr,
     required List<Manga> withoutCategory,
     required bool showNumbersOfItems,
-    required Widget Function(int categoryId) badgeForCategory,
+    required List<Manga> Function(int? categoryId) visibleInTab,
   }) {
     final l10n = l10nLocalizations(context)!;
     return TabBar(
@@ -618,9 +596,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
             mainAxisSize: MainAxisSize.min,
             children: [
               Tab(text: l10n.default0),
-              // Default category doesn't have a single ID — use inline count
-              if (showNumbersOfItems)
-                _DefaultCategoryBadge(itemType: widget.itemType),
+              // Default has always shown the unfiltered count.
+              if (showNumbersOfItems) _categoryBadge(withoutCategory.length),
             ],
           ),
         for (var i = 0; i < entr.length; i++)
@@ -628,12 +605,18 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
             mainAxisSize: MainAxisSize.min,
             children: [
               Tab(text: entr[i].name),
-              if (showNumbersOfItems) badgeForCategory(entr[i].id!),
+              if (showNumbersOfItems)
+                _categoryBadge(visibleInTab(entr[i].id!).length),
             ],
           ),
       ],
     );
   }
+
+  Widget _categoryBadge(int count) => Padding(
+    padding: const EdgeInsetsDirectional.only(start: ShioriSpace.s4),
+    child: EntryBadgeChip(label: count.toString()),
+  );
 
   List<Widget> _buildCategoryBodies({
     required List entr,
@@ -819,33 +802,6 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
   void _invalidateStreams() {
     ref.invalidate(
       getAllMangaStreamProvider(categoryId: null, itemType: widget.itemType),
-    );
-  }
-}
-
-/// Badge for the "Default" (uncategorized) category tab.
-class _DefaultCategoryBadge extends ConsumerWidget {
-  final ItemType itemType;
-  const _DefaultCategoryBadge({required this.itemType});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final mangas = ref.watch(
-      getAllMangaStreamProvider(categoryId: null, itemType: itemType),
-    );
-    return mangas.when(
-      data: (data) {
-        final count = data
-            .where((m) => m.categories == null || m.categories!.isEmpty)
-            .length;
-        // The gap lives here so a tab with no badge keeps no trailing space.
-        return Padding(
-          padding: const EdgeInsetsDirectional.only(start: ShioriSpace.s4),
-          child: EntryBadgeChip(label: count.toString()),
-        );
-      },
-      error: (_, _) => const SizedBox.shrink(),
-      loading: () => const SizedBox.shrink(),
     );
   }
 }

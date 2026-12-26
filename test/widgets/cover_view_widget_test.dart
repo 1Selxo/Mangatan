@@ -37,7 +37,7 @@ Widget _host(Widget child) => MaterialApp(
 );
 
 void main() {
-  testWidgets('a selected cover is veiled in the accent and checked', (
+  testWidgets('a selected cover uses the themed selection veil and check', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -59,8 +59,10 @@ void main() {
           )
           .first,
     );
-    final accent = _theme.extension<ShioriTokens>()!.color.accent;
-    expect(veil.color, accent.withValues(alpha: Alphas.secondary));
+    final scheme = _theme.colorScheme;
+    expect(veil.color, scheme.secondaryContainer.withValues(alpha: .72));
+    final check = tester.widget<Icon>(find.byIcon(Symbols.check_circle_rounded));
+    expect(check.color, scheme.onSecondaryContainer);
   });
 
   testWidgets('an unselected cover shows no check', (tester) async {

@@ -159,6 +159,8 @@ void main() {
       for (var sort = 0; sort < 8; sort++) _Args(sortType: sort),
       _Args(downloadedOnly: true),
       _Args(searchQuery: 'entry 1, genre 2'),
+      _Args(searchQuery: ',  ,', ignoreFiltersOnSearch: true),
+      _Args(searchQuery: ' genre 0, , EnTRY 7 , source 2 '),
       _Args(searchQuery: 'source 3', ignoreFiltersOnSearch: true),
       _Args(sourceIds: ['Source 1', 'Source 2']),
       // And random combinations of all of them.
@@ -191,26 +193,142 @@ void main() {
         trackedIds: trackedIds,
       ).map((m) => m.id).toList();
       final actual = c
-          .read(
-            filteredLibraryMangaProvider(
-              data: freshLibrary(),
-              downloadFilterType: args.downloadFilterType,
-              unreadFilterType: args.unreadFilterType,
-              startedFilterType: args.startedFilterType,
-              bookmarkedFilterType: args.bookmarkedFilterType,
-              completedFilterType: args.completedFilterType,
-              trackingFilterType: args.trackingFilterType,
-              sortType: args.sortType,
-              downloadedOnly: args.downloadedOnly,
-              searchQuery: args.searchQuery,
-              ignoreFiltersOnSearch: args.ignoreFiltersOnSearch,
-              sourceIds: args.sourceIds,
-            ),
-          )
+          .read(args.provider(freshLibrary()))
           .map((m) => m.id)
           .toList();
       expect(actual, expected, reason: '$args');
     }
+  });
+
+  test('a search narrows the entries before loading chapter links', () {
+    final args = _Args(searchQuery: 'Source 1, , ', unreadFilterType: 1);
+    final previous = freshLibrary();
+    final expected = _reference(
+      previous,
+      args,
+      downloadedIds: downloadedIds,
+      trackedIds: trackedIds,
+    );
+    final data = freshLibrary();
+    final matches = container().read(args.provider(data));
+
+    expect(matches.map((m) => m.id), expected.map((m) => m.id));
+    expect(previous.where((m) => m.chapters.isLoaded), hasLength(60));
+    expect(data.where((m) => m.chapters.isLoaded), hasLength(15));
+  });
+
+  test('latest chapter sort projects each chapter list once', () {
+    final data = freshLibrary().map(_MeasuredEntry.new).toList();
+    final expected = [...data]
+      ..sort(
+        (a, b) => (userFacingChapters(a).lastOrNull?.dateUpload ?? '')
+            .compareTo(userFacingChapters(b).lastOrNull?.dateUpload ?? ''),
+      );
+    expect(data.any((m) => m.chapterReads > 1), isTrue);
+    for (final entry in data) {
+      entry.chapterReads = 0;
+    }
+
+    final sorted = container().read(_Args(sortType: 5).provider(data));
+
+    expect(sorted, orderedEquals(expected));
+    expect(data.map((m) => m.chapterReads), everyElement(1));
+  });
+
+  test('only active filters subscribe to download and tracking IDs', () async {
+    final c = ProviderContainer();
+    addTearDown(c.dispose);
+    final data = freshLibrary();
+    final all = c.listen(_Args().provider(data), (_, _) {});
+    final original = all.read();
+    c.read(
+      _Args(
+        downloadedOnly: true,
+        trackingFilterType: 1,
+        searchQuery: 'entry',
+        ignoreFiltersOnSearch: true,
+      ).provider(data),
+    );
+    expect(c.exists(downloadedChapterIdsProvider), isFalse);
+    expect(c.exists(trackedMangaIdsProvider), isFalse);
+
+    final chapter = isar.chapters.where().findFirstSync()!;
+    isar.writeTxnSync(() {
+      isar.downloads.putAllSync([
+        for (final downloaded in [true, false])
+          Download(
+            id: downloaded ? chapter.id : chapter.id! + 1,
+            succeeded: 1,
+            failed: 0,
+            total: 1,
+            isDownload: downloaded,
+            isStartDownload: false,
+          ),
+      ]);
+      isar.tracks.putAllSync([
+        for (final id in [chapter.mangaId, chapter.mangaId, null])
+          Track(mangaId: id, status: TrackStatus.reading),
+      ]);
+    });
+
+    final filtered = c.listen(
+      _Args(downloadedOnly: true, trackingFilterType: 1).provider(data),
+      (_, _) {},
+    );
+    expect(c.read(trackedMangaIdsProvider), {chapter.mangaId});
+    expect(await c.read(downloadedChapterIdsProvider.future), {chapter.id});
+    expect(filtered.read().map((m) => m.id), [chapter.mangaId]);
+    expect(all.read(), same(original));
+  });
+
+  test('all category badges share a single pass over the filtered list', () {
+    final all = freshLibrary();
+    for (var i = 0; i < all.length; i++) {
+      all[i].categories = switch (i % 4) {
+        0 => null,
+        1 => [],
+        _ => [i % 12, (i + 1) % 12, i % 12],
+      };
+    }
+    final data = all.map(_MeasuredEntry.new).toList();
+    final args = _Args(searchQuery: 'genre 2, genre 3', sortType: 1);
+    int reads() => data.map((m) => m.categoryReads).reduce((a, b) => a + b);
+    final previousCounts = [
+      for (var id = 0; id < 12; id++)
+        _reference(
+          data.where((m) => m.categories?.contains(id) ?? false).toList(),
+          args,
+          downloadedIds: downloadedIds,
+          trackedIds: trackedIds,
+        ).length,
+    ];
+    expect(reads(), 720);
+    for (final entry in data) {
+      entry.categoryReads = 0;
+    }
+
+    final visible = container().read(args.provider(data));
+    final settings = isar.settings.getSync(227)!;
+    expect(visible, hasLength(24));
+
+    for (var id = 0; id < previousCounts.length; id++) {
+      final tab = libraryTabEntries(visible, settings, categoryId: id);
+      expect(tab.length, previousCounts[id]);
+      expect(
+        tab,
+        visible.where(
+          (m) =>
+              (m as _MeasuredEntry).original.categories?.contains(id) ?? false,
+        ),
+      );
+    }
+    final uncategorized = libraryTabEntries(
+      visible,
+      settings,
+      withoutCategories: true,
+    );
+    expect(uncategorized, hasLength(12));
+    expect(reads(), 24);
   });
 
   test('the shared unread counter matches the per-entry count', () {
@@ -339,6 +457,26 @@ void main() {
   });
 }
 
+class _MeasuredEntry extends Manga {
+  _MeasuredEntry(this.original) : super.fromJson(original.toJson());
+
+  final Manga original;
+  int chapterReads = 0;
+  int categoryReads = 0;
+
+  @override
+  IsarLinks<Chapter> get chapters {
+    chapterReads++;
+    return original.chapters;
+  }
+
+  @override
+  List<int>? get categories {
+    categoryReads++;
+    return original.categories;
+  }
+}
+
 class _Args {
   _Args({
     this.downloadFilterType = 0,
@@ -365,6 +503,22 @@ class _Args {
   final String searchQuery;
   final bool ignoreFiltersOnSearch;
   final List<String> sourceIds;
+
+  FilteredLibraryMangaProvider provider(List<Manga> data) =>
+      filteredLibraryMangaProvider(
+        data: data,
+        downloadFilterType: downloadFilterType,
+        unreadFilterType: unreadFilterType,
+        startedFilterType: startedFilterType,
+        bookmarkedFilterType: bookmarkedFilterType,
+        completedFilterType: completedFilterType,
+        trackingFilterType: trackingFilterType,
+        sortType: sortType,
+        downloadedOnly: downloadedOnly,
+        searchQuery: searchQuery,
+        ignoreFiltersOnSearch: ignoreFiltersOnSearch,
+        sourceIds: sourceIds,
+      );
 
   @override
   String toString() =>

@@ -104,7 +104,10 @@ Rect _regionOf(Rect? srcRect, num width, num height) {
 
 /// [path] through the native decoder, at most [_sampleWidth] wide.
 Future<SmartBackground?> _analyzeFile(String path, Rect? srcRect) async {
-  final dims = await ffiImageDecoder.getImageDimensionsAsync(path);
+  final dims = await ffiImageDecoder.getImageDimensionsAsync(
+    path,
+    background: true,
+  );
   if (dims == null || dims[0] <= 0 || dims[1] <= 0) return null;
   final region = _regionOf(srcRect, dims[0], dims[1]);
   final left = region.left.round();
@@ -124,6 +127,7 @@ Future<SmartBackground?> _analyzeFile(String path, Rect? srcRect) async {
       bottom: bottom,
       sampleSize: sampleSize,
     ),
+    background: true,
   );
   final address = result?.pointerAddress;
   if (address == null) return null;

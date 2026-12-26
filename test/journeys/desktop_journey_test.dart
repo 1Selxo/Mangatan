@@ -3,6 +3,7 @@
 // mode is switched mid-chapter from the bottom bar. The library category bug
 // (fixed 2026-11-21) was exactly "saved on dispose, lost on window close".
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mangayomi/modules/manga/reader/image_view_webtoon.dart';
 import 'package:mangayomi/modules/widgets/cover_view_widget.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -42,15 +43,26 @@ void main() {
             await j.nextPage();
           }
           final leftOn = j.pageIndicator;
+          expect(leftOn, '5 / 12');
+          if (mode == ReaderMode.webtoon) {
+            // A slow image can keep the strip laying out while the reader
+            // stays put. The 300 ms save must still finish during that time.
+            final strip = tester.widget<ImageViewWebtoon>(
+              find.byType(ImageViewWebtoon),
+            );
+            for (var i = 0; i < 10; i++) {
+              strip.listController.invalidateExtent(
+                strip.listController.visibleRange!.$1,
+              );
+              await j.settle(rounds: 1);
+            }
+            expect(await j.savedPage(id), '5');
+          }
           // Someone reads a while, then closes the window.
           await j.wait(const Duration(seconds: 5));
           await j.kill();
 
-          expect(
-            await j.savedPage(id),
-            isNot(anyOf('', '1')),
-            reason: 'left on $leftOn',
-          );
+          expect(await j.savedPage(id), '5', reason: 'left on $leftOn');
           // From the library grid: the Continue shelf above it opens the
           // chapter straight in the reader.
           await j.tap(

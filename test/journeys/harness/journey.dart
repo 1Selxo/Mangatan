@@ -459,15 +459,7 @@ class Journey {
     // The process-wide database stays open for the next journey; a database
     // reopened after a kill is this journey's own.
     if (identical(db, _shared)) {
-      // Closing used to wait for this journey's last writes. The shared
-      // database stays open, so wait for them here: an empty write queues
-      // behind every write still running. One left running collided with
-      // the next journey's first write (an intermittent IsarError).
-      final drained = await drive(
-        db.writeTxn(() async {}),
-        limit: const Duration(seconds: 20),
-      );
-      expect(drained, isTrue, reason: "this journey's writes finished");
+      await _drainWrites();
     } else {
       await drive(db.close());
     }
@@ -483,11 +475,24 @@ class Journey {
     );
     // Timers started while closing (perf windows, delayed refreshes).
     await tester.pump(const Duration(seconds: 30));
+    if (identical(db, _shared) && db.isOpen) {
+      // A delayed reader save can start during that last pump. Let its
+      // callbacks run before this test's fake clock is discarded.
+      await _drainWrites();
+    }
     try {
       directory.deleteSync(recursive: true);
     } on FileSystemException {
       // Windows can hold image files a moment longer; temp is cleaned later.
     }
+  }
+
+  Future<void> _drainWrites() async {
+    // Wait for queued app writes as well as transactions already in Isar.
+    final barrier = dbWriteQueue.run(() => db.writeTxn(() async {}));
+    final drained = await drive(barrier, limit: const Duration(seconds: 20));
+    expect(drained, isTrue, reason: "this journey's writes finished");
+    await barrier;
   }
 }
 

@@ -34,8 +34,18 @@ class ChapterPreloadManager {
   /// Callbacks
   void Function()? onPagesUpdated;
 
-  /// Gets the list of pages (read-only)
-  List<UChapDataPreload> get pages => List.unmodifiable(_pages);
+  List<UChapDataPreload>? _pageSnapshot;
+
+  /// Scroll callbacks read this several times per frame. Share one read-only
+  /// snapshot until the order or membership changes. Existing widgets keep
+  /// their original list order, while page fields such as dimensions stay live.
+  List<UChapDataPreload> get pages =>
+      _pageSnapshot ??= List.unmodifiable(_pages);
+
+  void _notifyPagesUpdated() {
+    _pageSnapshot = null;
+    onPagesUpdated?.call();
+  }
 
   /// Gets the current number of pages
   int get pageCount => _pages.length;
@@ -57,6 +67,7 @@ class ChapterPreloadManager {
 
   /// Initializes the manager with the first chapter's pages.
   void initialize(List<UChapDataPreload> initialPages) {
+    _pageSnapshot = null;
     _pages.clear();
     _loadedChapterIds.clear();
     _chapterLoadOrder.clear();
@@ -165,8 +176,7 @@ class ChapterPreloadManager {
         _chapterLoadOrder.add(chapterId);
       }
 
-      // Notify listeners
-      onPagesUpdated?.call();
+      _notifyPagesUpdated();
 
       if (kDebugMode) {
         debugPrint(
@@ -263,8 +273,7 @@ class ChapterPreloadManager {
         _chapterLoadOrder.addFirst(chapterId);
       }
 
-      // Notify listeners
-      onPagesUpdated?.call();
+      _notifyPagesUpdated();
 
       if (kDebugMode) {
         debugPrint(
@@ -296,7 +305,7 @@ class ChapterPreloadManager {
     );
 
     _pages.add(transitionPage);
-    onPagesUpdated?.call();
+    _notifyPagesUpdated();
 
     if (kDebugMode) {
       debugPrint('[ChapterPreload] Added last chapter transition');
@@ -411,7 +420,7 @@ class ChapterPreloadManager {
     for (int i = index; i < _pages.length; i++) {
       _pages[i].pageIndex = i;
     }
-    onPagesUpdated?.call();
+    _notifyPagesUpdated();
   }
 
   /// Disposes of all resources.
@@ -422,6 +431,7 @@ class ChapterPreloadManager {
       page.decodedImage = null;
       page.resolvedFilePath = null;
     }
+    _pageSnapshot = null;
     _pages.clear();
     _loadedChapterIds.clear();
     _chapterLoadOrder.clear();

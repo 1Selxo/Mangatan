@@ -10,6 +10,7 @@ import 'package:mangayomi/utils/downloaded_page_file.dart';
 import 'package:mangayomi/utils/error_toast.dart';
 import 'package:mangayomi/utils/log/logger.dart';
 import 'package:mangayomi/services/http/custom_extended_image_provider.dart';
+import 'package:mangayomi/services/reader/u_chap_data_preload.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -142,8 +143,24 @@ Future<String?> convertLinuxJpegToPng(String path) async {
 /// memory bytes, or already-cached network image).
 /// Returns `(resolvedPath, networkUrl, cacheFolderName)`.
 Future<(String?, String?, String?)> tryResolveFastPathProvider(
-  ImageProvider<Object> provider,
-) async {
+  ImageProvider<Object> provider, {
+  String? resolvedFilePath,
+  UChapDataPreload? preloadData,
+  bool evictCache = false,
+}) async {
+  if (evictCache) {
+    try {
+      await provider.evict();
+    } catch (_) {}
+    if (provider is CustomExtendedNetworkImageProvider) {
+      // Retry must fetch the page again. Both paths can point at the file
+      // that evict just deleted, including on a prefetched split page.
+      preloadData?.resolvedFilePath = null;
+      return (null, provider.url, provider.imageCacheFolderName);
+    }
+  }
+  if (resolvedFilePath != null) return (resolvedFilePath, null, null);
+
   // 1. Fast path: FileImage
   if (provider is FileImage) {
     return (provider.file.path, null, null);

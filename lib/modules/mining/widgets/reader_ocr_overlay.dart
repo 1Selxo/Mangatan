@@ -220,6 +220,10 @@ class ReaderOcrState {
     await initialize();
     if (scanTrigger.value == value) return;
     scanTrigger.value = value;
+    if (value == OcrScanTrigger.manual && _activeScan != null) {
+      // Keep the current chapter for the toolbar, but stop its queued pages.
+      cancelScan(clearLast: false);
+    }
     await MiningPreferences.setOcrScanTrigger(value);
     // Switching back to automatic scans any pending chapter immediately;
     // switching to manual leaves already-scanned pages untouched and simply
@@ -513,9 +517,13 @@ class ReaderOcrState {
     Future<void> Function(UChapDataPreload)? preparePage,
     bool manual = false,
   }) async {
-    _lastScanPages = pages;
-    _lastStartIndex = startIndex;
-    _lastPreparePage = preparePage;
+    // A one-page request must not replace the pending chapter when switching
+    // back to automatic mode.
+    if (!manual) {
+      _lastScanPages = pages;
+      _lastStartIndex = startIndex;
+      _lastPreparePage = preparePage;
+    }
     await initialize();
     if (!enabled.value) return;
     // Manual trigger mode keeps OCR idle until the reader explicitly requests a
@@ -555,6 +563,7 @@ class ReaderOcrState {
           ordered,
           generation: generation,
           scanKey: scanKey,
+          manual: manual,
           preparePage: preparePage,
         ).whenComplete(() {
           if (identical(_activeScan, scan)) {
@@ -593,6 +602,7 @@ class ReaderOcrState {
     List<UChapDataPreload> ordered, {
     required int generation,
     required String scanKey,
+    required bool manual,
     Future<void> Function(UChapDataPreload)? preparePage,
   }) async {
     progress.value = _scanProgress(completed: 0, total: ordered.length);
@@ -604,7 +614,19 @@ class ReaderOcrState {
         ordered.sublist(index, end).map((page) async {
           try {
             await preparePage?.call(page);
-            await ReaderOcrController._preload(page);
+            if (generation != _scanGeneration) return;
+            final result = await ReaderOcrController._preload(
+              page,
+              requested: manual,
+            );
+            if (result == null || generation != _scanGeneration) return;
+            // In manual mode the mounted page already tried a cache-only
+            // load. Paint its new result without waiting for a page turn.
+            for (final controller in _controllers.toList()) {
+              if (identical(controller.data, page)) {
+                controller._showPage(result);
+              }
+            }
           } catch (error) {
             AppLogger.log(
               'Reader OCR page ${page.pageIndex} failed: $error',
@@ -661,7 +683,7 @@ class ReaderOcrState {
         for (final page in chapterPages) {
           if (generation != _scanGeneration) return;
           try {
-            await ReaderOcrController._preload(page);
+            await ReaderOcrController._preload(page, requested: true);
           } catch (error) {
             failedPages++;
             AppLogger.log(
@@ -991,15 +1013,14 @@ class ReaderOcrController extends ChangeNotifier {
   }
 
   Future<void> load() async {
-    if (!enabled || _loading || _page != null || data.isTransitionPage) return;
+    if (data.isTransitionPage || _disposed) return;
+    await ReaderOcrState.initialize();
+    if (_disposed || !enabled || _loading || _page != null) return;
     _loading = true;
     notifyListeners();
     try {
-      final page = await _preload(data);
-      if (!_disposed) {
-        _page = page;
-        notifyListeners();
-      }
+      final page = await _preload(data, requested: false);
+      if (page != null) _showPage(page);
     } catch (error) {
       AppLogger.log('Reader OCR failed: $error', logLevel: LogLevel.warning);
     } finally {
@@ -1008,7 +1029,16 @@ class ReaderOcrController extends ChangeNotifier {
     }
   }
 
-  static Future<_ReaderOcrPage> _preload(UChapDataPreload data) async {
+  void _showPage(_ReaderOcrPage page) {
+    if (_disposed || identical(_page, page)) return;
+    _page = page;
+    notifyListeners();
+  }
+
+  static Future<_ReaderOcrPage?> _preload(
+    UChapDataPreload data, {
+    required bool requested,
+  }) async {
     final manga = data.chapter?.manga.value;
     final source = manga?.sourceId == null
         ? null
@@ -1043,8 +1073,18 @@ class ReaderOcrController extends ChangeNotifier {
         '${engine.name}:$useMokuroWebsiteOcr:$sourceName:'
         '$language:$ocrAllowed';
     // Re-insert on every use so eviction drops the least recently read page.
+    // Page views also load independently on mount and image decode. Manual
+    // mode can display cached text there, but only a request may start OCR.
+    final cached = _cache.remove(key);
+    if (cached == null &&
+        !readerOcrShouldAutoScan(
+          trigger: ReaderOcrState.scanTrigger.value,
+          manualRequest: requested,
+        )) {
+      return null;
+    }
     final pending =
-        _cache.remove(key) ??
+        cached ??
         _recognize(
           data,
           engine: engine,

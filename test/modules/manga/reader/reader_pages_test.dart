@@ -126,8 +126,45 @@ void main() {
   });
 
   group('preloading', () {
+    test('scrolling shares a read-only list with live page data', () {
+      final manager = ChapterPreloadManager()..initialize(chapterPages(ch1, 3));
+      final pages = manager.pages;
+      expect(() => pages.clear(), throwsUnsupportedError);
+
+      pages.first.loadedHeight = 1800;
+      expect(manager.pages.first.loadedHeight, 1800);
+      expect(manager.pages, same(pages));
+
+      final replacement = page(ch1, 0);
+      manager.replacePage(0, [replacement]);
+      expect(manager.pages.first, same(replacement));
+      expect(pages.first, isNot(same(replacement)));
+    });
+
+    test('listeners see the new page order before the next build', () async {
+      final manager = ChapterPreloadManager()..initialize(chapterPages(ch2, 2));
+      final initial = manager.pages;
+      final updates = <List<UChapDataPreload>>[];
+      manager.onPagesUpdated = () => updates.add(manager.pages);
+
+      await manager.preloadPrevChapter(_model(chapterPages(ch1, 1)), ch2);
+      manager.addLastChapterTransition(ch2);
+
+      expect(initial, hasLength(2));
+      expect(updates.first, hasLength(4));
+      expect(updates.first[2], same(initial.first));
+      expect(updates.last, same(manager.pages));
+      expect(updates.last.last.isLastChapter, isTrue);
+
+      manager.initialize(chapterPages(ch1, 1));
+      expect(manager.pages, hasLength(1));
+      await manager.dispose();
+      expect(manager.pages, isEmpty);
+    });
+
     test('the next chapter follows a transition page', () async {
       final manager = ChapterPreloadManager()..initialize(chapterPages(ch1, 3));
+      final initial = manager.pages;
 
       final added = await manager.preloadNextChapter(
         _model(chapterPages(ch2, 2)),
@@ -135,6 +172,7 @@ void main() {
       );
 
       expect(added, isTrue);
+      expect(initial, hasLength(3));
       expect(manager.pages[3].isTransitionPage, isTrue);
       expect(manager.pages.sublist(4).map((p) => p.chapter?.id), [102, 102]);
       expect(manager.pages.sublist(4).map((p) => p.pageIndex), [4, 5]);

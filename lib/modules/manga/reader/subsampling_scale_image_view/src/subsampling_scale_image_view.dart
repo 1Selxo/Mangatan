@@ -512,22 +512,19 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       });
     }
 
-    if (evictCache) {
-      final provider = widget.image;
-      try {
-        await provider.evict();
-      } catch (_) {}
-    }
-
-    if (widget.resolvedFilePath != null) {
-      _resolvedFilePath = widget.resolvedFilePath;
-      await _initImage();
-      return;
-    }
-
     final provider = widget.image;
-    final (fastPath, networkUrl, cacheFolderName) =
-        await tryResolveFastPathProvider(provider);
+    if (evictCache) _resolvedFilePath = null;
+    final (
+      fastPath,
+      networkUrl,
+      cacheFolderName,
+    ) = await tryResolveFastPathProvider(
+      provider,
+      resolvedFilePath: widget.resolvedFilePath,
+      preloadData: widget.preloadData,
+      evictCache: evictCache,
+    );
+    if (!mounted || provider != widget.image) return;
     if (fastPath != null) {
       _resolvedFilePath = fastPath;
       await _initImage();

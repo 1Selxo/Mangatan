@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 import 'package:mangayomi/modules/manga/reader/u_chap_data_preload.dart';
@@ -7,6 +9,8 @@ import 'package:mangayomi/modules/mining/widgets/reader_ocr_overlay.dart';
 import 'package:mangayomi/services/mining/mining_preferences.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('readerOcrShouldAutoScan', () {
     test('automatic trigger auto-scans without an explicit request', () {
       expect(
@@ -212,12 +216,18 @@ void main() {
       }
     });
 
-    tearDown(() {
-      ReaderOcrState.progress.value = null;
+    setUp(() async {
+      // Other reader tests can already have initialized the live notifier.
+      // Use the same setter as both OCR settings screens.
+      await ReaderOcrState.setScanTrigger(OcrScanTrigger.manual);
+    });
+
+    tearDown(() async {
+      ReaderOcrState.cancelScan();
+      await ReaderOcrState.setScanTrigger(OcrScanTrigger.automatic);
     });
 
     test('manual trigger suppresses the automatic chapter scan', () async {
-      await MiningPreferences.setOcrScanTrigger(OcrScanTrigger.manual);
       var prepared = 0;
 
       await ReaderOcrState.scanChapter(
@@ -236,7 +246,6 @@ void main() {
     });
 
     test('manual request scans only the current page on demand', () async {
-      await MiningPreferences.setOcrScanTrigger(OcrScanTrigger.manual);
       final prepared = <int>[];
 
       // Opening the chapter at page index 11 (the second of three) stores the
@@ -261,5 +270,59 @@ void main() {
             'a manual request must scan only the current page, not the chapter',
       );
     });
+
+    test('switching to manual stops the remaining automatic pages', () async {
+      await ReaderOcrState.setScanTrigger(OcrScanTrigger.automatic);
+      final prepared = <int>[];
+      await ReaderOcrState.scanChapter(
+        [page(0), page(1), page(2)],
+        preparePage: (target) async {
+          prepared.add(target.pageIndex!);
+          await ReaderOcrState.setScanTrigger(OcrScanTrigger.manual);
+          throw StateError('stop before real OCR');
+        },
+      );
+      expect(prepared, [0]);
+      expect(ReaderOcrState.progress.value, isNull);
+    });
+
+    test(
+      'mounted pages stay idle until a request paints the current page',
+      () async {
+        final previousEngine = ReaderOcrState.engine.value;
+        await ReaderOcrState.setEngine(OcrEnginePreference.mokuroOnly);
+        await MiningPreferences.setMokuroWebsiteOcrEnabled(false);
+        addTearDown(() => ReaderOcrState.setEngine(previousEngine));
+        await File('${tempDirectory.path}/.mokuro').writeAsString(
+          jsonEncode({
+            'pages': [
+              for (final text in ['first', 'second'])
+                {
+                  'img_width': 100,
+                  'img_height': 100,
+                  'blocks': [
+                    {
+                      'box': [0, 0, 80, 80],
+                      'lines': [text],
+                    },
+                  ],
+                },
+            ],
+          }),
+        );
+        final pages = [page(0), page(1)];
+        for (final data in pages) {
+          data.directory = tempDirectory;
+          final controller = ReaderOcrController(data, imageKey: GlobalKey());
+          addTearDown(controller.dispose);
+          await controller.load();
+          expect(await ReaderOcrState.cachedCharacterCount(data), 0);
+        }
+        await ReaderOcrState.scanChapter(pages, startIndex: 1);
+        await ReaderOcrState.handleOcrButton();
+        expect(await ReaderOcrState.cachedCharacterCount(pages.first), 0);
+        expect(await ReaderOcrState.cachedCharacterCount(pages.last), 6);
+      },
+    );
   });
 }

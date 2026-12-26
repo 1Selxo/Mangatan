@@ -71,12 +71,15 @@ void main() {
       await j.tapText('Kuso Onna');
       await j.waitFor(find.text('Chapter 1'));
 
-      // A Chimahon download-only sync writes the other device's page.
-      await tester.runAsync(() async {
+      // A sync writes the other device's page. Keep pumping the widget
+      // zone so pending app writes and the Isar callbacks can finish.
+      final write = j.db.writeTxn(() async {
         final chapter = (await j.db.chapters.get(chapterId))!
           ..lastPageRead = '5';
-        await j.db.writeTxn(() => j.db.chapters.put(chapter));
+        await j.db.chapters.put(chapter);
       });
+      expect(await j.drive(write), isTrue, reason: 'synced progress written');
+      await write;
       await j.waitFor(find.text('Page 5'));
 
       await j.openChapter('Chapter 1');

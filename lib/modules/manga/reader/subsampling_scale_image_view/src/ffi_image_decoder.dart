@@ -67,6 +67,14 @@ class DecodeResult {
 /// Manages loading the dynamic library and asynchronous execution
 /// of decoding tasks in background Isolates.
 class FfiImageDecoder {
+  FfiImageDecoder();
+
+  @visibleForTesting
+  FfiImageDecoder.withWorker(SendPort worker) {
+    _sendPort = worker;
+    _isRunning = true;
+  }
+
   static DynamicLibrary? _dylib;
 
   bool _isRunning = false;
@@ -431,6 +439,7 @@ class FfiImageDecoder {
   Future<DecodeResult?> decodeRegionAsync(
     DecodeParams params, {
     Object? cancelToken,
+    bool background = false,
   }) async {
     await start();
     if (_sendPort == null) {
@@ -445,10 +454,10 @@ class FfiImageDecoder {
       params: params,
       completer: completer,
       cancelToken: cancelToken,
+      background: background,
     );
 
-    _queue.add(job);
-    _processNext();
+    _enqueue(job);
 
     return completer.future;
   }
@@ -457,6 +466,7 @@ class FfiImageDecoder {
     String filePath, {
     bool cropBorders = false,
     Object? cancelToken,
+    bool background = false,
   }) async {
     await start();
     if (_sendPort == null) {
@@ -480,31 +490,27 @@ class FfiImageDecoder {
       completer: completer,
       cancelToken: cancelToken,
       action: 'getDimensions',
+      background: background,
     );
 
-    _queue.add(job);
-    _processNext();
+    _enqueue(job);
 
     return completer.future;
   }
 
-  void _processNext() {
-    // Sort once before dispatching, not per iteration.
-    // Priority: getDimensions first, then high sampleSize (base layer), LIFO within.
-    if (_queue.length > 1) {
-      _queue.sort((a, b) {
-        final aPriority = a.action == 'getDimensions'
-            ? 1000
-            : a.params.sampleSize;
-        final bPriority = b.action == 'getDimensions'
-            ? 1000
-            : b.params.sampleSize;
-        return bPriority.compareTo(
-          aPriority,
-        ); // descending: highest priority last for removeLast
-      });
+  void _enqueue(_DecodeJob job) {
+    // Dispatch from the end. Equal priorities append together so the most
+    // recently requested tile still wins without sorting on every enqueue
+    // or completion.
+    var index = _queue.length;
+    while (index > 0 && _queue[index - 1].outranks(job)) {
+      index--;
     }
+    _queue.insert(index, job);
+    _processNext();
+  }
 
+  void _processNext() {
     while (_activeJobs < _maxConcurrent && _queue.isNotEmpty) {
       final job = _queue.removeLast();
       _activeJobs++;
@@ -633,13 +639,25 @@ class _DecodeJob {
   final Completer<dynamic> completer;
   final Object? cancelToken;
   final String? action;
+  final bool background;
 
   _DecodeJob({
     required this.params,
     required this.completer,
+    required this.background,
     this.cancelToken,
     this.action,
   });
+
+  bool outranks(_DecodeJob other) {
+    // A background colour sample can have a larger sample size than the
+    // page itself. Always let the page render first.
+    if (background != other.background) return !background;
+    // Dimensions unblock page layout, then a coarse layer can be displayed
+    // while the finer tiles decode.
+    if (action != other.action) return action == 'getDimensions';
+    return params.sampleSize > other.params.sampleSize;
+  }
 }
 
 final ffiImageDecoder = FfiImageDecoder();

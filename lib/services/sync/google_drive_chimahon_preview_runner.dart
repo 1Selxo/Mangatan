@@ -301,7 +301,7 @@ class GoogleDriveChimahonReadOnlyPreviewCore
     DictionaryStorage? dictionaryStorage,
     Directory? applicationSupportDirectory,
   }) {
-    final storage = GoogleDriveSyncStorage(
+    final storage = ChimahonDriveSyncStorage(
       accessToken: accessToken,
       // This value is never sent by preview because uploads are disabled.
       deviceId: 'mangatan-read-only-preview',

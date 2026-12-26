@@ -1,8 +1,13 @@
 # Chimahon-compatible sync contract
 
-This concerns Mangatan's Chimahon backup/sync protocol, not the separate native
-Mangayomi sync protocol. Transport (SyncYomi, Drive, WebDAV) must not change the
-merge contract.
+This document describes the Chimahon backup envelope used by the merger.
+The [Google Drive packet adapter](chimahon_sync_compatibility.md#current-chimahon-google-drive-sync)
+maps current Chimahon operations into that envelope for review and merging.
+On Drive, parent operations use a source ID and URL, child operations also
+use the child URL, and category links use stable UUIDs. The adapter preserves
+millisecond clocks on the operations and projects seconds for the existing
+chapter, episode and library merge rules. The native Mangayomi protocol is
+separate.
 
 ## Cross-client differences
 

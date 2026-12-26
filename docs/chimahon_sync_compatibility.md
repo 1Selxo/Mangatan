@@ -5,11 +5,54 @@ rules are documented in [the sync contract](chimahon_sync_contract.md).
 
 ## Transport and account setup
 
-Mangatan uses Chimahon's Google OAuth client ID, redirect URI, hidden Drive
-`appDataFolder`, filename (`Chimahon_sync.proto.gz`), and gzip-protobuf wire
-format. The user signs in through Google, but does not create a Google Cloud
-project or shared folder. Drive app-data access is scoped to the OAuth client,
-which is why matching Chimahon's identity is necessary.
+On macOS, Windows and Linux, use the same Google account as Chimahon. The
+desktop OAuth client must have access to the same application's private
+[`appDataFolder`](https://developers.google.com/workspace/drive/api/guides/appdata).
+Signing in alone does not establish shared visibility. Check the connection
+message and preview before enabling automatic sync. If the library should
+already exist and the preview is empty, verify the account and OAuth project.
+
+## Current Chimahon Google Drive sync
+
+The reference is Chimahon's [DriveSyncEngine and DriveSyncSchema at
+32eb501](https://github.com/Chimahon/chimahon/tree/32eb5010dcacac42e5f084a62a74de229c57e41a/app/src/main/java/chimahon/sync/drive).
+Choose **two-way sync** to merge the library. Download-only would treat
+omitted chapters and disabled domains as removals, so it stops before making
+changes when Drive contains a packet log.
+
+* Mangatan reads every page of the Drive listing. It replays gzip protobuf
+  snapshots before deltas, then orders operations by creation time and
+  sequence. A current log takes precedence over all legacy backups. A corrupt
+  or conflicting packet stops sync.
+* During a signed-in session, repeat syncs can reuse up to 256 compressed
+  packets (16 MiB total). The cache is scoped to the account and OAuth client.
+  Mangatan still lists Drive on every sync, checks file IDs and versions, and
+  replays all visible packets. It downloads missing or changed packets with
+  up to four requests in flight. Disconnecting clears the cache.
+* Empty accounts start with a `v2_snap_<device>_<seq>.pb.gz` snapshot on
+  the first portable change. Later writes append `v2_delta_<device>_<seq>.pb.gz`
+  files. Existing packets and unknown operations stay on Drive. Mangatan
+  checks the listing again before writing. A no-op adds no file.
+* An account containing only a legacy `*_sync.proto.gz` backup keeps the
+  conditional legacy update path until a v2 log appears. WebDAV and SyncYomi
+  still use the backup envelope.
+* The packet adapter covers library and favorite state, chapter and episode
+  progress, bookmarks, category IDs and links, history, tracking updates,
+  supported preferences, and single-volume local EPUB progress. It maps
+  `sync_library_entries` to the older internal `library_entries` selector.
+  It preserves the other custom info fields when editing a manga title.
+* Only supported profile, statistics, store, repository, search and feed
+  records map to the backup model. Device-local IDs, ambiguous or multi-volume
+  books, unsupported profile fields, credentials, arbitrary source text,
+  highlights and custom buttons stay out of the projection. Omitting a local
+  row does not issue a remote deletion. The app replays the visible log each
+  time and leaves compaction to Chimahon.
+
+The synthetic [Kotlin fixtures](../test/fixtures/chimahon_drive/Fixtures.kt)
+use the upstream serializer. The packet, mocked Drive and importer tests run
+without Google sign-in. They exercise the wire format and local database
+conversion. A live cross-device test additionally requires a configured
+desktop build and an authorized Google account.
 
 Hoshi Reader's TTSU interoperability is a different design based on files in a
 user-visible Drive folder. It cannot read Chimahon's private app-data folder,
@@ -21,7 +64,7 @@ OAuth callback registration, credential storage, and packaging are the only
 platform-specific layers. Linux is currently x86-64 only because the tracked
 `libmtorrentserver.so` is x86-64.
 
-## Data mapped in both directions
+## Backup envelope and earlier Drive verification
 
 - Manga and anime parents, chapters/episodes, history, categories, tracking,
   favorite/library state, and conflict clocks.

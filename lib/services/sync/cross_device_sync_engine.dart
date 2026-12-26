@@ -122,6 +122,8 @@ class CrossDeviceSyncPreview {
            : Uint8List.fromList(remoteSnapshot.bytes),
        _remoteRevision = remoteSnapshot?.revision,
        _remoteIsCompleteRecovery = remoteSnapshot?.isCompleteRecovery ?? false,
+       _supportsAuthoritativeDownload =
+           remoteSnapshot?.supportsAuthoritativeDownload ?? true,
        _remoteUploadRetainsAllRemoteByteBlobs =
            remoteSnapshot?.uploadRetainsAllRemoteByteBlobs ?? false,
        _decodedRemote = decodedRemote?.deepCopy(),
@@ -137,6 +139,7 @@ class CrossDeviceSyncPreview {
   final Uint8List? _remoteBytes;
   final String? _remoteRevision;
   final bool _remoteIsCompleteRecovery;
+  final bool _supportsAuthoritativeDownload;
   final bool _remoteUploadRetainsAllRemoteByteBlobs;
   final BackupMihon? _decodedRemote;
   final BackupMihon _proposedMerged;
@@ -169,6 +172,7 @@ class CrossDeviceSyncPreview {
           bytes: Uint8List.fromList(_remoteBytes),
           revision: _remoteRevision,
           isCompleteRecovery: _remoteIsCompleteRecovery,
+          supportsAuthoritativeDownload: _supportsAuthoritativeDownload,
           uploadRetainsAllRemoteByteBlobs:
               _remoteUploadRetainsAllRemoteByteBlobs,
         );

@@ -67,6 +67,10 @@ String safeSyncUserMessage(
     return 'A previous Download-only restore did not finish. Retry Download '
         'only before uploading or running two-way sync.';
   }
+  if (error is SyncPartialDownloadException) {
+    return 'Chimahon uses incremental Google Drive sync. Use two-way sync '
+        'to merge changes safely. No local data was replaced.';
+  }
   if (error is SyncStorageException) {
     return context == SyncUserMessageContext.googleDriveConnection
         ? 'Google Drive could not verify the sync data. No connection was saved.'

@@ -1,0 +1,426 @@
+syntax = "proto2";
+
+// Google Drive packets from Chimahon/chimahon at 32eb501, DriveSyncSchema.kt.
+// Kotlin omits default-valued fields, including the schema version.
+// This is separate from the BackupMihon envelope used for legacy sync.
+
+message DriveDeltaPacket {
+    optional int32 schemaVersion = 1 [default = 2];
+    optional string deviceId = 2;
+    optional int64 seq = 3;
+    optional int64 createdAt = 4;
+    optional bool isSnapshot = 5;
+    repeated DriveCategoryOp mangaCategories = 10;
+    optional DriveCategoryOrderOp mangaCategoryOrder = 11;
+    repeated DriveMangaOp mangas = 12;
+    repeated DriveEntryCategoriesOp mangaCategoryLinks = 13;
+    repeated DriveChapterOp chapters = 14;
+    repeated DriveHistoryOp mangaHistory = 15;
+    repeated DriveTrackOp mangaTracks = 16;
+    repeated DriveExcludedScanlatorsOp mangaExcludedScanlators = 17;
+    repeated DriveMergedEntryOp mergedMangas = 18;
+    repeated DriveCustomMangaInfoOp customMangaInfos = 19;
+    repeated DriveFlatMetadataOp flatMetadatas = 20;
+    repeated DriveCategoryOp animeCategories = 30;
+    optional DriveCategoryOrderOp animeCategoryOrder = 31;
+    repeated DriveAnimeOp animes = 32;
+    repeated DriveEntryCategoriesOp animeCategoryLinks = 33;
+    repeated DriveEpisodeOp episodes = 34;
+    repeated DriveHistoryOp animeHistory = 35;
+    repeated DriveTrackOp animeTracks = 36;
+    repeated DriveExcludedScanlatorsOp animeExcludedScanlators = 37;
+    repeated DriveMergedEntryOp mergedAnimes = 38;
+    repeated DriveCategoryOp novelCategories = 50;
+    optional DriveCategoryOrderOp novelCategoryOrder = 51;
+    repeated DriveNovelOp novels = 52;
+    repeated DriveEntryCategoriesOp novelCategoryLinks = 53;
+    repeated DriveNovelChapterOp novelChapters = 54;
+    repeated DriveNovelHighlightOp novelHighlights = 55;
+    repeated DriveNovelStatOp novelStats = 56;
+    repeated DriveHistoryOp novelHistory = 57;
+    repeated DriveMangaStatOp mangaStats = 70;
+    repeated DriveAnkiStatOp ankiStats = 71;
+    repeated DriveAnimeStatOp animeStats = 72;
+    optional DriveAnkiProfilesOp ankiProfiles = 80;
+    repeated DriveProfileOverrideOp profileOverrides = 81;
+    repeated DrivePreferenceOp appPreferences = 82;
+    repeated DriveSourcePreferencesOp sourcePreferences = 83;
+    repeated DriveExtensionStoreOp extensionStores = 90;
+    repeated DriveExtensionRepoOp extensionRepos = 91;
+    repeated DriveSavedSearchOp savedSearches = 92;
+    repeated DriveFeedOp feeds = 93;
+    repeated DriveSearchHistoryOp searchHistory = 94;
+    repeated DriveCustomButtonOp customButtons = 95;
+}
+
+message DriveCategoryOp {
+    required string syncId = 1;
+    required string name = 2;
+    optional int64 flags = 3;
+    optional bool hidden = 4;
+    optional int64 updatedAt = 5;
+    optional int64 deletedAt = 6;
+}
+
+message DriveCategoryOrderOp {
+    repeated string orderedSyncIds = 1;
+    optional int64 updatedAt = 2;
+}
+
+message DriveEntryCategoriesOp {
+    required int64 source = 1;
+    required string url = 2;
+    repeated string categorySyncIds = 3;
+    optional int64 updatedAt = 4;
+}
+
+message DriveMangaOp {
+    required int64 source = 1;
+    required string url = 2;
+    optional string title = 3;
+    optional string artist = 4;
+    optional string author = 5;
+    optional string description = 6;
+    optional string genre = 7;
+    optional int64 status = 8;
+    optional string thumbnailUrl = 9;
+    optional bool favorite = 10;
+    optional int64 favoriteUpdatedAt = 11;
+    optional int64 dateAdded = 12;
+    optional int64 viewerFlags = 13;
+    optional int64 chapterFlags = 14;
+    optional string notes = 15;
+    optional string memo = 16;
+    optional int64 updatedAt = 17;
+}
+
+message DriveChapterOp {
+    required int64 mangaSource = 1;
+    required string mangaUrl = 2;
+    required string url = 3;
+    optional string name = 4;
+    optional string scanlator = 5;
+    optional bool read = 6;
+    optional bool bookmark = 7;
+    optional int64 lastPageRead = 8;
+    optional float chapterNumber = 9 [default = -1];
+    optional int64 sourceOrder = 10;
+    optional int64 dateFetch = 11;
+    optional int64 dateUpload = 12;
+    optional string memo = 13;
+    optional int64 updatedAt = 14;
+}
+
+message DriveHistoryOp {
+    required int64 parentSource = 1;
+    required string parentUrl = 2;
+    required string itemUrl = 3;
+    optional int64 lastRead = 4;
+    optional int64 timeRead = 5;
+    optional int64 updatedAt = 6;
+}
+
+message DriveTrackOp {
+    required int64 parentSource = 1;
+    required string parentUrl = 2;
+    required int64 syncId = 3;
+    optional int64 remoteId = 4;
+    optional int64 libraryId = 5;
+    optional string title = 6;
+    optional double lastProgress = 7;
+    optional int64 totalItems = 8;
+    optional int64 status = 9;
+    optional double score = 10;
+    optional string remoteUrl = 11;
+    optional int64 startDate = 12;
+    optional int64 finishDate = 13;
+    optional bool privateTrack = 14;
+    optional int64 updatedAt = 15;
+    optional bool deleted = 16;
+}
+
+message DriveExcludedScanlatorsOp {
+    required int64 source = 1;
+    required string url = 2;
+    repeated string scanlators = 3;
+    optional int64 updatedAt = 4;
+}
+
+message DriveAnimeOp {
+    required int64 source = 1;
+    required string url = 2;
+    optional string title = 3;
+    optional string artist = 4;
+    optional string author = 5;
+    optional string description = 6;
+    optional string genre = 7;
+    optional int64 status = 8;
+    optional string thumbnailUrl = 9;
+    optional bool favorite = 10;
+    optional int64 favoriteUpdatedAt = 11;
+    optional int64 dateAdded = 12;
+    optional int64 viewerFlags = 13;
+    optional int64 episodeFlags = 14;
+    optional int64 fetchType = 15;
+    optional int64 parentSource = 16;
+    optional string parentUrl = 17;
+    optional int64 seasonFlags = 18;
+    optional double seasonNumber = 19 [default = -1.0];
+    optional int64 seasonSourceOrder = 20;
+    optional int64 updatedAt = 21;
+}
+
+message DriveEpisodeOp {
+    required int64 animeSource = 1;
+    required string animeUrl = 2;
+    required string url = 3;
+    optional string name = 4;
+    optional string scanlator = 5;
+    optional bool seen = 6;
+    optional bool bookmark = 7;
+    optional bool fillermark = 8;
+    optional int64 lastSecondSeen = 9;
+    optional int64 totalSeconds = 10;
+    optional float episodeNumber = 11 [default = -1];
+    optional int64 sourceOrder = 12;
+    optional int64 dateFetch = 13;
+    optional int64 dateUpload = 14;
+    optional int64 updatedAt = 15;
+}
+
+message DriveNovelOp {
+    required int64 source = 1;
+    required string url = 2;
+    optional string title = 3;
+    optional string author = 4;
+    optional string description = 5;
+    optional string thumbnailUrl = 6;
+    optional bool favorite = 7;
+    optional int64 favoriteUpdatedAt = 8;
+    optional string notes = 9;
+    optional int64 chapterSortMode = 10;
+    optional bool chapterSortDescending = 11;
+    optional bool isLocal = 12;
+    optional int64 updatedAt = 13;
+    optional string localFolder = 14;
+    optional string lang = 15;
+    optional string artist = 16;
+    optional string genre = 17;
+    optional int64 status = 18;
+    optional int64 dateAdded = 19;
+    optional int64 totalChapters = 20;
+}
+
+message DriveNovelChapterOp {
+    required int64 novelSource = 1;
+    required string novelUrl = 2;
+    required string url = 3;
+    optional string name = 4;
+    optional bool read = 5;
+    optional bool bookmark = 6;
+    optional int64 lastPageRead = 7;
+    optional double progress = 8;
+    optional float chapterNumber = 9 [default = -1];
+    optional int64 sourceOrder = 10;
+    optional int64 updatedAt = 11;
+    optional int64 spineIndex = 12;
+    optional int64 totalCharacters = 13;
+}
+
+message DriveNovelHighlightOp {
+    required int64 novelSource = 1;
+    required string novelUrl = 2;
+    required string chapterUrl = 3;
+    optional int64 spine = 4;
+    optional int64 begin = 5;
+    optional int64 end = 6;
+    optional string text = 7;
+    optional int64 color = 8 [default = -16733441];
+    optional int64 createdAt = 9;
+    optional int64 updatedAt = 10;
+    optional bool deleted = 11;
+}
+
+message DriveNovelStatOp {
+    required int64 novelSource = 1;
+    required string novelUrl = 2;
+    required string dateKey = 3;
+    optional int64 charactersRead = 4;
+    optional int64 readingTime = 5;
+    optional bool completedBook = 6;
+}
+
+message DriveMangaStatOp {
+    required string dateKey = 1;
+    optional int32 charactersRead = 2;
+    optional int64 readingTime = 3;
+    optional int64 mangaId = 4;
+    optional int64 mangaSource = 5;
+    optional string mangaUrl = 6;
+}
+
+message DriveAnkiStatOp {
+    required string dateKey = 1;
+    optional int32 mangaCards = 2;
+    optional int32 novelCards = 3;
+    optional int32 animeCards = 4;
+    optional string profileId = 5;
+    optional string titleId = 6;
+    optional int64 titleSource = 7;
+    optional string titleUrl = 8;
+    optional string titleDomain = 9;
+}
+
+message DriveAnimeStatOp {
+    required string dateKey = 1;
+    optional int64 watchTime = 2;
+    optional int64 animeId = 3;
+    optional int64 animeSource = 4;
+    optional string animeUrl = 5;
+}
+
+message DriveAnkiProfilesOp {
+    optional string profilesJson = 1 [default = "[]"];
+    optional string activeProfileId = 2;
+    optional int64 updatedAt = 3;
+}
+
+message DriveProfileOverrideOp {
+    required string kind = 1;
+    optional int64 source = 2;
+    optional string url = 3;
+    optional string profileId = 4;
+    optional int64 updatedAt = 5;
+}
+
+message DrivePreferenceOp {
+    required string key = 1;
+    optional string type = 2;
+    optional string value = 3;
+    repeated string stringSet = 4;
+    optional bool deleted = 5;
+    optional int64 updatedAt = 6;
+}
+
+message DriveSourcePreferencesOp {
+    required string sourceKey = 1;
+    repeated DrivePreferenceOp prefs = 2;
+    optional int64 updatedAt = 3;
+}
+
+message DriveExtensionStoreOp {
+    required string indexUrl = 1;
+    optional string name = 2;
+    optional string badgeLabel = 3;
+    optional string signingKey = 4;
+    optional string contactWebsite = 5;
+    optional string contactDiscord = 6;
+    optional bool isLegacy = 7;
+    optional string extensionListUrl = 8;
+    optional bool deleted = 9;
+    optional int64 updatedAt = 10;
+}
+
+message DriveExtensionRepoOp {
+    required string domain = 1;
+    required string baseUrl = 2;
+    optional string name = 3;
+    optional string shortName = 4;
+    optional string website = 5;
+    optional string signingKeyFingerprint = 6;
+    optional bool deleted = 7;
+    optional int64 updatedAt = 8;
+}
+
+message DriveSavedSearchOp {
+    required string domain = 1;
+    required int64 source = 2;
+    required string name = 3;
+    optional string query = 4;
+    optional string filtersJson = 5;
+    optional bool deleted = 6;
+    optional int64 updatedAt = 7;
+}
+
+message DriveFeedOp {
+    required string domain = 1;
+    required int64 source = 2;
+    optional string savedSearchName = 3;
+    optional bool global = 4 [default = true];
+    optional int64 feedOrder = 5;
+    optional bool deleted = 6;
+    optional int64 updatedAt = 7;
+}
+
+message DriveSearchHistoryOp {
+    required string scope = 1;
+    required string query = 2;
+    optional int64 lastSearchedAt = 3;
+}
+
+message DriveCustomButtonOp {
+    required string name = 1;
+    optional bool isFavorite = 2;
+    optional int64 sortIndex = 3;
+    optional string content = 4;
+    optional string longPressContent = 5;
+    optional string onStartup = 6;
+    optional bool deleted = 7;
+    optional int64 updatedAt = 8;
+}
+
+message DriveMergedReference {
+    optional bool isInfo = 1;
+    optional bool getUpdates = 2 [default = true];
+    optional int32 sortMode = 3;
+    optional int32 priority = 4;
+    optional bool download = 5 [default = true];
+    optional int64 entrySource = 6;
+    optional string entryUrl = 7;
+}
+
+message DriveMergedEntryOp {
+    required int64 mergeSource = 1;
+    required string mergeUrl = 2;
+    repeated DriveMergedReference references = 3;
+    optional int64 updatedAt = 4;
+    optional bool deleted = 5;
+}
+
+message DriveCustomMangaInfoOp {
+    required int64 mangaSource = 1;
+    required string mangaUrl = 2;
+    optional string title = 3;
+    optional string author = 4;
+    optional string artist = 5;
+    optional string thumbnailUrl = 6;
+    optional string description = 7;
+    repeated string genre = 8;
+    optional int64 status = 9;
+    optional int64 updatedAt = 10;
+    optional bool deleted = 11;
+}
+
+message DriveSearchTag {
+    optional string namespace = 1;
+    required string name = 2;
+    optional int32 type = 3;
+}
+
+message DriveSearchTitle {
+    required string title = 1;
+    optional int32 type = 2;
+}
+
+message DriveFlatMetadataOp {
+    required int64 mangaSource = 1;
+    required string mangaUrl = 2;
+    optional string uploader = 3;
+    optional string extra = 4;
+    optional string indexedExtra = 5;
+    optional int32 extraVersion = 6;
+    repeated DriveSearchTag tags = 7;
+    repeated DriveSearchTitle titles = 8;
+    optional int64 updatedAt = 9;
+    optional bool deleted = 10;
+}

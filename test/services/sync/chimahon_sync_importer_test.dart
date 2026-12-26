@@ -29,6 +29,7 @@ import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupSo
 import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupSourceNovel.pb.dart';
 import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupTracking.pb.dart';
 import 'package:mangayomi/services/sync/chimahon_sync_codec.dart';
+import 'package:mangayomi/services/sync/chimahon_drive_packets.dart';
 import 'package:mangayomi/services/sync/chimahon_sync_importer.dart';
 import 'package:mangayomi/services/sync/chimahon_backup_semantic_diff.dart';
 import 'package:mangayomi/services/sync/chimahon_sync_merger.dart';
@@ -84,6 +85,85 @@ void main() {
       await databaseDirectory.delete(recursive: true);
     }
   });
+
+  test(
+    'Chimahon Drive progress survives Isar and exporting a later local edit',
+    () async {
+      final packets = ChimahonDrivePackets();
+      for (final name in ['snapshot', 'delta']) {
+        packets.add(
+          ChimahonDrivePackets.decode(
+            await File('test/fixtures/chimahon_drive/$name.pb.gz')
+                .readAsBytes(),
+          ),
+        );
+      }
+      final remote = packets.toBackup();
+      const ChimahonSyncImporter().apply(database: database, backup: remote);
+      final parents = database.mangas.where().findAllSync();
+      final manga = parents.singleWhere((m) => m.itemType == ItemType.manga);
+      final anime = parents.singleWhere((m) => m.itemType == ItemType.anime);
+      expect(manga.mihonSourceId.toString(), '9007199254740993');
+      final chapters = database.chapters.where().findAllSync();
+      final chapter = chapters.singleWhere((c) => c.mangaId == manga.id);
+      expect(chapter.isRead, isTrue);
+      expect(chapter.isBookmarked, isFalse);
+      expect(
+        chapters.singleWhere((c) => c.mangaId == anime.id).lastPageRead,
+        '653210',
+      );
+      expect(
+        database.epubBookProgress.where().findAllSync().single.progress,
+        0.625,
+      );
+
+      BackupMihon merged() => const ChimahonSyncMerger().merge(
+        local: const MihonBackupExporter().export(
+          mangas: database.mangas.where().findAllSync(),
+          categories: database.categorys.where().findAllSync(),
+          chapters: database.chapters.where().findAllSync(),
+          histories: database.historys.where().findAllSync(),
+          sources: database.sources.where().findAllSync(),
+          epubBookProgress: database.epubBookProgress.where().findAllSync(),
+          tracks: database.tracks.where().findAllSync(),
+        ),
+        remote: remote,
+        remoteWinsProjectionTies: true,
+      );
+      expect(
+        packets.changes(
+          merged(),
+          deviceId: 'desktop',
+          seq: 1,
+          createdAt: 1765432110000,
+          isSnapshot: false,
+        ),
+        isNull,
+      );
+      database.writeTxnSync(() {
+        database.chapters.putSync(
+          chapter
+            ..isRead = false
+            ..isBookmarked = true
+            ..lastPageRead = '44'
+            ..updatedAt = 1765432110000,
+        );
+      });
+      final delta = packets.changes(
+        merged(),
+        deviceId: 'desktop',
+        seq: 1,
+        createdAt: 1765432110000,
+        isSnapshot: false,
+      )!;
+      expect(delta.chapters.single.lastPageRead, Int64(43));
+      expect(delta.chapters.single.bookmark, isTrue);
+      expect(delta.chapters.single.read, isFalse);
+      expect(delta.chapters.single.updatedAt, Int64(1765432110000));
+      expect(delta.episodes, isEmpty);
+      expect(delta.mangas, isEmpty);
+    },
+  );
 
   test(
     'season refresh reuses progress, detaches removals and rejects cycles',

@@ -30,13 +30,31 @@ class ChimahonSyncFormatException implements Exception {
 
 /// Encodes the backup envelope shared by Mihon, Komikku, and Chimahon.
 ///
-/// SyncYomi and WebDAV send raw protobuf. Google Drive and normal `.tachibk`
+/// SyncYomi and WebDAV send raw protobuf. Legacy Drive and normal `.tachibk`
 /// files gzip the exact same protobuf payload, so both representations are
 /// accepted here.
 class ChimahonSyncCodec {
   const ChimahonSyncCodec();
 
   static const int defaultSizeLimit = 250 << 20;
+
+  /// The legacy backup and Drive v2 packets use different protobuf messages
+  /// inside the same bounded gzip container.
+  static Uint8List decodeGzip(
+    List<int> bytes, {
+    int sizeLimit = defaultSizeLimit,
+  }) {
+    if (bytes.length < 2 || bytes[0] != 0x1f || bytes[1] != 0x8b) {
+      throw const FormatException('Expected a gzip sync file');
+    }
+    final output = _SizeLimitedOutputStream(sizeLimit);
+    const GZipDecoder().decodeStream(
+      InputMemoryStream(bytes),
+      output,
+      verify: true,
+    );
+    return output.getBytes();
+  }
 
   DecodedChimahonSync decode(
     List<int> bytes, {
@@ -53,13 +71,7 @@ class ChimahonSyncCodec {
     try {
       late final Uint8List protobufBytes;
       if (format == ChimahonSyncWireFormat.gzipProtobuf) {
-        final output = _SizeLimitedOutputStream(sizeLimit);
-        const GZipDecoder().decodeStream(
-          InputMemoryStream(bytes),
-          output,
-          verify: true,
-        );
-        protobufBytes = output.getBytes();
+        protobufBytes = decodeGzip(bytes, sizeLimit: sizeLimit);
       } else {
         if (bytes.length > sizeLimit) {
           throw FormatException(

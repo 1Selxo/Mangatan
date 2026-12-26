@@ -10,6 +10,7 @@ class RemoteSyncSnapshot {
     this.revision,
     this.isCompleteRecovery = false,
     this.uploadRetainsAllRemoteByteBlobs = false,
+    this.supportsAuthoritativeDownload = true,
   });
 
   final Uint8List bytes;
@@ -35,6 +36,16 @@ class RemoteSyncSnapshot {
   /// pre-upload safety gate proceed when duplicate remote files cannot be
   /// represented by one exact local recovery file.
   final bool uploadRetainsAllRemoteByteBlobs;
+
+  /// An operation log can omit entire domains and unstarted chapters. Its
+  /// absence of a row is never permission to remove that row locally.
+  final bool supportsAuthoritativeDownload;
+
+  void requireAuthoritativeDownload() {
+    if (!supportsAuthoritativeDownload) {
+      throw const SyncPartialDownloadException();
+    }
+  }
 }
 
 abstract interface class CrossDeviceSyncStorage {
@@ -73,6 +84,11 @@ class SyncLocalDataChangedException extends SyncStorageException {
 class SyncConflictException extends SyncStorageException {
   const SyncConflictException()
     : super('The remote sync payload changed during synchronization');
+}
+
+class SyncPartialDownloadException extends SyncStorageException {
+  const SyncPartialDownloadException()
+    : super('This Drive sync contains incremental changes. Use two-way sync.');
 }
 
 /// Transport implementation for SyncYomi's `/api/sync/content` protocol.

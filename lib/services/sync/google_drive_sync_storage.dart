@@ -1,21 +1,27 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:collection/collection.dart' show ListExtensions, mergeSort;
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:http/http.dart' as http;
 import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupMihon.pb.dart';
+import 'package:mangayomi/models/proto/DriveSync.pb.dart';
 import 'package:mangayomi/services/http/idle_timeout_client.dart';
+import 'package:mangayomi/services/sync/chimahon_drive_packets.dart';
 import 'package:mangayomi/services/sync/chimahon_sync_codec.dart';
 import 'package:mangayomi/services/sync/chimahon_sync_merger.dart';
 import 'package:mangayomi/services/sync/cross_device_sync_storage.dart';
 import 'package:mangayomi/services/sync/mangatan_epub_blob_storage.dart';
 import 'package:mangayomi/services/sync/mangatan_epub_sync_manifest.dart';
+import 'package:mangayomi/services/sync/sync_bytes.dart';
 
-/// Chimahon-compatible Google Drive transport.
+part 'google_drive_packet_storage.dart';
+
+/// Google Drive transport for legacy Chimahon backups and Mangatan EPUBs.
 ///
-/// The filename and `appDataFolder` space intentionally match Chimahon. File
-/// discovery does not copy Chimahon's MIME filter because Chimahon writes
-/// `application/octet-stream` while querying for `application/x-gzip`.
+/// [ChimahonDriveSyncStorage] adds support for current Chimahon sync packets.
+/// Older clients wrote both `application/octet-stream` and `application/x-gzip`
+/// files, so discovery intentionally accepts both.
 class GoogleDriveSyncStorage
     implements
         CrossDeviceSyncStorage,
@@ -202,8 +208,12 @@ class GoogleDriveSyncStorage
   }
 
   @override
-  Future<RemoteSyncSnapshot?> download() async {
-    final candidates = await _listRemoteFiles();
+  Future<RemoteSyncSnapshot?> download() async =>
+      _downloadLegacy(await _listRemoteFiles());
+
+  Future<RemoteSyncSnapshot?> _downloadLegacy(
+    List<_DriveFile> candidates,
+  ) async {
     if (candidates.isEmpty) return null;
 
     final downloaded = <_DownloadedDriveFile>[];
@@ -653,10 +663,18 @@ class GoogleDriveSyncStorage
   Future<List<_DriveFile>> _listRemoteFiles() =>
       _listRemoteFilesByName(remoteFileName);
 
-  Future<List<_DriveFile>> _listRemoteFilesByName(String fileName) async {
-    final escapedName = fileName
-        .replaceAll(r'\', r'\\')
-        .replaceAll("'", r"\'");
+  Future<List<_DriveFile>> _listRemoteFilesByName(String fileName) {
+    final escapedName = fileName.replaceAll(r'\', r'\\').replaceAll("'", r"\'");
+    return _listFiles(
+      query: "name = '$escapedName' and trashed = false",
+      include: (name) => name == fileName,
+    );
+  }
+
+  Future<List<_DriveFile>> _listFiles({
+    required String query,
+    required bool Function(String name) include,
+  }) async {
     final filesById = <String, _DriveFile>{};
     final seenPageTokens = <String>{};
     String? pageToken;
@@ -664,9 +682,9 @@ class GoogleDriveSyncStorage
       final response = await _client.get(
         Uri.https(_apiHost, '/drive/v3/files', {
           'spaces': 'appDataFolder',
-          'q': "name = '$escapedName' and trashed = false",
+          'q': query,
           'fields':
-              'nextPageToken,files(id,name,mimeType,modifiedTime,version,'
+              'nextPageToken,incompleteSearch,files(id,name,mimeType,modifiedTime,version,'
               'appProperties)',
           'orderBy': 'modifiedTime desc',
           'pageSize': '1000',
@@ -677,10 +695,26 @@ class GoogleDriveSyncStorage
       _throwForResponse(response, 'list Google Drive sync data');
       final decoded = _decodeJsonObject(response.body);
       final values = decoded['files'];
+      if (decoded['incompleteSearch'] == true ||
+          (values != null && values is! List)) {
+        throw const SyncStorageException(
+          'Google Drive returned an incomplete sync file list',
+        );
+      }
       if (values is List) {
-        for (final value in values.whereType<Map>()) {
-          final file = _DriveFile.fromJson(value.cast<String, dynamic>());
-          if (file.id.isEmpty || file.name != fileName) continue;
+        for (final value in values) {
+          if (value is! Map<String, dynamic> || value['name'] is! String) {
+            throw const SyncStorageException(
+              'Google Drive returned incomplete sync file metadata',
+            );
+          }
+          if (!include(value['name'] as String)) continue;
+          final file = _DriveFile.fromJson(value);
+          if (file.id.isEmpty || file.version.isEmpty) {
+            throw const SyncStorageException(
+              'Google Drive returned incomplete sync file metadata',
+            );
+          }
           final existing = filesById[file.id];
           if (existing != null && existing.revision != file.revision) {
             throw const SyncConflictException();
@@ -835,6 +869,7 @@ class _DriveFile {
     required this.name,
     required this.version,
     required this.modifiedTime,
+    this.appProperties = const {},
   });
 
   factory _DriveFile.fromJson(Map<String, dynamic> json) => _DriveFile(
@@ -842,12 +877,17 @@ class _DriveFile {
     name: json['name']?.toString() ?? '',
     version: json['version']?.toString() ?? '',
     modifiedTime: DateTime.tryParse(json['modifiedTime']?.toString() ?? ''),
+    appProperties: switch (json['appProperties']) {
+      final Map<String, dynamic> values => values,
+      _ => const {},
+    },
   );
 
   final String id;
   final String name;
   final String version;
   final DateTime? modifiedTime;
+  final Map<String, dynamic> appProperties;
 
   String get revision => '$id:$version';
 

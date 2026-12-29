@@ -1,0 +1,22 @@
+name: Build desktop torrent library
+description: Compile the native library bundled with this checkout of Mangatan
+inputs:
+  go-directory:
+    description: Path to the Go module in the workspace used by Flutter
+    default: go
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v6
+      with:
+        go-version: '1.26.x'
+        cache-dependency-path: go/go.sum
+    - name: Test torrent server
+      if: runner.os == 'Linux'
+      shell: bash
+      working-directory: ${{ inputs.go-directory }}
+      run: go test ./...
+    - name: Build native library
+      shell: bash
+      working-directory: ${{ inputs.go-directory }}
+      run: bash build_go.sh

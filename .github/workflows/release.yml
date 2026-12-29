@@ -122,6 +122,9 @@ jobs:
       - name: flutter pub get
         run: flutter pub get
 
+      - name: Build torrent library from source
+        uses: ./.github/actions/build-desktop-torrent
+
       - name: build macos
         run: |
           flutter build macos --release --verbose
@@ -208,6 +211,11 @@ jobs:
             --release `
             --target x86_64-pc-windows-msvc `
             --target-dir $targetDir
+
+      - name: Build torrent library from source
+        uses: ./.github/actions/build-desktop-torrent
+        with:
+          go-directory: 'C:\m\go'
 
       - name: build windows app
         working-directory: C:\m
@@ -300,6 +308,9 @@ jobs:
 
       - name: flutter pub get
         run: flutter pub get
+
+      - name: Build torrent library from source
+        uses: ./.github/actions/build-desktop-torrent
 
       - name: build linux
         run: flutter build linux --release --verbose

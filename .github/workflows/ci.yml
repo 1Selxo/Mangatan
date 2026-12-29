@@ -302,6 +302,9 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Build torrent library from source
+        uses: ./.github/actions/build-desktop-torrent
+
       - name: Build debug macOS
         run: |
           cd macos
@@ -313,9 +316,62 @@ jobs:
         uses: actions/upload-artifact@v4.6.2
         with:
           name: Mangayomi-macos-debug
-          path: build/macos/Build/Products/Debug/Mangayomi.app
+          path: build/macos/Build/Products/Debug/Mangatan.app
+
+  windows-smoke-server:
+    name: Build pinned desktop extension server for Windows
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.server.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: tool/mihon_server_commit.txt
+          sparse-checkout-cone-mode: false
+
+      - name: Read the tested server revision
+        id: server
+        run: |
+          sha="$(tr -d '[:space:]' < tool/mihon_server_commit.txt)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if ! git diff --quiet HEAD^1 HEAD -- tool/mihon_server_commit.txt; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          repository: 1Selxo/M-Extension-Server
+          ref: ${{ steps.server.outputs.sha }}
+          path: bridge
+          persist-credentials: false
+
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: temurin
+          cache: gradle
+
+      - name: Build the desktop JAR
+        working-directory: bridge
+        run: |
+          ./AndroidCompat/getAndroid.sh
+          ./gradlew :server:shadowJar --no-daemon --max-workers=2
+          mkdir smoke
+          cp server/build/MExtensionServer-*.jar smoke/MExtensionServer-review.jar
+          cp build_jre.sh server/src/perf/resources/perf-extension.apk smoke/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-smoke-server
+          path: bridge/smoke/
+          retention-days: 1
+          if-no-files-found: error
 
   build-windows:
+    needs: windows-smoke-server
     name: Build (Windows debug)
     runs-on: windows-2022
     env:
@@ -380,6 +436,11 @@ jobs:
             --target x86_64-pc-windows-msvc `
             --target-dir $targetDir
 
+      - name: Build torrent library from source
+        uses: ./.github/actions/build-desktop-torrent
+        with:
+          go-directory: 'C:\m\go'
+
       - name: Build debug Windows
         working-directory: C:\m
         run: flutter build windows --debug
@@ -389,6 +450,90 @@ jobs:
         with:
           name: Mangatan-windows-debug
           path: C:\m\build\windows\x64\runner\Debug\
+
+      # Build the harness only after uploading the ordinary debug app.
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-smoke-server
+          path: C:\bridge
+
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: temurin
+
+      - name: Create the Windows runtime
+        id: runtime
+        working-directory: C:\bridge
+        shell: bash
+        run: bash build_jre.sh
+
+      - name: Upload the paired Windows runtime for review
+        if: needs.windows-smoke-server.outputs.changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: M-Extension-Server-windows-review
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            C:\bridge\MExtensionServer-review.jar
+            C:\bridge\jre\
+
+      - name: Compare Windows startup with the released runtime
+        if: needs.windows-smoke-server.outputs.changed == 'true'
+        working-directory: C:\m
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = 'C:\bridge\released.zip'
+          Invoke-WebRequest -Uri 'https://github.com/1Selxo/M-Extension-Server/releases/download/v1.0.10.2/windows-x64-bundle.zip' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '632764e88f7710d38544bd844d2cb6745b9fa209dd4b34b58a98a7460ae3574a') {
+            throw 'Unexpected baseline runtime digest'
+          }
+          Expand-Archive $archive 'C:\bridge\released'
+          .\tool\perf\bridge_startup.ps1 `
+            -BaselineJava 'C:\bridge\released\jre\jre\bin\java.exe' `
+            -BaselineJar 'C:\bridge\released\MExtensionServer-v1.0.10.2-r1.jar' `
+            -CandidateJava 'C:\bridge\jre\bin\java.exe' `
+            -CandidateJar 'C:\bridge\MExtensionServer-review.jar' `
+            -Fixture 'C:\bridge\perf-extension.apk'
+
+      - name: Build the desktop smoke test
+        if: "!cancelled() && steps.runtime.outcome == 'success'"
+        id: smoke
+        working-directory: C:\m
+        run: >-
+          flutter build windows --debug --no-pub
+          -t tool/perf/desktop_smoke_main.dart
+          --dart-define=MANGATAN_PERF_HARNESS=true
+
+      - name: Exercise native Windows startup, bridge and reader popup
+        if: "!cancelled() && steps.smoke.outcome == 'success'"
+        working-directory: C:\m
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $jarDir = New-Item -ItemType Directory -Path 'C:\bridge\拡張 サーバー'
+          $env:MANGATAN_SMOKE_JAR = Join-Path $jarDir 'MExtensionServer-review.jar'
+          Move-Item -LiteralPath 'C:\bridge\MExtensionServer-review.jar' -Destination $env:MANGATAN_SMOKE_JAR
+          $env:MANGATAN_SMOKE_JAVA = 'C:\bridge\jre\bin\java.exe'
+          $env:MANGATAN_PERF_ROOT = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'Mangatan-smoke')).FullName
+          $report = Join-Path $env:MANGATAN_PERF_ROOT 'smoke.txt'
+          $app = Start-Process -FilePath '.\build\windows\x64\runner\Debug\mangayomi.exe' -PassThru
+          try {
+            if (!$app.WaitForExit(210000)) {
+              $app.Kill($true)
+              throw 'Desktop smoke test timed out'
+            }
+            if ($app.ExitCode -ne 0) { throw "Mangatan exited with code $($app.ExitCode)" }
+            if (!(Select-String -LiteralPath $report -Pattern ' ms  PASS$' -Quiet)) {
+              throw 'No passing smoke test report'
+            }
+          } finally {
+            if (Test-Path -LiteralPath $report) { Get-Content -LiteralPath $report }
+          }
 
   build-linux:
     name: Build (Linux debug)
@@ -425,6 +570,9 @@ jobs:
 
       - name: Install dependencies
         run: flutter pub get
+
+      - name: Build torrent library from source
+        uses: ./.github/actions/build-desktop-torrent
 
       - name: Build debug Linux
         run: flutter build linux --debug --verbose

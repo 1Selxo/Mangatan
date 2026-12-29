@@ -146,6 +146,20 @@ Now you can run and build this app just like any other Flutter projects.
 flutter run
 ```
 
+### Desktop torrent library
+
+Desktop CI and release builds compile the torrent library from `go/`.
+After changing its source locally, install Go 1.26 and a C compiler
+(MinGW-w64 on Windows), then rebuild it before running Flutter. On Windows
+use Git Bash for these commands.
+
+```bash
+cd go
+go test ./...
+bash build_go.sh
+cd ..
+```
+
 ### macOS quick build
 
 On macOS, use the helper script to build the desktop app and open it:

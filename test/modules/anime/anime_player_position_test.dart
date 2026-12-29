@@ -16,6 +16,7 @@ import 'package:mangayomi/modules/anime/providers/anime_player_controller_provid
 import 'package:mangayomi/repositories/settings_repository.dart';
 import 'package:mangayomi/services/external_video.dart';
 import 'package:mangayomi/services/get_video_list.dart';
+import 'package:path/path.dart' as p;
 
 import '../../test_utils/isar_library.dart';
 
@@ -49,7 +50,7 @@ void main() {
     );
     app.isar = database;
     await database.writeTxn(() => database.settings.put(Settings()));
-    container = ProviderContainer();
+    container = ProviderContainer(retry: (_, _) => null);
   });
 
   tearDown(() async {
@@ -63,7 +64,7 @@ void main() {
   test(
     'opening a video directly plays the source without importing it',
     () async {
-      final path = '${databaseDirectory.path}/レコーディング #1 100%.mp4';
+      final path = p.join(databaseDirectory.path, 'レコーディング #1 100%.mp4');
       final file = File(path)..createSync();
       final platform = Platform.isWindows
           ? TargetPlatform.windows

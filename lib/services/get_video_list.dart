@@ -75,9 +75,7 @@ Future<(List<Video>, bool, List<String>, Directory?)> getVideoList(
   try {
     final storageProvider = StorageProvider();
     // Only touch the (public) mpv config dir when the mpv-config feature is on.
-    // Otherwise a fresh install with no all-files access would hit a permission
-    // error just for streaming an episode — the dir was being created on every
-    // play even though useMpvConfig defaults to false. See #740.
+    // A missing optional config directory must not block video playback.
     final useMpvConfig =
         settingsRepository.currentOrNull?.useMpvConfig ?? false;
     final mpvDirectory = useMpvConfig
@@ -87,7 +85,6 @@ Future<(List<Video>, bool, List<String>, Directory?)> getVideoList(
       // Open an OS-supplied document directly. It has no downloads folder,
       // and an Android content URI must reach media_kit unchanged.
       final resource = episode.archivePath!;
-      keepAlive.close();
       return (
         [Video(resource, episode.name!, resource)],
         true,
@@ -97,7 +94,6 @@ Future<(List<Video>, bool, List<String>, Directory?)> getVideoList(
     }
     if (episode.manga.value?.source == youtubeSourceName) {
       final videos = await YouTubeService.resolveVideoStreams(episode.url!);
-      keepAlive.close();
       return (videos, false, const <String>[], mpvDirectory);
     }
     final isLocalArchive =
@@ -146,7 +142,6 @@ Future<(List<Video>, bool, List<String>, Directory?)> getVideoList(
           }
         }
       }
-      keepAlive.close();
       return (
         [Video(path!, episode.name!, path, subtitles: subtitles)],
         true,
@@ -176,7 +171,6 @@ Future<(List<Video>, bool, List<String>, Directory?)> getVideoList(
           episode.url,
           episode.archivePath,
         );
-        keepAlive.close();
         final hashes = <String>{};
         if (infohash != null && infohash.isNotEmpty) {
           hashes.add(infohash);
@@ -225,7 +219,6 @@ Future<(List<Video>, bool, List<String>, Directory?)> getVideoList(
           }
         }
       }
-      keepAlive.close();
       return (torrentList, false, infoHashes, mpvDirectory);
     }
 
@@ -261,10 +254,8 @@ Future<(List<Video>, bool, List<String>, Directory?)> getVideoList(
 
     result = (videos, false, infoHashes, mpvDirectory);
 
-    keepAlive.close();
     return result;
-  } catch (e) {
+  } finally {
     keepAlive.close();
-    rethrow;
   }
 }, watchFrames: true);

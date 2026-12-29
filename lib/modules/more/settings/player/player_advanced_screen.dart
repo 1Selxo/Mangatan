@@ -43,7 +43,8 @@ class _PlayerAdvancedScreenState extends ConsumerState<PlayerAdvancedScreen> {
                   if (value && !(await _checkMpvConfig(context))) {
                     return;
                   }
-                  ref.read(useMpvConfigStateProvider.notifier).set(value);
+                  if (mounted)
+                    ref.read(useMpvConfigStateProvider.notifier).set(value);
                 },
               ),
               ShioriSettingRow(
@@ -101,7 +102,8 @@ class _PlayerAdvancedScreenState extends ConsumerState<PlayerAdvancedScreen> {
       return false;
     }
     final dir = await provider.getMpvDirectory();
-    final mpvFile = File('${dir!.path}/mpv.conf');
+    if (dir == null || !context.mounted) return false;
+    final mpvFile = File('${dir.path}/mpv.conf');
     final inputFile = File('${dir.path}/input.conf');
     final filesMissing =
         !(await mpvFile.exists()) && !(await inputFile.exists());

@@ -1178,9 +1178,11 @@ class _MyAppState extends ConsumerState<MyApp>
 
   Future<void> _setupMpvConfig() async {
     try {
+      if (isar.settings.getSync(227)?.useMpvConfig != true) return;
       final provider = StorageProvider();
-      final dir = await provider.getMpvDirectory();
-      final mpvFile = File(p.join(dir!.path, 'mpv.conf'));
+      final dir = await provider.getMpvDirectory(allowPermissionPrompt: false);
+      if (dir == null) return;
+      final mpvFile = File(p.join(dir.path, 'mpv.conf'));
       final inputFile = File(p.join(dir.path, 'input.conf'));
       final filesMissing =
           !(await mpvFile.exists()) && !(await inputFile.exists());

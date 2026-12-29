@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
@@ -13,13 +12,15 @@ import 'package:mangayomi/services/sync/mangatan_epub_sync_manifest.dart';
 import 'package:mangayomi/services/sync/mangatan_epub_sync_service.dart';
 import 'package:mangayomi/utils/chimahon_novel_identity.dart';
 
+import '../../test_utils/isar_library.dart';
+
 void main() {
   late Directory directory;
   late Isar database;
 
   setUpAll(() async {
     await Isar.initializeIsarCore(
-      libraries: {Abi.current(): await _isarLibraryPath()},
+      libraries: {Abi.current(): await isarTestLibraryPath()},
     );
   });
 
@@ -102,22 +103,4 @@ class _FailingBlobStorage implements MangatanEpubBlobStorage {
     String? expectedRevision,
     bool expectedAbsent = false,
   }) async => null;
-}
-
-Future<String> _isarLibraryPath() async {
-  final packageConfig = File(
-    '${Directory.current.path}/.dart_tool/package_config.json',
-  );
-  final config = jsonDecode(await packageConfig.readAsString());
-  final packages = (config['packages'] as List).cast<Map<String, dynamic>>();
-  final package = packages.firstWhere(
-    (entry) => entry['name'] == 'isar_community_flutter_libs',
-  );
-  final rootUri = Uri.parse(package['rootUri'] as String);
-  final packageDirectory = Directory.fromUri(
-    rootUri.isAbsolute ? rootUri : packageConfig.parent.uri.resolveUri(rootUri),
-  );
-  if (Platform.isMacOS) return '${packageDirectory.path}/macos/libisar.dylib';
-  if (Platform.isLinux) return '${packageDirectory.path}/linux/libisar.so';
-  return '${packageDirectory.path}/windows/isar.dll';
 }

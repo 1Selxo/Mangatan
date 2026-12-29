@@ -114,18 +114,27 @@ class StorageProvider {
     return directory;
   }
 
-  Future<Directory?> getMpvDirectory() async {
-    final defaultDirectory = await getDefaultDirectory();
-    String dbDir = path.join(defaultDirectory!.path, 'mpv');
-    // Was a raw create() that threw a PathAccessException (permission denied) at
-    // the user when playing on a fresh install with no all-files access.
-    // createDirectorySafely requests the permission on failure (so the user is
-    // asked at play time instead of hitting a cryptic error) and never throws;
-    // return null if the dir still couldn't be made so playback proceeds with
-    // mpv defaults instead of erroring. See #740.
-    await createDirectorySafely(dbDir);
-    final dir = Directory(dbDir);
-    return await dir.exists() ? dir : null;
+  /// mpv can play with its defaults even if Documents is redirected,
+  /// unavailable or the user declined access to shared storage.
+  Future<Directory?> getMpvDirectory({
+    bool allowPermissionPrompt = true,
+  }) async {
+    try {
+      final root = await getDefaultDirectory();
+      if (root == null) return null;
+      final dir = Directory(path.join(root.path, 'mpv'));
+      if (allowPermissionPrompt) {
+        await createDirectorySafely(dir.path);
+      } else {
+        await dir.create(recursive: true);
+      }
+      return await dir.exists() ? dir : null;
+    } on Exception catch (error) {
+      if (kDebugMode) {
+        debugPrint('Optional mpv configuration unavailable: $error');
+      }
+      return null;
+    }
   }
 
   Future<Directory> getExtensionServerDirectory({

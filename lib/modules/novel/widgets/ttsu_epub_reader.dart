@@ -3256,11 +3256,11 @@ String buildTtsuEpubDocument({
 }
 
 // Mixed orientation needs vertical alternates in the chosen font. Without
-// them some WebViews leave corner quotes and dashes horizontal. Ask the
-// engine to turn just those runs from their horizontal glyphs, including
+// them some WebViews leave quotes and long vowel marks horizontal. Ask
+// the engine to turn just those runs from horizontal glyphs, including
 // when the font also has vertical forms. Keep the original text for native
 // selection, dictionary searches, speech and UTF-16 bookmark offsets.
-final _verticalPunctuation = RegExp(r'[「」『』〈〉《》【】〔〕〖〗〘〙〚〛（）［］｛｝―—…‥]+');
+final _verticalPunctuation = RegExp(r'[「」『』〈〉《》【】〔〕〖〗〘〙〚〛（）［］｛｝―—…‥ー]+');
 
 void _orientVerticalPunctuation(dom.Element? parent) {
   if (parent == null) return;

@@ -107,7 +107,7 @@ void main() {
       const source =
           '<p>「𠮷<ruby>先生<rt>せんせい</rt></ruby>」と'
           '<a href="#note" title="「引用」">『本』</a>――…（完）</p>'
-          '<p>上―下—左【右】ー</p>'
+          '<p>上―下—左【右】ー</p><p>コーヒー</p>'
           '<svg><text>「図」</text></svg>';
       final html = buildTtsuEpubDocument(
         html: source,
@@ -137,7 +137,9 @@ void main() {
           '―',
           '—',
           '【',
-          '】',
+          '】ー',
+          'ー',
+          'ー',
         ]);
         expect(html, contains('text-orientation: sideways !important'));
       } else {
@@ -148,6 +150,7 @@ void main() {
       expect(content.querySelector('rt')!.text, 'せんせい');
       final text = NovelText(content.innerHtml);
       expect(text.paragraphs, NovelText(source).paragraphs);
+      expect(text.find('コーヒー'), [(paragraph: 2, start: 0, end: 4)]);
       expect(text.find('先生」と『本』'), [(paragraph: 0, start: 3, end: 10)]);
     });
 

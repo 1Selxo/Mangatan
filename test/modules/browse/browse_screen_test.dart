@@ -324,9 +324,9 @@ void main() {
               id: 77,
               reFresh: true,
               itemType: type,
-            ).overrideWith((_) {
+            ).overrideWith((_) async {
               started++;
-              return updates.future;
+              await updates.future;
             }),
           ],
           child: MaterialApp(

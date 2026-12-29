@@ -88,24 +88,27 @@ build_windows() {
     
     # Configure environment for Windows
     export CGO_ENABLED=1
-    export CC=gcc
-    export GOARCH=amd64
-    
-    if [[ "$OSTYPE" == msys* || "$OSTYPE" == win32* ]]; then
-        # Native Windows
-        go build -buildmode=c-shared -ldflags="-s -w -extldflags=-static" -trimpath -o ../windows/libmtorrentserver.dll ./binding/desktop
-    else
-        # Cross-compilation from Unix
-        if command -v x86_64-w64-mingw32-gcc &> /dev/null; then
-            export CC=x86_64-w64-mingw32-gcc
-            export GOOS=windows
-            go build -buildmode=c-shared -ldflags="-s -w -extldflags=-static" -trimpath -o ../windows/libmtorrentserver.dll ./binding/desktop
-        else
-            log_error "Windows cross-compiler not found. Install mingw-w64."
-            return 1
-        fi
+    export GOOS=windows GOARCH=amd64
+
+    # GitHub's Windows Bash can report cygwin and put a Cygwin GCC first.
+    # Use the native Win64 ABI even when building from that shell.
+    local compiler
+    local candidates=(gcc x86_64-w64-mingw32-gcc)
+    if command -v cygpath >/dev/null 2>&1; then
+        candidates+=(C:/mingw64/bin/gcc.exe C:/msys64/mingw64/bin/gcc.exe C:/msys64/ucrt64/bin/gcc.exe)
     fi
-    
+    export CC=
+    for compiler in "${candidates[@]}"; do
+        if [[ "$("$compiler" -dumpmachine 2>/dev/null)" == x86_64*w64*mingw32* ]]; then
+            export CC="$compiler"
+            break
+        fi
+    done
+    if [[ -z "$CC" ]]; then
+        log_error "MinGW-w64 compiler not found. Install mingw-w64 for Windows x64."
+        return 1
+    fi
+    go build -buildmode=c-shared -ldflags="-s -w -extldflags=-static" -trimpath -o ../windows/libmtorrentserver.dll ./binding/desktop
     log_success "Windows build completed: ../windows/libmtorrentserver.dll"
 }
 
@@ -286,7 +289,7 @@ main() {
         case "$OSTYPE" in
             linux*)   TARGETS=("linux") ;;
             darwin*)  TARGETS=("macos") ;;
-            msys*|win32*) TARGETS=("windows") ;;
+            msys*|win32*|cygwin*) TARGETS=("windows") ;;
             *)        
                 log_error "Unsupported platform: $OSTYPE"
                 show_help

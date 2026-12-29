@@ -148,6 +148,10 @@ Future<DictionaryPopupPreferences> _prepare(WidgetTester tester) async {
   await Hive.openBox<dynamic>('mining_preferences', bytes: Uint8List(0));
   await Hive.openBox<dynamic>('hachidori_preferences', bytes: Uint8List(0));
   addTearDown(Hive.close);
+  // The asset bundle caches loadString futures. The previous test's fake
+  // clock no longer runs, so none of its futures can deliver a new listener.
+  rootBundle.clear();
+  addTearDown(rootBundle.clear);
   // The fake controller records scripts without running the bundled JS.
   tester.binding.defaultBinaryMessenger.setMockMessageHandler(
     'flutter/assets',

@@ -1369,10 +1369,13 @@ class _DictionaryLookupResultsViewState
         oldWidget.maxResults != widget.maxResults ||
         oldWidget.scanLength != widget.scanLength ||
         oldWidget.preferences != widget.preferences ||
-        !_sameDictionaryProfileContext(
-          oldWidget.miningContext,
-          widget.miningContext,
-        )) {
+        // When the profile is explicit, a late screenshot changes only
+        // export data. Restarting would also discard a manual lookup retry.
+        (widget.profile == null &&
+            !_sameDictionaryProfileContext(
+              oldWidget.miningContext,
+              widget.miningContext,
+            ))) {
       _future = _lookup();
     } else if (_matchLength > 0 &&
         oldWidget.onMatchChanged != widget.onMatchChanged) {

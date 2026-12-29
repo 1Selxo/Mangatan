@@ -212,6 +212,47 @@ Future<_RetryApi> _prepareBackend() async {
 
 void main() {
   testWidgets(
+    'a completed media capture keeps the fallback definition visible',
+    (tester) async {
+      final preferences = await _prepare(tester);
+      final results = Future.value(const [_school]);
+      final capture = ValueNotifier(const MiningContext());
+      addTearDown(capture.dispose);
+      final matches = <int>[];
+      final highlight = matches.add;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ValueListenableBuilder<MiningContext>(
+              valueListenable: capture,
+              builder: (_, context, _) => DictionaryLookupResultsView(
+                text: _query,
+                miningContext: context,
+                initialResults: results,
+                profile: const DictionaryProfile(id: 'ja', name: 'Japanese'),
+                preferences: preferences,
+                onMatchChanged: highlight,
+                showAnkiButton: false,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final definition = find.textContaining(
+        'primary school',
+        findRichText: true,
+      );
+      expect(definition, findsWidgets);
+      capture.value = const MiningContext(mangaId: 42, sentence: _query);
+      await tester.pump();
+      expect(definition, findsWidgets);
+      await tester.pumpAndSettle();
+      expect(matches, [3]);
+    },
+  );
+
+  testWidgets(
     'WebKitGTK drops selection and dismissal from a replaced definition',
     (tester) async {
       final preferences = await _prepare(tester);

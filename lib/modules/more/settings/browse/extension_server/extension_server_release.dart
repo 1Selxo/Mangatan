@@ -1,9 +1,17 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:mangayomi/modules/more/settings/browse/extension_server/extension_server_utils.dart';
+
+// Hash the file that will actually be extracted. A desktop bundle exceeds
+// 100 MiB, and doing this work on the UI isolate competes with reading and
+// scrolling even when the updater itself runs in the background.
+Future<String> _bundleDigest(String file) => Isolate.run(
+  () async => 'sha256:${await sha256.bind(File(file).openRead()).first}',
+);
 
 /// A stable bundle published by the same project the manual installer uses.
 class ExtensionServerRelease {
@@ -102,8 +110,7 @@ class ExtensionServerRelease {
     } finally {
       await sink.close();
     }
-    if (received != size ||
-        'sha256:${await sha256.bind(target.openRead()).first}' != digest) {
+    if (received != size || await _bundleDigest(target.path) != digest) {
       throw const FormatException(
         'Extension server download failed verification.',
       );

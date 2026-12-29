@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,21 +10,13 @@ import 'package:mangayomi/modules/browse/extension/widgets/extension_lang_list_t
 import 'package:super_sliver_list/super_sliver_list.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 
+/// Extension repositories use mixed casing for the same locale, e.g. en-US.
+String sourceLanguageKey(Source source) =>
+    source.lang?.trim().toLowerCase() ?? '';
+
 class ExtensionsLang extends ConsumerWidget {
   final ItemType itemType;
   const ExtensionsLang({required this.itemType, super.key});
-
-  /// Turns every source of this kind on or off.
-  void _setAll(bool enable) {
-    final sources = sourceRepository.getByItemType(itemType);
-    final now = DateTime.now().millisecondsSinceEpoch;
-    for (var source in sources) {
-      source
-        ..isActive = enable
-        ..updatedAt = now;
-    }
-    sourceRepository.putAll(sources);
-  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -38,12 +31,14 @@ class ExtensionsLang extends ConsumerWidget {
               ShioriMenuItem(
                 label: l10n.enable_all,
                 icon: Symbols.check_box_rounded,
-                onSelected: () => _setAll(true),
+                onSelected: () =>
+                    sourceRepository.setSourcesActive(itemType, true),
               ),
               ShioriMenuItem(
                 label: l10n.disable_all,
                 icon: Symbols.check_box_outline_blank_rounded,
-                onSelected: () => _setAll(false),
+                onSelected: () =>
+                    sourceRepository.setSourcesActive(itemType, false),
               ),
             ],
           ),
@@ -54,10 +49,9 @@ class ExtensionsLang extends ConsumerWidget {
         builder: (context, snapshot) {
           if (!snapshot.hasData) return const ShioriLoading();
           final List<Source> entries = snapshot.data!;
-          final languages = entries
-              .map((source) => source.lang ?? '')
-              .where((lang) => lang.isNotEmpty)
-              .toSet()
+          final groups = entries.groupListsBy(sourceLanguageKey);
+          final languages = groups.keys
+              .where((language) => language.isNotEmpty)
               .toList();
           if (languages.isEmpty) {
             return ShioriEmptyState(
@@ -75,27 +69,12 @@ class ExtensionsLang extends ConsumerWidget {
               final lang = languages[index];
               return ExtensionLangListTileWidget(
                 lang: lang,
-                onChanged: (val) {
-                  final now = DateTime.now().millisecondsSinceEpoch;
-                  final toUpdate = entries
-                      .where(
-                        (source) =>
-                            (source.lang ?? '').toLowerCase() ==
-                            lang.toLowerCase(),
-                      )
-                      .map(
-                        (source) => source
-                          ..isActive = val
-                          ..updatedAt = now,
-                      )
-                      .toList();
-                  sourceRepository.putAll(toUpdate);
-                },
-                value: entries.any(
-                  (source) =>
-                      (source.lang ?? '').toLowerCase() == lang.toLowerCase() &&
-                      (source.isActive ?? false),
+                onChanged: (active) => sourceRepository.setSourcesActive(
+                  itemType,
+                  active,
+                  ids: groups[lang]!.map((s) => s.id).nonNulls.toSet(),
                 ),
+                value: groups[lang]!.any((s) => s.isActive == true),
               );
             },
           );

@@ -320,6 +320,36 @@ class SourceRepository {
     }),
   );
 
+  /// Toggle the visible language group, or all languages when [ids] is null.
+  /// Read current rows in the write transaction so a stale screen cannot put
+  /// back an old extension or revert preferences changed during a refresh.
+  Future<void> setSourcesActive(
+    ItemType itemType,
+    bool active, {
+    Set<int>? ids,
+  }) => dbWriteQueue.run(
+    () => isar.writeTxn(() async {
+      final candidates = await isar.sources
+          .filter()
+          .itemTypeEqualTo(itemType)
+          .group((q) => q.isActiveIsNull().or().isActiveEqualTo(!active))
+          .idProperty()
+          .findAll();
+      final changed = ids == null
+          ? candidates
+          : candidates.where(ids.contains).toList();
+      if (changed.isEmpty) return;
+      final rows = (await isar.sources.getAll(changed)).nonNulls.toList();
+      final now = DateTime.now().millisecondsSinceEpoch;
+      for (final row in rows) {
+        row
+          ..isActive = active
+          ..updatedAt = now;
+      }
+      await isar.sources.putAll(rows);
+    }),
+  );
+
   Future<void> putAll(List<Source> sources) => dbWriteQueue.run(
     () => isar.writeTxnSync(() => isar.sources.putAllSync(sources)),
   );

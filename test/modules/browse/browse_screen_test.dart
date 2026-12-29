@@ -15,6 +15,7 @@ import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/modules/browse/browse_screen.dart';
+import 'package:mangayomi/modules/browse/extension/extension_lang.dart';
 import 'package:mangayomi/modules/browse/extension/extension_package.dart';
 import 'package:mangayomi/modules/browse/extension/extension_screen.dart';
 import 'package:mangayomi/modules/browse/extension/providers/extensions_provider.dart';
@@ -186,6 +187,45 @@ void main() {
       await db.writeTxn(() => db.sources.delete(id));
       expect(await refresh(replacement), isNull);
       expect(await db.sources.get(id), isNull);
+    },
+  );
+
+  test(
+    'mixed-case language groups update only the selected current rows',
+    () async {
+      dbWriteQueue.reset();
+      const type = ItemType.novel;
+      final visible = [
+        Source(id: 830, lang: 'en-US', itemType: type, isActive: true),
+        Source(id: 831, lang: 'EN-us ', itemType: type, isActive: true),
+        Source(id: 832, lang: null, itemType: type),
+      ];
+      final hidden = Source(id: 833, lang: 'en-us', itemType: type);
+      final rows = [...visible, hidden];
+      final ids = rows.map((row) => row.id!).toList();
+      await db.writeTxn(() => db.sources.putAll(rows));
+      addTearDown(() => db.writeTxn(() => db.sources.deleteAll(ids)));
+      final changed = (await db.sources.get(830))!..sourceCode = 'new package';
+      await db.writeTxn(() => db.sources.put(changed));
+
+      final language = sourceLanguageKey(visible.first);
+      final group = visible.where((row) => sourceLanguageKey(row) == language);
+      expect(language, 'en-us');
+      expect(group.map((row) => row.id), [830, 831]);
+      expect(sourceLanguageKey(visible.last), isEmpty);
+      await sourceRepository.setSourcesActive(
+        type,
+        false,
+        ids: group.map((s) => s.id!).toSet(),
+      );
+      final updated = await db.sources.getAll(ids);
+      expect(updated.map((row) => row!.isActive), [false, false, true, true]);
+      expect(updated.first!.sourceCode, 'new package');
+      await sourceRepository.setSourcesActive(type, true);
+      expect(
+        (await db.sources.getAll(ids)).every((s) => s!.isActive == true),
+        isTrue,
+      );
     },
   );
 

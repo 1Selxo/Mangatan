@@ -1,6 +1,9 @@
+import 'package:collection/collection.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mangayomi/modules/browse/extension/extension_lang.dart'
+    show sourceLanguageKey;
 import 'package:mangayomi/modules/widgets/custom_sliver_grouped_list_view.dart';
 import 'package:mangayomi/repositories/source_repository.dart';
 import 'package:mangayomi/models/manga.dart';
@@ -27,84 +30,62 @@ class SourcesFilterScreen extends ConsumerWidget {
         child: StreamBuilder(
           stream: sourceRepository.watchWithCodeByItemType(itemType),
           builder: (context, snapshot) {
-            if (snapshot.hasData && snapshot.data!.isNotEmpty) {
-              final entries = snapshot.data!
-                  .where((e) => showNSFW || !(e.isNsfw ?? false))
-                  .toList();
-              return CustomScrollView(
-                slivers: [
-                  CustomSliverGroupedListView<Source, String>(
-                    elements: entries,
-                    groupBy: (element) => element.lang!,
-                    groupSeparatorBuilder: (String groupByValue) =>
-                        ShioriSwitchRow(
-                          value: entries
-                              .where(
-                                (element) =>
-                                    element.lang!.toLowerCase() ==
-                                        groupByValue &&
-                                    element.isActive! &&
-                                    element.itemType == itemType,
-                              )
-                              .isNotEmpty,
-                          onChanged: (val) {
-                            final now = DateTime.now().millisecondsSinceEpoch;
-                            final toUpdate = entries
-                                .where(
-                                  (source) =>
-                                      source.lang!.toLowerCase() ==
-                                      groupByValue,
-                                )
-                                .map(
-                                  (source) => source
-                                    ..isActive = val == true
-                                    ..updatedAt = now,
-                                )
-                                .toList();
-                            sourceRepository.putAll(toUpdate);
-                          },
-                          title: languageName(context, groupByValue),
-                        ),
-                    itemBuilder: (context, Source element) {
-                      if (entries
-                          .where(
-                            (s) =>
-                                s.lang!.toLowerCase() == element.lang &&
-                                s.isActive! &&
-                                s.itemType == itemType,
-                          )
-                          .isEmpty) {
-                        return Container();
-                      }
-                      return CheckboxListTile(
-                        secondary: SourceIcon(
-                          iconUrl: element.iconUrl,
-                          source: element,
-                        ),
-                        onChanged: (bool? value) {
-                          sourceRepository.save(element..isAdded = value);
-                        },
-                        value: element.isAdded!,
-                        title: Text(element.name!),
-                      );
-                    },
-                    groupComparator: (group1, group2) =>
-                        group1.compareTo(group2),
-                    itemComparator: (item1, item2) =>
-                        item1.name!.compareTo(item2.name!),
-                    order: GroupedListOrder.ASC,
-                  ),
-                ],
-              );
-            }
-            if (snapshot.hasData) {
+            if (!snapshot.hasData) return const ShioriLoading();
+            final entries = snapshot.data!
+                .where((e) => showNSFW || !(e.isNsfw ?? false))
+                .toList();
+            if (entries.isEmpty) {
               return ShioriEmptyState(
                 icon: Symbols.extension_rounded,
                 title: l10n.no_sources_installed,
                 compact: true,
               );
             }
-            return const ShioriLoading();
+            final groups = entries.groupListsBy(sourceLanguageKey);
+            final active = {
+              for (final group in groups.entries)
+                if (group.value.any((source) => source.isActive == true))
+                  group.key,
+            };
+            return CustomScrollView(
+              slivers: [
+                CustomSliverGroupedListView<Source, String>(
+                  elements: entries,
+                  groupBy: sourceLanguageKey,
+                  groupSeparatorBuilder: (language) => ShioriSwitchRow(
+                    value: active.contains(language),
+                    onChanged: (enabled) => sourceRepository.setSourcesActive(
+                      itemType,
+                      enabled,
+                      ids: groups[language]!.map((s) => s.id).nonNulls.toSet(),
+                    ),
+                    title: language.isEmpty
+                        ? l10n.unknown
+                        : languageName(context, language),
+                  ),
+                  itemBuilder: (context, element) {
+                    if (!active.contains(sourceLanguageKey(element))) {
+                      return const SizedBox.shrink();
+                    }
+                    return CheckboxListTile(
+                      secondary: SourceIcon(
+                        iconUrl: element.iconUrl,
+                        source: element,
+                      ),
+                      onChanged: (bool? value) {
+                        sourceRepository.save(element..isAdded = value);
+                      },
+                      value: element.isAdded ?? false,
+                      title: Text(sourceListName(element)),
+                    );
+                  },
+                  groupComparator: (first, second) => first.compareTo(second),
+                  itemComparator: (first, second) =>
+                      sourceListName(first).compareTo(sourceListName(second)),
+                  order: GroupedListOrder.ASC,
+                ),
+              ],
+            );
           },
         ),
       ),

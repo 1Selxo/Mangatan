@@ -89,11 +89,16 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Install FFmpeg and ffprobe for the animated AVIF test
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
       # Repository tests open a real Isar database and download its native
       # core on first use; the C++ image decoder is built by hook/build.dart
       # with the runner's clang. Neither needs the Rust toolchain.
       - name: Run tests
-        run: flutter test
+        run: flutter test --no-pub --reporter expanded
 
   shiori:
     name: Shiori design system

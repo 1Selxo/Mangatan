@@ -526,8 +526,9 @@ class _MangaWebViewState extends ConsumerState<MangaWebView> {
                       shouldOverrideUrlLoading:
                           (controller, navigationAction) async {
                             final uri = navigationAction.request.url;
-                            if (uri == null)
+                            if (uri == null) {
                               return NavigationActionPolicy.CANCEL;
+                            }
                             if (![
                               "http",
                               "https",
@@ -631,8 +632,9 @@ class MyInAppBrowser extends InAppBrowser {
           await view.evaluateJavascript(source: "navigator.userAgent") ?? "";
       if (isOpened()) await MClient.setCookie(url.toString(), ua, view);
     } catch (error, stack) {
-      if (isOpened())
+      if (isOpened()) {
         recordError(error, stack: stack, source: 'webview cookies');
+      }
     }
   }
 

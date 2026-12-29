@@ -100,12 +100,13 @@ class _SourceRepositoriesState extends ConsumerState<SourceRepositories> {
     if (isRefreshing) return;
     setState(() => isRefreshing = true);
     try {
-      await ref.refresh(
+      final refresh = ref.refresh(
         fetchItemSourcesListProvider(
           reFresh: true,
           itemType: widget.itemType,
         ).future,
       );
+      await refresh;
     } catch (error, stack) {
       if (mounted) {
         toastError(error, stack: stack, source: 'repository refresh');

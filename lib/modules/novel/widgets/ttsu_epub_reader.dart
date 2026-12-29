@@ -182,10 +182,17 @@ class HoshiNovelReaderController {
           'JSON.stringify(window.mangatanReader?.visiblePassage() ?? null);',
     );
     if (value is! String || value.isEmpty) return null;
-    return switch (jsonDecode(value)) {
-      [int paragraph, int offset] => (paragraph: paragraph, offset: offset),
-      _ => null,
-    };
+    try {
+      return switch (jsonDecode(value)) {
+        [int paragraph, int offset] when paragraph >= 0 && offset >= 0 => (
+          paragraph: paragraph,
+          offset: offset,
+        ),
+        _ => null,
+      };
+    } on FormatException {
+      return null;
+    }
   }
 
   Future<double> fraction() async {
@@ -344,22 +351,43 @@ class HoshiNovelReader extends StatefulWidget {
   State<HoshiNovelReader> createState() => _HoshiNovelReaderState();
 }
 
+/// Tracks one generated document, including the start of the native view.
+/// WebView2 can fail before either onWebViewCreated or onLoadStop is called.
+@visibleForTesting
+class EpubDocumentLoad {
+  EpubDocumentLoad(this.file, this.revision, VoidCallback onTimeout)
+    : _timeout = Timer(const Duration(seconds: 20), onTimeout);
+
+  final File file;
+  final int revision;
+  final Timer _timeout;
+  bool _ready = false;
+  bool get isReady => _ready;
+
+  void markReady() {
+    _timeout.cancel();
+    _ready = true;
+  }
+
+  void dispose() => _timeout.cancel();
+}
+
 class _HoshiNovelReaderState extends State<HoshiNovelReader> {
   final GlobalKey _webViewKey = GlobalKey();
   ReaderBrowser? _webView;
   _EpubRenderBundle? _bundle;
-  File? _documentFile;
+  EpubDocumentLoad? _document;
   int _generation = 0;
+  int _appearanceRevision = 0;
   bool _isPreparing = true;
-  bool _isReady = false;
+  bool get _isReady => _document?.isReady ?? false;
   double? _restoreAfterReload;
+  ({int paragraph, int offset})? _passageAfterReload;
   EpubReaderProgressSnapshot? _previewRestoreAfterReload;
-  int _documentRevision = 0;
   int _dictionaryGeneration = 0;
   // Keeps cold opens covered until the generated document has applied its
   // exact bookmark or requested spine and reported the settled location.
   bool _initialLocationPending = true;
-  String? _prefetchedLookupText;
   DictionaryLookupPrefetch? _prefetchedLookup;
   DictionaryLookupTrigger _lookupTrigger = DictionaryLookupTrigger.leftClick;
   bool _additionalLeftClick = false;
@@ -410,14 +438,17 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
     _additionalLeftClick = additionalLeftClick;
     _lookupOnHover = lookupOnHover;
     _cancelHoverDismiss();
-    if (_bundle != null && !_isPreparing) {
-      unawaited(_reloadAtCurrentPosition());
-    }
+    unawaited(_reloadAtCurrentPosition());
   }
 
   @override
   void didUpdateWidget(covariant HoshiNovelReader oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final browser = _webView;
+    if (browser != null && oldWidget.controller != widget.controller) {
+      oldWidget.controller.detach(browser);
+      widget.controller.attach(browser);
+    }
     final sourceChanged =
         oldWidget.chapter.id != widget.chapter.id ||
         oldWidget.book != widget.book;
@@ -445,10 +476,15 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
   Future<void> _prepareBundle() async {
     final generation = ++_generation;
     if (mounted) {
+      _detachBrowser();
       setState(() {
         _isPreparing = true;
-        _isReady = false;
-        _documentFile = null;
+        _initialLocationPending = true;
+        _restoreAfterReload = null;
+        _passageAfterReload = null;
+        _previewRestoreAfterReload = null;
+        _document?.dispose();
+        _document = null;
       });
     }
 
@@ -458,6 +494,7 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
         ReaderLookupTriggerState.initialize(),
         ReaderOcrState.initialize(),
       ]);
+      if (!mounted || generation != _generation) return;
       _lookupTrigger = ReaderLookupTriggerState.trigger.value;
       _additionalLeftClick = ReaderLookupTriggerState.additionalLeftClick.value;
       _lookupOnHover = isDesktop && ReaderOcrState.lookupOnHover.value;
@@ -465,11 +502,23 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
         book: widget.book,
         chapterHref: _chapterHref,
       );
-      await bundle.prepareCustomFont(widget.customFontKey, _chapterHref);
-      final document = await bundle.writeDocument(
-        _buildDocument(bundle: bundle),
-        revision: generation,
-      );
+      // A settings change during book extraction must not start a reload
+      // using the previous chapter's bundle or cancel this preparation.
+      late File document;
+      while (mounted && generation == _generation) {
+        final revision = _appearanceRevision;
+        final fontUrl = await bundle.prepareCustomFont(
+          widget.customFontKey,
+          _chapterHref,
+        );
+        if (!mounted || generation != _generation) break;
+        if (revision != _appearanceRevision) continue;
+        document = await bundle.writeDocument(
+          _buildDocument(bundle: bundle, customFontUrl: fontUrl),
+          revision: generation,
+        );
+        if (revision == _appearanceRevision) break;
+      }
       if (!mounted || generation != _generation) {
         await bundle.dispose();
         return;
@@ -478,8 +527,7 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
       final previous = _bundle;
       setState(() {
         _bundle = bundle;
-        _documentFile = document;
-        _documentRevision = generation;
+        _beginDocumentLoad(document, generation);
         _isPreparing = false;
       });
       if (previous != null) unawaited(previous.dispose());
@@ -491,42 +539,57 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
   }
 
   Future<void> _reloadAtCurrentPosition() async {
+    _appearanceRevision++;
     final bundle = _bundle;
-    if (bundle == null) return;
+    if (_isPreparing || bundle == null) return;
     final generation = ++_generation;
-    final previewSnapshot = widget.previewSpineIndex == null
-        ? null
-        : await widget.controller.currentProgressSnapshot();
-    final passage = widget.previewSpineIndex == null && _isReady
-        ? await widget.controller.visiblePassage()
-        : null;
-    final previousProgress = await widget.controller.fraction();
-    if (!mounted || generation != _generation) return;
-    _restoreAfterReload = previousProgress;
-    _previewRestoreAfterReload = previewSnapshot;
     try {
-      await bundle.prepareCustomFont(widget.customFontKey, _chapterHref);
+      // A second settings change can arrive before the first replacement
+      // document is ready. Keep the last visible position in that case.
+      if (_isReady) {
+        final controller = widget.controller;
+        final preview = widget.previewSpineIndex != null;
+        final snapshot = preview
+            ? await controller.currentProgressSnapshot()
+            : null;
+        final passage = preview ? null : await controller.visiblePassage();
+        if (!mounted || generation != _generation) return;
+        final fraction = await controller.fraction();
+        if (!mounted || generation != _generation) return;
+        _restoreAfterReload = fraction;
+        _previewRestoreAfterReload = snapshot;
+        _passageAfterReload = passage;
+      }
+      final fontUrl = await bundle.prepareCustomFont(
+        widget.customFontKey,
+        _chapterHref,
+      );
       if (!mounted || generation != _generation) return;
       final document = await bundle.writeDocument(
-        _buildDocument(passage: passage),
+        _buildDocument(bundle: bundle, customFontUrl: fontUrl),
         revision: generation,
       );
       if (!mounted || generation != _generation) return;
+      _detachBrowser();
       setState(() {
-        _isReady = false;
-        _documentFile = document;
-        _documentRevision = generation;
+        _beginDocumentLoad(document, generation);
       });
     } catch (error) {
       _fail(generation, error.toString());
     }
   }
 
+  void _beginDocumentLoad(File file, int generation) {
+    _document?.dispose();
+    _document = EpubDocumentLoad(file, generation, () {
+      _fail(generation, 'The novel reader did not finish loading.');
+    });
+  }
+
   String _buildDocument({
-    _EpubRenderBundle? bundle,
-    ({int paragraph, int offset})? passage,
+    required _EpubRenderBundle bundle,
+    required String? customFontUrl,
   }) {
-    final source = bundle ?? _bundle;
     return buildTtsuEpubDocument(
       html: widget.html,
       book: widget.book,
@@ -541,7 +604,7 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
       padding: widget.padding,
       textAlign: widget.textAlign,
       initialProgress: _restoreAfterReload ?? widget.initialProgress,
-      initialPassage: passage,
+      initialPassage: _passageAfterReload,
       initialChapterIndex: _initialLocationPending
           ? widget.initialChapterIndex
           : null,
@@ -558,8 +621,8 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
       additionalLeftClick: isDesktop && _additionalLeftClick,
       lookupOnHover: _lookupOnHover,
       chapterHref: _chapterHref,
-      resourceUrlFor: source?.relativeUrlFor,
-      customFontUrl: source?.customFontUrl,
+      resourceUrlFor: bundle.relativeUrlFor,
+      customFontUrl: customFontUrl,
     );
   }
 
@@ -574,18 +637,47 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
     ReaderOcrState.lookupOnHover.removeListener(
       _handleLookupPreferencesChanged,
     );
-    _hoverDismissTimer?.cancel();
-    final controller = _webView;
-    if (controller != null) widget.controller.detach(controller);
+    _document?.dispose();
+    _document = null;
+    _detachBrowser();
     final bundle = _bundle;
     if (bundle != null) unawaited(bundle.dispose());
     super.dispose();
   }
 
-  void _attach(ReaderBrowser controller) {
+  void _detachBrowser() {
+    final previous = _webView;
+    _webView = null;
+    if (previous != null) widget.controller.detach(previous);
+    _cancelHoverDismiss();
+    _hoveringPopup = false;
+    _pendingPointer = null;
+    // A chapter or settings change replaces the DOM and its lookup tokens.
+    _dictionaryGeneration++;
+    _prefetchedLookup = null;
+  }
+
+  void _attach(ReaderBrowser controller, EpubDocumentLoad documentIdentity) {
+    if (!mounted || documentIdentity != _document) return;
+    if (_webView != null) _detachBrowser();
     _webView = controller;
     widget.controller.attach(controller);
-    controller.addJavaScriptHandler(
+    // Late messages from a replaced platform view must not save its
+    // progress to the new chapter or signal readiness for the new DOM.
+    void listen({
+      required String handlerName,
+      required ReaderHandler callback,
+    }) {
+      controller.addJavaScriptHandler(
+        handlerName: handlerName,
+        callback: (arguments) {
+          if (!mounted || controller != _webView) return null;
+          return callback(arguments);
+        },
+      );
+    }
+
+    listen(
       handlerName: 'readerProgress',
       callback: (arguments) {
         final data = _firstMap(arguments);
@@ -602,13 +694,13 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
         );
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'readerReady',
       callback: (_) {
         _ready(controller);
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'readerTap',
       callback: (arguments) {
         final data = _firstMap(arguments);
@@ -622,45 +714,46 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
         );
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'readerBack',
       callback: (_) {
         if (mounted) widget.onBackRequested();
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'readerChapter',
       callback: (arguments) {
         final direction = _javascriptNumber(arguments.firstOrNull).toInt();
         if (direction != 0 && mounted) widget.onChapterRequested(direction);
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'readerPrefetch',
       callback: (arguments) {
         final data = _firstMap(arguments);
         final text = data?['text']?.toString().trim() ?? '';
-        if (text.isEmpty || text == _prefetchedLookupText) return false;
+        if (text.isEmpty || text == _prefetchedLookup?.text) return false;
         final miningContext = _dictionaryMiningContext(text);
         final prefetch = DictionaryLookupPopup.prefetch(
           text,
           miningContext: miningContext,
         );
-        _prefetchedLookupText = text;
         _prefetchedLookup = prefetch;
+        // Profile resolution and the offscreen render can each fail before
+        // presentation. Neither should prevent a fresh lookup on the tap.
         unawaited(
-          DictionaryLookupPopup.prepare(
-            context: context,
-            text: text,
-            prefetch: prefetch,
-          ),
-        );
-        unawaited(
-          prefetch.results.then<void>(
+          Future.wait<void>([
+            prefetch.results.then<void>((_) {}),
+            DictionaryLookupPopup.prepare(
+              context: context,
+              text: text,
+              prefetch: prefetch,
+            ),
+          ], eagerError: true).then<void>(
             (_) {},
-            onError: (_) {
-              if (_prefetchedLookupText == text) {
-                _prefetchedLookupText = null;
+            onError: (Object _) {
+              // A newer prefetch can have exactly the same text.
+              if (identical(_prefetchedLookup, prefetch)) {
                 _prefetchedLookup = null;
               }
             },
@@ -669,7 +762,7 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
         return true;
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'readerHighlight',
       callback: (arguments) {
         final payload = arguments.firstOrNull;
@@ -688,44 +781,45 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
         widget.onHighlight?.call(text.trim(), range);
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'readerIllustration',
       callback: (arguments) {
         final key = arguments.firstOrNull?.toString() ?? '';
         if (mounted && key.isNotEmpty) widget.onIllustration?.call(key);
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'readerDictionary',
       callback: (arguments) async {
         final data = _firstMap(arguments);
         if (data != null) await _showDictionary(data);
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'readerDismissDictionary',
       callback: (_) {
         _cancelHoverDismiss();
+        _resetPopupHover();
         _dictionaryGeneration++;
         return DictionaryLookupPopup.dismissActive();
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'readerHoverMiss',
       callback: (_) => _scheduleHoverDismiss(),
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'readerKeyboardFocus',
       callback: (arguments) {
         widget.controller.pageHasKeyboardFocus.value =
             arguments.firstOrNull == true;
       },
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'readerHoverHit',
       callback: (_) => _cancelHoverDismiss(),
     );
-    controller.addJavaScriptHandler(
+    listen(
       handlerName: 'readerLink',
       callback: (arguments) async {
         final href = arguments.firstOrNull?.toString().trim() ?? '';
@@ -837,9 +931,11 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
       box.localToGlobal(localAnchor.bottomRight),
     );
     final sentence = data['sentence']?.toString().trim();
-    final prefetchedLookup = text == _prefetchedLookupText
+    final prefetchedLookup = text == _prefetchedLookup?.text
         ? _prefetchedLookup
         : null;
+    // Consume once. In particular, a failed presentation must be retryable.
+    _prefetchedLookup = null;
 
     final handle = await DictionaryLookupPopup.show(
       context: context,
@@ -869,20 +965,18 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
         );
       },
     );
+    if (!mounted || generation != _dictionaryGeneration) return;
     if (handle == null) {
       _resetPopupHover();
-      if (generation == _dictionaryGeneration) {
-        await _webView?.evaluateJavascript(
-          source: 'window.mangatanReader?.clearLookup($lookupTokenLiteral);',
-        );
-      }
+      await _webView?.evaluateJavascript(
+        source: 'window.mangatanReader?.clearLookup($lookupTokenLiteral);',
+      );
       return;
     }
     unawaited(
       handle.dismissed.then((_) async {
-        if (!mounted) return;
+        if (!mounted || generation != _dictionaryGeneration) return;
         _resetPopupHover();
-        if (generation != _dictionaryGeneration) return;
         await _webView?.evaluateJavascript(
           source: 'window.mangatanReader?.clearLookup($lookupTokenLiteral);',
         );
@@ -929,8 +1023,9 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
     final previewRestore = _previewRestoreAfterReload;
     _previewRestoreAfterReload = null;
     _restoreAfterReload = null;
+    _passageAfterReload = null;
     setState(() {
-      _isReady = true;
+      _document!.markReady();
       _initialLocationPending = false;
     });
     widget.onReady?.call();
@@ -947,49 +1042,60 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
 
   Future<void> _verifyLoadedDocument(
     ReaderBrowser controller,
-    String documentIdentity,
+    EpubDocumentLoad documentIdentity,
   ) async {
     // A page can finish navigating while its fonts/images are still changing
     // layout. Only the DOM readiness signal may uncover a cold open; body text
     // alone would expose the document before its exact location is restored.
     // Renderable content remains a fallback for later settings reloads.
     await Future<void>.delayed(const Duration(milliseconds: 500));
-    if (!mounted || documentIdentity != _documentIdentity) return;
+    bool current() =>
+        mounted &&
+        controller == _webView &&
+        documentIdentity == _document &&
+        !_isReady;
+    if (!current()) return;
     try {
       final readerReady = await controller.evaluateJavascript(
         source: 'Boolean(window.mangatanReader?.isReady?.());',
       );
+      if (!current()) return;
       if (_javascriptBool(readerReady)) {
         _ready(controller);
         return;
       }
       final hasRenderableContent = await controller.evaluateJavascript(
-        source: 'Boolean(document.body?.innerText?.trim()?.length || document.images?.length);',
+        source: 'Boolean(window.mangatanReader && (document.body?.innerText?.trim()?.length || document.images?.length));',
       );
+      if (!current()) return;
       if (_javascriptBool(hasRenderableContent)) {
-        if (!_initialLocationPending && !_isReady && mounted) {
-          setState(() => _isReady = true);
+        if (!_initialLocationPending) {
+          setState(documentIdentity.markReady);
         }
       } else {
-        _fail(_generation, 'The novel did not contain renderable content.');
+        _fail(
+          _generation,
+          'The novel reader did not initialize or the chapter is empty.',
+        );
       }
     } catch (error) {
-      _fail(_generation, error.toString());
+      if (current()) _fail(_generation, error.toString());
     }
   }
 
   void _fail(int generation, String message) {
     if (!mounted || generation != _generation) return;
+    _generation++;
+    _document?.dispose();
+    _document = null;
+    _detachBrowser();
     widget.onFailure(message);
   }
 
-  String get _documentIdentity =>
-      '${_documentFile?.path ?? ''}#$_documentRevision';
-
   @override
   Widget build(BuildContext context) {
-    final documentFile = _documentFile;
-    if (_isPreparing || documentFile == null) {
+    final documentIdentity = _document;
+    if (_isPreparing || documentIdentity == null) {
       return ColoredBox(
         color: _color(widget.backgroundColor, const Color(0xFF292832)),
         child: const Center(child: CircularProgressIndicator()),
@@ -999,10 +1105,9 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
     // A revision query gives each settings reload a new platform-view identity
     // while the physical chapter remains at its canonical EPUB-relative path.
     final documentUri = _bundle!.documentUri(
-      documentFile,
-      revision: _documentRevision,
+      documentIdentity.file,
+      revision: documentIdentity.revision,
     );
-    final documentIdentity = _documentIdentity;
     return Stack(
       children: [
         ColoredBox(
@@ -1019,9 +1124,10 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
                   ? LinuxReaderView(
                       key: ValueKey(documentUri.toString()),
                       uri: documentUri,
-                      onCreated: _attach,
+                      onCreated: (browser) =>
+                          _attach(browser, documentIdentity),
                       onFailure: (message) {
-                        if (documentIdentity == _documentIdentity) {
+                        if (documentIdentity == _document) {
                           _fail(_generation, message);
                         }
                       },
@@ -1061,9 +1167,18 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
                               callback: callback,
                             ),
                           ),
+                          documentIdentity,
                         );
                       },
-                      onLoadStop: (controller, _) {
+                      onLoadStop: (controller, url) {
+                        if (documentIdentity != _document) return;
+                        final loaded = url == null
+                            ? null
+                            : Uri.tryParse(url.toString());
+                        if (loaded == null ||
+                            !_sameReaderDocument(loaded, documentUri)) {
+                          return;
+                        }
                         final browser = _webView;
                         if (browser != null) {
                           unawaited(
@@ -1073,7 +1188,7 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
                       },
                       onReceivedError: (_, request, error) {
                         if (request.isForMainFrame != false &&
-                            documentIdentity == _documentIdentity) {
+                            documentIdentity == _document) {
                           _fail(
                             _generation,
                             'WebView error: ${error.description}',
@@ -1082,7 +1197,7 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
                       },
                       onReceivedHttpError: (_, request, response) {
                         if (request.isForMainFrame != false &&
-                            documentIdentity == _documentIdentity) {
+                            documentIdentity == _document) {
                           _fail(
                             _generation,
                             'WebView HTTP error ${response.statusCode ?? ''}: ${response.reasonPhrase ?? ''}',
@@ -1184,26 +1299,39 @@ class _EpubRenderBundle {
   String? relativeUrlFor(EpubResource resource) =>
       _resourceUrls[_resourceKey(resource)];
 
-  /// Document-relative URL of the selected imported font, if any.
-  String? customFontUrl;
-  String? _customFontKey;
+  final _fontUrls = <String, Future<String?>>{};
 
   /// Copies the selected imported font into the session so the WebView can
-  /// load it through the same file/loopback origin as the book itself.
-  Future<void> prepareCustomFont(String? key, String? chapterHref) async {
-    if (key == _customFontKey) return;
-    _customFontKey = key;
-    customFontUrl = null;
+  /// load it through the same origin. Concurrent settings changes share the
+  /// copy but each document uses the URL of its own selected font.
+  Future<String?> prepareCustomFont(String? key, String? chapterHref) async {
+    if (key == null) return null;
+    final loading = _fontUrls.putIfAbsent(
+      key,
+      () => _copyFont(key, chapterHref),
+    );
+    String? url;
+    try {
+      url = await loading;
+      return url;
+    } finally {
+      if (url == null && identical(_fontUrls[key], loading)) {
+        _fontUrls.remove(key);
+      }
+    }
+  }
+
+  Future<String?> _copyFont(String key, String? chapterHref) async {
     final source = await novelCustomFontFile(key);
-    if (source == null) return;
+    if (source == null) return null;
     final extension = p.extension(source.path).toLowerCase();
     final relative =
         'mangatan-fonts/${novelCustomFontFamilyName(p.basename(source.path))}'
         '$extension';
     final target = File(p.joinAll([root.path, ...relative.split('/')]));
     await target.parent.create(recursive: true);
-    if (!await target.exists()) await source.copy(target.path);
-    customFontUrl = _relativeUrl(relative, chapterHref);
+    await source.copy(target.path);
+    return _relativeUrl(relative, chapterHref);
   }
 
   Uri documentUri(File document, {required int revision}) {
@@ -1305,6 +1433,9 @@ String buildTtsuEpubDocument({
     }
   }
   _markFullPageMediaCandidates(document);
+  if (layout.isVerticalWriting) {
+    _orientVerticalPunctuation(document.body);
+  }
 
   final content = document.body?.innerHtml ?? html;
   final links = _preservedStylesheetLinks(
@@ -1329,7 +1460,10 @@ String buildTtsuEpubDocument({
   final safeParagraphSpacing = paragraphSpacing
       .clamp(0.0, 2.0)
       .toStringAsFixed(2);
-  final documentHref = _safeArchivePath(chapterHref ?? '') ?? 'reader.xhtml';
+  final documentHref = (_safeArchivePath(chapterHref ?? '') ?? 'reader.xhtml')
+      .split('/')
+      .map(Uri.encodeComponent)
+      .join('/');
   final layoutValue = layout.documentValue;
   final pageMode = layout.isPaged;
   final verticalWriting = layout.isVerticalWriting;
@@ -1568,6 +1702,10 @@ String buildTtsuEpubDocument({
       column-width: auto !important;
       column-gap: normal !important;
     }
+    #reader-content .mangatan-vertical-punctuation {
+      -webkit-text-orientation: sideways !important;
+      text-orientation: sideways !important;
+    }
     html[data-mangatan-reader-layout="horizontal-scroll"] .mangatan-logical-target {
       min-height: 100vh;
     }
@@ -1618,8 +1756,11 @@ String buildTtsuEpubDocument({
       const lookupTrigger = $lookupTriggerValue;
       const additionalLeftClick = $additionalLeftClickValue;
       const lookupOnHover = $lookupOnHoverValue;
+      // WebKit reports a synthesized tap click as a mouse click. Remember
+      // the original pointer so desktop trigger settings do not block taps.
+      let tapOrigin = false;
       const leftClickLookupEnabled = (event) =>
-        event.pointerType === 'touch' || event.pointerType === 'pen' ||
+        tapOrigin || event.pointerType === 'touch' || event.pointerType === 'pen' ||
         lookupTrigger === 'leftClick' ||
         (additionalLeftClick &&
           (!event.pointerType || event.pointerType === 'mouse'));
@@ -1627,6 +1768,7 @@ String buildTtsuEpubDocument({
       const action = document.getElementById('dictionary-action');
       let progressFrame = 0;
       let resizeTimer = 0;
+      let settledFraction = initialProgress;
       let visibleMediaPage = null;
       let selected = null;
       let ready = false;
@@ -1765,11 +1907,14 @@ String buildTtsuEpubDocument({
               : NodeFilter.FILTER_REJECT,
           },
         );
-        while (textWalker.nextNode()) {
-          const range = document.createRange();
-          range.selectNodeContents(textWalker.currentNode);
+        // Start at the end so a normal last page settles in a single range.
+        const range = document.createRange();
+        for (let node = textWalker.lastChild(); node; node = textWalker.previousNode()) {
+          range.selectNodeContents(node);
           for (const rect of range.getClientRects()) includeRect(rect);
-          range.detach?.();
+          if (lastEnd > context.max && alignToPage(context, lastEnd - 1) === context.max) {
+            return context.max;
+          }
         }
         for (const element of content.querySelectorAll(
           'img, svg, video, canvas, table, hr',
@@ -1816,22 +1961,58 @@ String buildTtsuEpubDocument({
         }
         return rect.left + context.offset;
       };
-      const epubSections = () => Array.from(
+      // The chapter DOM is fixed for the lifetime of a reader document.
+      // Keep its section lists out of the per-frame scroll path.
+      const epubSections = Array.from(
         content.querySelectorAll('section[data-mangatan-chapter-index]'),
       );
-      const allEpubSections = () => Array.from(
+      const allEpubSections = Array.from(
         content.querySelectorAll('section[data-mangatan-spine-index]'),
       );
-      const navigationSections = () => Array.from(
+      const navigationSections = Array.from(
         content.querySelectorAll(
           'section[data-mangatan-navigation="true"]',
         ),
       );
-      const logicalSections = () => Array.from(
+      const logicalSections = Array.from(
         content.querySelectorAll('article[data-mangatan-navigation-spine]'),
       );
+      const sectionMarkers = new Map();
+      for (const article of logicalSections) {
+        const first = article.querySelector('section[data-mangatan-spine-index]');
+        const marker = article.querySelector('.mangatan-logical-marker');
+        if (first && marker) sectionMarkers.set(first, marker);
+      }
+      // Navigation lands on the article marker, before the chapter rule.
+      // A paged viewport also stops before its padding. Use that same start
+      // when saving progress or looking for the next chapter.
+      const chapterStart = (section, context) => {
+        if (section === allEpubSections[0]) return 0;
+        const marker = sectionMarkers.get(section) || section;
+        const start = sectionStart(marker, context);
+        return pageMode ? alignToPage(context, start) : start;
+      };
+      const countBefore = (items, before) => {
+        let low = 0, high = items.length;
+        while (low < high) {
+          const mid = Math.floor((low + high) / 2);
+          if (before(items[mid])) low = mid + 1;
+          else high = mid;
+        }
+        return low;
+      };
+      const currentSectionIndex = (sections, context) => Math.max(0,
+        countBefore(sections, section => chapterStart(section, context) <= context.offset + 1) - 1,
+      );
+      const chapterBounds = (index, context) => {
+        const start = chapterStart(epubSections[index], context);
+        const end = index + 1 < epubSections.length
+          ? chapterStart(epubSections[index + 1], context)
+          : Math.max(start + 1, context.max + context.pageSize);
+        return { start, end };
+      };
       const clearLogicalTarget = () => {
-        for (const section of logicalSections()) {
+        for (const section of logicalSections) {
           section.classList.remove('mangatan-logical-target');
         }
       };
@@ -1850,29 +2031,43 @@ String buildTtsuEpubDocument({
             : NodeFilter.FILTER_ACCEPT,
         },
       );
+      // Measure the active chapter once per layout. Store text ends relative
+      // to the section so a scroll needs only its current rectangle. Reading
+      // order and physical order can differ around floats and ruby.
+      let measuredChapter = null;
       const chimahonContinuousProgress = (section) => {
+        const bounds = section.getBoundingClientRect();
+        if (measuredChapter?.section !== section ||
+            measuredChapter.width !== bounds.width ||
+            measuredChapter.height !== bounds.height) {
+          measuredChapter = measureChapter(section, bounds);
+        }
+        const { ends, total } = measuredChapter;
+        const edge = verticalWriting ? bounds.right - window.innerWidth : -bounds.top;
+        const count = countBefore(ends, run => run.end < edge);
+        const explored = count ? ends[count - 1].cumulative : 0;
+        return { explored, progress: total > 0 ? explored / total : 0 };
+      };
+      const measureChapter = (section, bounds) => {
         const walker = chimahonTextWalker(section);
-        let total = 0;
-        let explored = 0;
+        const range = document.createRange();
+        const ends = [];
         let node;
         while ((node = walker.nextNode())) {
           const length = chimahonCountChars(node.textContent);
-          total += length;
           if (!length) continue;
-          const range = document.createRange();
           range.selectNodeContents(node);
           const rect = range.getBoundingClientRect();
-          range.detach?.();
-          if (verticalWriting
-              ? rect.left > window.innerWidth
-              : rect.bottom < 0) {
-            explored += length;
-          }
+          const end = verticalWriting ? bounds.right - rect.left : rect.bottom - bounds.top;
+          ends.push({ end, length });
         }
-        return {
-          explored,
-          progress: total > 0 ? explored / total : 0,
-        };
+        ends.sort((a, b) => a.end - b.end);
+        let total = 0;
+        for (const run of ends) {
+          total += run.length;
+          run.cumulative = total;
+        }
+        return { section, width: bounds.width, height: bounds.height, ends, total };
       };
       const jumpToChimahonProgress = (section, progress) => {
         const p = Math.max(0, Math.min(1, Number(progress) || 0));
@@ -1906,8 +2101,8 @@ String buildTtsuEpubDocument({
       };
       const locationMetrics = () => {
         const context = readerLocationContext();
-        const sections = epubSections();
-        const allSections = allEpubSections();
+        const sections = epubSections;
+        const allSections = allEpubSections;
         if (!sections.length) {
           return {
             chapterIndex: 0,
@@ -1916,17 +2111,9 @@ String buildTtsuEpubDocument({
             spineIndex: 0,
           };
         }
-        const starts = sections.map((section) => sectionStart(section, context));
-        let index = 0;
-        for (let i = 0; i < starts.length; i += 1) {
-          if (starts[i] <= context.offset + 1) index = i;
-          else break;
-        }
+        const index = currentSectionIndex(sections, context);
         const section = sections[index];
-        const start = starts[index];
-        const end = index + 1 < starts.length
-          ? starts[index + 1]
-          : Math.max(start + 1, context.max + context.pageSize);
+        const { start, end } = chapterBounds(index, context);
         const geometricProgress = Math.max(
           0,
           Math.min(1, (context.offset - start) / Math.max(1, end - start)),
@@ -1941,14 +2128,7 @@ String buildTtsuEpubDocument({
         const characterLength = Number(
           section.dataset.mangatanCharacterCount || 0,
         );
-        let physicalSection = allSections[0] || section;
-        for (const candidate of allSections) {
-          if (sectionStart(candidate, context) <= context.offset + 1) {
-            physicalSection = candidate;
-          } else {
-            break;
-          }
-        }
+        const physicalSection = allSections[currentSectionIndex(allSections, context)] || section;
         return {
           chapterIndex: Number(section.dataset.mangatanChapterIndex || index),
           chapterProgress,
@@ -1971,14 +2151,17 @@ String buildTtsuEpubDocument({
       };
       const report = () => {
         progressFrame = 0;
+        if (!ready || resizeTimer) return;
         // A resize reflows the columns before the event fires. Remember which
         // full-page image was visible while the layout was still stable.
-        if (pageMode && !resizeTimer) {
+        if (pageMode) {
           visibleMediaPage = document.elementFromPoint(
             window.innerWidth / 2, window.innerHeight / 2,
           )?.closest('.mangatan-full-page-media');
         }
-        call('readerProgress', metrics());
+        const current = metrics();
+        settledFraction = current.max > 0 ? current.offset / current.max : 0;
+        call('readerProgress', current);
       };
       const queueReport = () => { if (!progressFrame) progressFrame = requestAnimationFrame(report); };
       const fraction = () => calculateProgress();
@@ -2014,18 +2197,16 @@ String buildTtsuEpubDocument({
           queueReport();
           return;
         }
-        if (progress >= .99) {
-          const target = setPageOffset(context, context.max);
-          requestAnimationFrame(() => setPageOffset(pageContext(), target));
-          queueReport();
-          return;
-        }
         const target = setPageOffset(
           context,
-          alignToPage(context, progress * context.max),
+          progress >= 1 ? context.max : alignToPage(context, progress * context.max),
         );
-        requestAnimationFrame(() => setPageOffset(pageContext(), target));
-        requestAnimationFrame(() => requestAnimationFrame(queueReport));
+        // Finish the settling pass before applying a more precise bookmark
+        // or passage. A deferred write would undo that position.
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        const settled = pageContext();
+        if (Math.abs(settled.offset - target) < 1) setPageOffset(settled, target);
+        queueReport();
       };
       const jumpToFraction = (value) => restoreProgress(value);
       const jumpToAbsolute = (value) => {
@@ -2041,7 +2222,7 @@ String buildTtsuEpubDocument({
       const jumpToBookmark = (chapterIndex, progress, clearIsolation = true) => {
         if (clearIsolation) clearLogicalTarget();
         const context = readerLocationContext();
-        const sections = epubSections();
+        const sections = epubSections;
         if (!sections.length) return false;
         const index = Math.max(
           0,
@@ -2050,29 +2231,20 @@ String buildTtsuEpubDocument({
         if (!pageMode) {
           return jumpToChimahonProgress(sections[index], progress);
         }
-        const starts = sections.map((section) => sectionStart(section, context));
-        const start = starts[index] || 0;
-        const end = index + 1 < starts.length
-          ? starts[index + 1]
-          : Math.max(start + 1, context.max + context.pageSize);
+        const { start, end } = chapterBounds(index, context);
         jumpToAbsolute(start + Math.max(0, Math.min(1, Number(progress) || 0)) * (end - start));
         return true;
       };
       const jumpToAdjacentChapter = (direction) => {
         const context = readerLocationContext();
-        const sections = navigationSections();
+        const sections = navigationSections;
         if (!sections.length) return false;
-        const starts = sections.map((section) => sectionStart(section, context));
         const sign = Math.sign(Number(direction) || 0);
-        let target = -1;
-        if (sign > 0) {
-          target = starts.findIndex((start) => start > context.offset + 1);
-        } else if (sign < 0) {
-          for (let i = starts.length - 1; i >= 0; i -= 1) {
-            if (starts[i] < context.offset - 1) { target = i; break; }
-          }
-        }
-        if (target < 0) return false;
+        if (!sign) return false;
+        const target = sign > 0
+          ? countBefore(sections, section => chapterStart(section, context) <= context.offset + 1)
+          : countBefore(sections, section => chapterStart(section, context) < context.offset - 1) - 1;
+        if (target < 0 || target >= sections.length) return false;
         const spineIndex = Number(
           sections[target].dataset.mangatanSpineIndex || 0,
         );
@@ -2113,7 +2285,7 @@ String buildTtsuEpubDocument({
         const physical = content.querySelector(
           'section[data-mangatan-spine-index="' + wanted + '"]',
         );
-        const target = logicalSections().find(
+        const target = logicalSections.find(
           (section) => Number(section.dataset.mangatanNavigationSpine) === wanted,
         ) || physical?.closest('.mangatan-logical-section');
         if (!target) return false;
@@ -2122,24 +2294,19 @@ String buildTtsuEpubDocument({
           target.classList.add('mangatan-logical-target');
         }
         await (document.fonts?.ready || Promise.resolve());
+        const first = target.querySelector('section[data-mangatan-spine-index]');
         const place = () => {
           const context = readerLocationContext();
-          const marker = target.querySelector('.mangatan-logical-marker') || target;
-          const absolute = sectionStart(marker, context);
-          if (pageMode) {
-            setPageOffset(context, alignToPage(context, absolute));
-          } else {
-            setPageOffset(context, absolute);
-          }
+          setPageOffset(context, chapterStart(first || target, context));
         };
         place();
-        requestAnimationFrame(() => {
+        // Wait for both settling passes. Otherwise a subsequent preview
+        // bookmark is overwritten by the pending jumps to the chapter top.
+        for (let pass = 0; pass < 2; pass++) {
+          await new Promise(resolve => requestAnimationFrame(resolve));
           place();
-          requestAnimationFrame(() => {
-            place();
-            queueReport();
-          });
-        });
+        }
+        queueReport();
         return true;
       };
       const restorePreviewPosition = async (
@@ -2151,7 +2318,7 @@ String buildTtsuEpubDocument({
         return jumpToBookmark(chapterIndex, chapterProgress, false);
       };
       const scrollByPixels = (value) => {
-        const before = pageMode ? pageContext().offset : metrics().offset;
+        const before = readerLocationContext().offset;
         const after = setOffset(before + (Number(value) || 0), 'auto');
         queueReport();
         return Math.abs(after - before) > 1;
@@ -2159,12 +2326,12 @@ String buildTtsuEpubDocument({
       const scrollPage = (direction) => {
         clearLookup();
         if (!pageMode) {
-          const before = metrics().offset;
+          const before = readerLocationContext().offset;
           const viewport = continuousVertical
             ? window.innerWidth
             : window.innerHeight;
           setOffset(before + (Number(direction) || 0) * viewport * .88);
-          const moved = Math.abs(metrics().offset - before) > 1;
+          const moved = Math.abs(readerLocationContext().offset - before) > 1;
           queueReport();
           return moved;
         }
@@ -2289,7 +2456,8 @@ String buildTtsuEpubDocument({
       };
       const prefetchAt = (x, y) => {
         const hit = characterAt(x, y);
-        if (!hit) return;
+        if (!hit || (activeLookup?.originNode === hit.node &&
+            activeLookup.originOffset === hit.offset)) return;
         const text = scanLookup(hit.node, hit.offset).text;
         if (!text || text === lastPrefetchedText) return;
         lastPrefetchedText = text;
@@ -2388,9 +2556,11 @@ String buildTtsuEpubDocument({
       const clearSelection = () => clearLookup();
       const triggerLookupAt = (x, y, hit = null, hover = false) => {
         if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+        clearTimeout(prefetchTimer);
         hideAction();
         const lookup = lookupAt(x, y, hit);
         if (!lookup) { clearLookup(); return false; }
+        lastPrefetchedText = '';
         if (hover) lookup.hover = true;
         call('readerDictionary', lookup);
         return true;
@@ -2446,7 +2616,6 @@ String buildTtsuEpubDocument({
         // pointer underneath it.
         if (popupHovered) return;
         clearTimeout(prefetchTimer);
-        prefetchTimer = setTimeout(() => prefetchAt(x, y), 70);
         if (lookupOnHover) {
           triggerHoverLookupAt(x, y);
           return;
@@ -2456,6 +2625,8 @@ String buildTtsuEpubDocument({
         const middleScan = lookupTrigger === 'middleClick' && middleLookupActive;
         if (shiftScan || middleScan) {
           triggerHeldLookupAt(x, y);
+        } else {
+          prefetchTimer = setTimeout(() => prefetchAt(x, y), 70);
         }
       };
       // macOS WKWebView only delivers mouse moves after it becomes first
@@ -2643,6 +2814,7 @@ String buildTtsuEpubDocument({
       scrollElement().addEventListener('scroll', queueReport, { passive: true });
       let resizedBeforeReady = false;
       window.addEventListener('resize', () => {
+        measuredChapter = null;
         // Before the book is ready its position is still being restored:
         // the fraction read here would be the unrestored top, and restoring
         // it later would undo the restore. Opening places the book again
@@ -2651,12 +2823,14 @@ String buildTtsuEpubDocument({
           resizedBeforeReady = true;
           return;
         }
-        const savedFraction = fraction();
+        // The resize event runs after reflow. Retain the last stable fraction
+        // and remeasure every document, including text-only chapters.
+        const savedFraction = settledFraction;
         clearTimeout(resizeTimer);
         resizeTimer = setTimeout(() => {
           resizeTimer = 0;
+          measuredPageMax = measureLastContentPage();
           if (visibleMediaPage?.isConnected) {
-            measuredPageMax = measureLastContentPage();
             // After shrinking, the old scroll offset can exceed the new
             // last page. Use the actual offset to locate the image.
             jumpToAbsolute(sectionStart(visibleMediaPage, rawPageContext()));
@@ -2678,6 +2852,8 @@ String buildTtsuEpubDocument({
           const anchor = selection?.rangeCount ? selectionAnchor(selection.getRangeAt(0), selected.text) : null;
           call('readerHighlight', {text: selected.text, anchor});
         } else {
+          clearTimeout(prefetchTimer);
+          lastPrefetchedText = '';
           call('readerDictionary', selected);
         }
         window.getSelection()?.removeAllRanges();
@@ -2688,6 +2864,7 @@ String buildTtsuEpubDocument({
         handlePointerAt(event.clientX, event.clientY, event.shiftKey);
       }, { passive: true });
       document.addEventListener('pointerdown', (event) => {
+        tapOrigin = event.pointerType === 'touch' || event.pointerType === 'pen';
         if (event.button === 3) {
           event.preventDefault();
           event.stopPropagation();
@@ -2705,7 +2882,10 @@ String buildTtsuEpubDocument({
         if (!event.pointerType || event.pointerType === 'mouse') {
           lastPointerX = event.clientX; lastPointerY = event.clientY;
         }
-        prefetchAt(event.clientX, event.clientY);
+        if (leftClickLookupEnabled(event) && event.button === 0 &&
+            !action.contains(event.target)) {
+          prefetchAt(event.clientX, event.clientY);
+        }
       }, { passive: false });
       document.addEventListener('pointerup', (event) => {
         if (lookupTrigger !== 'middleClick' || !middleLookupActive) return;
@@ -2715,6 +2895,7 @@ String buildTtsuEpubDocument({
         lastHeldLookupKey = null;
       });
       document.addEventListener('pointercancel', () => {
+        tapOrigin = false;
         middleLookupActive = false;
         lastHeldLookupKey = null;
       });
@@ -2729,7 +2910,7 @@ String buildTtsuEpubDocument({
         event.stopPropagation();
         middleLookupActive = false;
       }, true);
-      document.addEventListener('click', (event) => {
+      const handleReaderClick = (event) => {
         if (action.contains(event.target)) return;
         const selection = window.getSelection(); if (selectionText(selection)) return;
         const link = event.target.closest?.('a[href]');
@@ -2737,7 +2918,7 @@ String buildTtsuEpubDocument({
         const image = event.target.closest?.('img[data-novel-image]');
         if (image) { clearLookup(); call('readerIllustration', image.dataset.novelImage || image.getAttribute('src')); return; }
         const hadActiveLookup = activeLookup != null;
-        if (lookupOnHover && (!event.pointerType || event.pointerType === 'mouse')) {
+        if (!tapOrigin && lookupOnHover && (!event.pointerType || event.pointerType === 'mouse')) {
           // Hovering already opened the word under the pointer; a click
           // closes it or falls through to the reader's tap zones.
           if (hadActiveLookup) {
@@ -2761,6 +2942,13 @@ String buildTtsuEpubDocument({
         }
         clearLookup();
         call('readerTap', { x: event.clientX, y: event.clientY, width: window.innerWidth, height: window.innerHeight, tapZones });
+      };
+      // WebKit only synthesizes clicks for a tap on plain text when an
+      // element in its ancestor chain handles clicks. Keep margin taps too.
+      content.addEventListener('click', handleReaderClick);
+      document.addEventListener('click', (event) => {
+        if (!content.contains(event.target)) handleReaderClick(event);
+        tapOrigin = false;
       });
       // A short one-finger swipe turns exactly one page. Leave continuous
       // scrolling and long-press selection to the platform.
@@ -2790,7 +2978,7 @@ String buildTtsuEpubDocument({
           if (event.cancelable) event.preventDefault();
           const direction = Math.sign(Math.abs(dx)>Math.abs(dy) ? (verticalWriting ? dx : -dx) : -dy);
           if (activeLookup) dismissReaderDictionary();
-          if (!scrollPage(direction) && !epubSections().length) call('readerChapter', direction);
+          if (!scrollPage(direction) && !epubSections.length) call('readerChapter', direction);
         }, {passive:false});
       }
       let pageSnapTimer = 0;
@@ -3035,6 +3223,51 @@ String buildTtsuEpubDocument({
   </script>
 </body>
 </html>''';
+}
+
+// Mixed orientation needs vertical alternates in the chosen font. Without
+// them some WebViews leave corner quotes and dashes horizontal. Ask the
+// engine to turn just those runs from their horizontal glyphs, including
+// when the font also has vertical forms. Keep the original text for native
+// selection, dictionary searches, speech and UTF-16 bookmark offsets.
+final _verticalPunctuation = RegExp(r'[「」『』〈〉《》【】〔〕〖〗〘〙〚〛（）［］｛｝―—…‥]+');
+
+void _orientVerticalPunctuation(dom.Element? parent) {
+  if (parent == null) return;
+  final children = parent.nodes;
+  for (var i = children.length - 1; i >= 0; i--) {
+    final node = children[i];
+    if (node is dom.Element) {
+      if (!const {
+        'svg',
+        'math',
+        'textarea',
+        'template',
+      }.contains(node.localName)) {
+        _orientVerticalPunctuation(node);
+      }
+      continue;
+    }
+    if (node is! dom.Text) continue;
+    final text = node.data;
+    var offset = 0;
+    final parts = <dom.Node>[];
+    for (final match in _verticalPunctuation.allMatches(text)) {
+      if (match.start > offset) {
+        parts.add(dom.Text(text.substring(offset, match.start)));
+      }
+      parts.add(
+        dom.Element.tag('span')
+          ..classes.add('mangatan-vertical-punctuation')
+          ..text = match.group(0)!,
+      );
+      offset = match.end;
+    }
+    if (parts.isEmpty) continue;
+    if (offset < text.length) parts.add(dom.Text(text.substring(offset)));
+    node.remove();
+    children.insertAll(i, parts);
+  }
 }
 
 /// Marks structurally standalone media for size classification in the reader.
@@ -3293,12 +3526,29 @@ void _rewriteEpubResourceUrls(
   required String? chapterHref,
   required String? Function(EpubResource resource)? resourceUrlFor,
 }) {
-  for (final element in document.querySelectorAll('img, image')) {
+  final elements = document.querySelectorAll('img, image');
+  if (elements.isEmpty) return;
+  // Prefer exact paths when several chapters contain a cover.png. Retain
+  // the first basename match as a fallback for incomplete publisher paths.
+  final byPath = <String, EpubResource>{};
+  final byName = <String, EpubResource>{};
+  for (final image in images) {
+    final path = _normalizeEpubPath(image.name);
+    byPath[path] ??= image;
+    byName[p.posix.basename(path).toLowerCase()] ??= image;
+  }
+  for (final element in elements) {
+    // Pagination waits for local artwork to settle before jumping to the
+    // saved position. A lazy image on a later page may never start loading.
+    element.attributes.remove('loading');
+    if (images.isEmpty) continue;
     final attribute = _imageSourceAttribute(element);
     if (attribute == null) continue;
     final source = element.attributes[attribute];
     if (source == null || _isExternalResource(source)) continue;
-    final resource = _findImage(images, source, chapterHref: chapterHref);
+    final path = _resolveEpubPath(source, chapterHref);
+    final resource =
+        byPath[path] ?? byName[p.posix.basename(path).toLowerCase()];
     if (resource == null) continue;
     final url = resourceUrlFor?.call(resource);
     element.attributes[attribute] =
@@ -3349,29 +3599,13 @@ String _preservedStylesheetLinks(
   return links.join('\n  ');
 }
 
-EpubResource? _findImage(
-  List<EpubResource> images,
-  String source, {
-  String? chapterHref,
-}) {
-  final resolved = _resolveEpubPath(source, chapterHref);
-  for (final image in images) {
-    if (_normalizeEpubPath(image.name) == resolved) return image;
-  }
-  final fileName = resolved.split('/').last.toLowerCase();
-  for (final image in images) {
-    final name = _normalizeEpubPath(image.name).toLowerCase();
-    if (name.endsWith('/$fileName') || name == fileName) return image;
-  }
-  return null;
-}
-
 String _resolveEpubPath(String source, String? chapterHref) {
   final clean = _normalizeEpubPath(source);
-  if (chapterHref == null || chapterHref.isEmpty || clean.startsWith('/')) {
+  final chapter = _safeArchivePath(chapterHref ?? '');
+  if (chapter == null || clean.startsWith('/')) {
     return clean.replaceFirst(RegExp(r'^/+'), '');
   }
-  return _normalizeEpubPath(p.posix.join(p.posix.dirname(chapterHref), clean));
+  return p.posix.normalize(p.posix.join(p.posix.dirname(chapter), clean));
 }
 
 String _normalizeEpubPath(String value) {
@@ -3381,18 +3615,30 @@ String _normalizeEpubPath(String value) {
       .split('?')
       .first
       .replaceAll('\\', '/');
-  try {
-    final decoded = Uri.decodeComponent(beforeFragment);
-    return p.posix.normalize(decoded).replaceFirst(RegExp(r'^\./'), '');
-  } catch (_) {
-    return p.posix.normalize(beforeFragment).replaceFirst(RegExp(r'^\./'), '');
-  }
+  // EPUB paths often mix literal Japanese characters with URL escapes.
+  // Uri.decodeComponent rejects a whole string containing non-ASCII text.
+  final decoded = beforeFragment.replaceAllMapped(_encodedEpubBytes, (match) {
+    final bytes = match[0]!;
+    try {
+      return Uri.decodeComponent(bytes);
+    } on FormatException {
+      return bytes;
+    }
+  });
+  return p.posix
+      .normalize(decoded.replaceAll('\\', '/'))
+      .replaceFirst(RegExp(r'^\./'), '');
 }
 
+final _encodedEpubBytes = RegExp(r'(?:%[0-9A-Fa-f]{2})+');
+
 String? _safeArchivePath(String value) {
-  final normalized = _normalizeEpubPath(value);
+  final normalized = _normalizeEpubPath(value).replaceFirst(RegExp(r'^/+'), '');
   if (normalized.isEmpty ||
       normalized == '.' ||
+      normalized == '..' ||
+      normalized.contains('\x00') ||
+      RegExp(r'(^|/)[a-zA-Z]:').hasMatch(normalized) ||
       normalized.startsWith('../') ||
       normalized.contains('/../')) {
     return null;
@@ -3401,7 +3647,7 @@ String? _safeArchivePath(String value) {
 }
 
 String _relativeUrl(String target, String? from) {
-  final base = from == null || from.isEmpty ? '.' : p.posix.dirname(from);
+  final base = p.posix.dirname(_safeArchivePath(from ?? '') ?? 'reader.xhtml');
   final relative = p.posix.relative(target, from: base);
   return relative.split('/').map(Uri.encodeComponent).join('/');
 }

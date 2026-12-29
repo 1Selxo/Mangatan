@@ -1,14 +1,41 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:html/parser.dart' as html_parser;
 import 'package:mangayomi/modules/widgets/reader_browser.dart';
+import 'package:mangayomi/modules/novel/utils/novel_custom_fonts.dart';
+import 'package:mangayomi/modules/novel/utils/novel_text.dart';
 import 'package:mangayomi/modules/novel/widgets/ttsu_epub_reader.dart';
 import 'package:mangayomi/services/mining/mining_preferences.dart';
 import 'package:mangayomi/services/get_html_content.dart';
 import 'package:mangayomi/src/rust/api/epub.dart';
 
 void main() {
+  testWidgets('reader timeout covers missing platform callbacks', (
+    tester,
+  ) async {
+    final failures = <int>[];
+    EpubDocumentLoad load(int revision) => EpubDocumentLoad(
+      File('chapter-$revision.html'),
+      revision,
+      () => failures.add(revision),
+    );
+    final replaced = load(1);
+    final ready = load(2);
+    final stuck = load(3);
+    await tester.pump(const Duration(seconds: 19));
+    expect(failures, isEmpty);
+    replaced.dispose();
+    ready.markReady();
+    await tester.pump(const Duration(seconds: 2));
+    expect(failures, [3]);
+    expect(ready.isReady, isTrue);
+    expect(stuck.isReady, isFalse);
+    ready.dispose();
+    stuck.dispose();
+  });
+
   test(
     'reader captures the first visible line before changing layout',
     () async {
@@ -24,11 +51,63 @@ void main() {
       // An illustration without any visible text falls back to scroll progress.
       response = 'null';
       expect(await controller.visiblePassage(), isNull);
+      response = 'undefined';
+      expect(await controller.visiblePassage(), isNull);
+      response = '[5,-1]';
+      expect(await controller.visiblePassage(), isNull);
       controller.detach(browser);
     },
   );
 
   for (final layout in EpubReadingLayout.values) {
+    test('Japanese punctuation in ${layout.label} keeps the text intact', () {
+      const source =
+          '<p>「𠮷<ruby>先生<rt>せんせい</rt></ruby>」と'
+          '<a href="#note" title="「引用」">『本』</a>――…（完）</p>'
+          '<p>上―下—左【右】ー</p>'
+          '<svg><text>「図」</text></svg>';
+      final html = buildTtsuEpubDocument(
+        html: source,
+        title: '「題」',
+        backgroundColor: '#292832',
+        textColor: '#ffffff',
+        fontSize: 24,
+        lineHeight: 1.6,
+        padding: 4,
+        textAlign: 'left',
+        initialProgress: 0,
+        tapToScroll: true,
+        layout: layout,
+      );
+      final content = html_parser.parse(html).querySelector('#reader-content')!;
+      final punctuation = content
+          .querySelectorAll('.mangatan-vertical-punctuation')
+          .map((node) => node.text);
+      if (layout.isVerticalWriting) {
+        expect(punctuation, [
+          '「',
+          '」',
+          '『',
+          '』',
+          '――…（',
+          '）',
+          '―',
+          '—',
+          '【',
+          '】',
+        ]);
+        expect(html, contains('text-orientation: sideways !important'));
+      } else {
+        expect(punctuation, isEmpty);
+      }
+      expect(content.querySelector('a')!.attributes['title'], '「引用」');
+      expect(content.querySelector('svg span'), isNull);
+      expect(content.querySelector('rt')!.text, 'せんせい');
+      final text = NovelText(content.innerHtml);
+      expect(text.paragraphs, NovelText(source).paragraphs);
+      expect(text.find('先生」と『本』'), [(paragraph: 0, start: 3, end: 10)]);
+    });
+
     test(
       'extension and downloaded chapters use the shared ${layout.label} surface',
       () {
@@ -79,6 +158,16 @@ void main() {
           contains('showPassage(paragraph, offset, offset + 1, false, true)'),
         );
         expect(html, contains("event.pointerType === 'touch'"));
+        expect(
+          html,
+          contains("content.addEventListener('click', handleReaderClick)"),
+        );
+        expect(
+          html,
+          contains(
+            'if (!content.contains(event.target)) handleReaderClick(event)',
+          ),
+        );
       },
     );
   }
@@ -138,6 +227,15 @@ void main() {
     expect(document, contains('break-after: column'));
     expect(document, contains('min-height: 100vh'));
     expect(document, contains('metrics,'));
+  });
+
+  test('imported Japanese fonts get distinct, stable CSS and file names', () {
+    final first = novelCustomFontFamilyName('明朝.ttf');
+    final second = novelCustomFontFamilyName('楷書.ttf');
+    expect(first, isNot(second));
+    expect(first, novelCustomFontFamilyName('明朝.ttf'));
+    expect(first, matches(RegExp(r'^[A-Za-z_][A-Za-z0-9_]+$')));
+    expect(novelCustomFontFamilyName('${'長' * 255}.ttf').length, lessThan(128));
   });
 
   test('puts an imported font first and keeps the Japanese fallbacks', () {
@@ -339,6 +437,82 @@ void main() {
     );
 
     expect(document, contains('xlink:href="data:image/png;base64,'));
+  });
+
+  test(
+    'resolves duplicate image names by chapter and preserves URL characters',
+    () {
+      final images = [
+        EpubResource(name: 'a/cover.png', content: Uint8List.fromList([1])),
+        EpubResource(name: 'b/cover.png', content: Uint8List.fromList([2])),
+        EpubResource(name: 'b/a%23b.png', content: Uint8List.fromList([3])),
+      ];
+      final output = buildTtsuEpubDocument(
+        html:
+            '<p><img loading="lazy" src="cover.png?size=100"><img src="../a/cover.png">'
+            '<img src="a%23b.png"><img src="unknown/COVER.PNG"></p>',
+        book: EpubNovel(
+          name: 'fixture',
+          chapters: const [],
+          images: images,
+          stylesheets: const [],
+        ),
+        title: 'fixture',
+        backgroundColor: '#101010',
+        textColor: '#f0f0f0',
+        fontSize: 18,
+        lineHeight: 1.8,
+        padding: 4,
+        textAlign: 'left',
+        initialProgress: 0,
+        tapToScroll: false,
+        chapterHref: 'b/chapter.xhtml',
+        resourceUrlFor: (image) => 'resolved/${image.content.single}',
+      );
+      final content = html_parser
+          .parse(output)
+          .querySelector('#reader-content')!;
+      expect(content.querySelector('img[loading="lazy"]'), isNull);
+      expect(content.querySelectorAll('img').map((e) => e.attributes['src']), [
+        'resolved/2',
+        'resolved/1',
+        'resolved/3',
+        'resolved/1',
+      ]);
+    },
+  );
+
+  test('document revision stays beside the encoded EPUB chapter', () {
+    String render(String href) => buildTtsuEpubDocument(
+      html: '<p>本文</p>',
+      book: book,
+      title: 'fixture',
+      backgroundColor: '#101010',
+      textColor: '#f0f0f0',
+      fontSize: 18,
+      lineHeight: 1.8,
+      padding: 4,
+      textAlign: 'left',
+      initialProgress: 0,
+      tapToScroll: false,
+      chapterHref: href,
+    );
+    final output = render('本/part%20%231%22/chapter.xhtml');
+    expect(
+      renderedEpubDocumentHref(output, 8),
+      '本/part #1"/.mangatan-reader-8.html',
+    );
+    for (final invalid in [
+      '..',
+      '../outside/chapter.xhtml',
+      '..%5Coutside/chapter.xhtml',
+      'C:/outside/chapter.xhtml',
+    ]) {
+      expect(
+        renderedEpubDocumentHref(render(invalid), 2),
+        '.mangatan-reader-2.html',
+      );
+    }
   });
 
   test('fits standalone SVG covers without changing inline artwork', () {

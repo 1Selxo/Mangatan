@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
@@ -31,9 +33,10 @@ String? novelCustomFontFileName(String? key) => isNovelCustomFontKey(key)
     : null;
 
 /// Deterministic Flutter/CSS family name for an imported file, so a renderer
-/// can reference the family before the asynchronous load has finished.
+/// can reference the family before the asynchronous load has finished. Keep
+/// distinct non-Latin names unique and the session file name bounded.
 String novelCustomFontFamilyName(String fileName) =>
-    'MangatanUserFont_${fileName.replaceAll(RegExp(r'[^A-Za-z0-9]'), '_')}';
+    'MangatanUserFont_${sha256.convert(utf8.encode(fileName))}';
 
 Future<List<NovelCustomFont>> listNovelCustomFonts() async {
   final dir = await StorageProvider().getFontsDirectory();
@@ -108,6 +111,7 @@ Future<NovelCustomFont?> importNovelCustomFont() async {
 
 Future<void> deleteNovelCustomFont(NovelCustomFont font) async {
   if (await font.file.exists()) await font.file.delete();
+  _loads.remove(font.fileName);
 }
 
 final _loads = <String, Future<String?>>{};

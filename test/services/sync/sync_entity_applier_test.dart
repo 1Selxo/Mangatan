@@ -4,17 +4,19 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:isar_community/isar.dart';
 import 'package:mangayomi/models/category.dart';
+import 'package:mangayomi/models/changed.dart';
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/history.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/models/source.dart';
+import 'package:mangayomi/models/sync_preference.dart';
 import 'package:mangayomi/models/track.dart';
 import 'package:mangayomi/models/update.dart';
 import 'package:mangayomi/repositories/db.dart';
+import 'package:mangayomi/repositories/db_write_queue.dart';
 import 'package:mangayomi/services/sync/sync_change_collector.dart';
 import 'package:mangayomi/services/sync/sync_entity_applier.dart';
-
 import 'package:mangayomi_sync/mangayomi_sync.dart';
 
 import '../../test_utils/isar_library.dart';
@@ -30,12 +32,14 @@ void main() {
   });
 
   setUp(() async {
+    dbWriteQueue.reset();
     applier = SyncEntityApplier();
     dir = await Directory.systemTemp.createTemp('sync_entities');
     isar = await Isar.open(
       [
         MangaSchema,
         CategorySchema,
+        ChangedPartSchema,
         ChapterSchema,
         TrackSchema,
         HistorySchema,
@@ -420,6 +424,37 @@ void main() {
         'manga': [title(10)],
       });
       expect(isar.chapters.countSync(), 0);
+    },
+  );
+
+  test(
+    'incremental upload includes edits made while the host was replying',
+    () async {
+      await applier.apply({
+        'manga': [
+          title(10)..['updatedAt'] = 14,
+          title(20, link: '/edit')..['updatedAt'] = 16,
+        ],
+      });
+      void remove(int id) => isar.changedParts.putSync(
+        ChangedPart(
+          actionType: ActionType.removeItem,
+          clientId: id,
+          isarId: id,
+          clientDate: 12,
+          data: '{}',
+        ),
+      );
+      isar.writeTxnSync(() => remove(101));
+
+      final snapshot = ChangedRows.collect(
+        SyncPreference(since: 30, lastSync: 15),
+      );
+      expect(snapshot.manga.single['clientId'], 20);
+      expect(snapshot.deleted?['manga'], [101]);
+      isar.writeTxnSync(() => remove(102));
+      await snapshot.clearUploaded();
+      expect(isar.changedParts.where().findAllSync().single.clientId, 102);
     },
   );
 }

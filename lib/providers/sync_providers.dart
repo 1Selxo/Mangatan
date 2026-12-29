@@ -302,8 +302,17 @@ class Synching extends _$Synching {
         return value;
       });
 
-  Future<void> setSince(int timestamp) async {
-    await _updateCurrentPreference((current) => current.since = timestamp);
+  /// Keep the remote change cursor and the local snapshot time in one
+  /// transaction. They belong to different clocks.
+  Future<void> setNativeSyncTimes({
+    required int serverTime,
+    required int localStartedAt,
+  }) async {
+    await _updateCurrentPreference((current) {
+      current
+        ..since = serverTime
+        ..lastSync = localStartedAt;
+    });
     ref.invalidateSelf();
   }
 

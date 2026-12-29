@@ -1022,7 +1022,8 @@ class SyncServer extends _$SyncServer {
     return _syncLoop(
       notifier,
       since: prefs.since ?? 0,
-      changed: ChangedRows.collect(prefs, notifier),
+      localStartedAt: DateTime.now().millisecondsSinceEpoch,
+      changed: ChangedRows.collect(prefs),
     );
   }
 
@@ -1032,6 +1033,7 @@ class SyncServer extends _$SyncServer {
   Future<bool> _syncLoop(
     Synching notifier, {
     required int since,
+    required int localStartedAt,
     ChangedRows? changed,
   }) async {
     final chunks = changed?.chunked(_maxRowsPerEntity) ?? const [];
@@ -1071,9 +1073,11 @@ class SyncServer extends _$SyncServer {
       if (chunkIndex >= chunks.length && !hasMore) {
         final syncedAt = response['syncedAt'] as int?;
         if (syncedAt != null) {
-          await notifier.setSince(syncedAt);
-          await notifier.setLastSync(DateTime.now().millisecondsSinceEpoch);
-          await changed?.clearUploaded(notifier);
+          await notifier.setNativeSyncTimes(
+            serverTime: syncedAt,
+            localStartedAt: localStartedAt,
+          );
+          await changed?.clearUploaded();
         }
         return true;
       }
@@ -1122,6 +1126,7 @@ class SyncServer extends _$SyncServer {
     return _syncLoop(
       notifier,
       since: prefs.since ?? 0,
+      localStartedAt: now,
       changed: ChangedRows.collectAll(forcedUpdatedAt: now),
     );
   }
@@ -1135,8 +1140,11 @@ class SyncServer extends _$SyncServer {
   // over just leaving them alone.
   // ------------------------------------------------------------------
 
-  Future<bool> _fullDownload(Synching notifier) =>
-      _syncLoop(notifier, since: 0);
+  Future<bool> _fullDownload(Synching notifier) => _syncLoop(
+    notifier,
+    since: 0,
+    localStartedAt: DateTime.now().millisecondsSinceEpoch,
+  );
 
   // ------------------------------------------------------------------
   // Wire transport

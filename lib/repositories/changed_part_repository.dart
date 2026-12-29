@@ -45,6 +45,20 @@ class ChangedPartRepository {
     add(action, isarId, data, writeTxn, clientId: clientId);
   }
 
+  // A restore may reuse the local ID of a deleted row. Distinguish
+  // remote identities and perform the lookup in the same transaction as
+  // the write, including for callers queued behind another deletion.
+  QueryBuilder<ChangedPart, ChangedPart, QAfterFilterCondition> _pending(
+    ActionType action,
+    int? isarId,
+    int? clientId,
+  ) {
+    final query = isar.changedParts.filter().actionTypeEqualTo(action);
+    return clientId == null
+        ? query.isarIdEqualTo(isarId).clientIdIsNull()
+        : query.clientIdEqualTo(clientId);
+  }
+
   void add(
     ActionType action,
     int? isarId,
@@ -52,30 +66,17 @@ class ChangedPartRepository {
     bool writeTxn, {
     int? clientId,
   }) {
-    final changedPart = isar.changedParts
-        .filter()
-        .actionTypeEqualTo(action)
-        .isarIdEqualTo(isarId)
-        .findFirstSync();
+    final part = ChangedPart(
+      actionType: action,
+      isarId: isarId,
+      clientId: clientId,
+      data: jsonEncode(data),
+      clientDate: DateTime.now().millisecondsSinceEpoch,
+    );
     void putChangedPart() {
-      if (changedPart != null) {
-        isar.changedParts.putSync(
-          changedPart
-            ..clientId = clientId ?? changedPart.clientId
-            ..data = jsonEncode(data)
-            ..clientDate = DateTime.now().millisecondsSinceEpoch,
-        );
-      } else {
-        isar.changedParts.putSync(
-          ChangedPart(
-            actionType: action,
-            isarId: isarId,
-            clientId: clientId,
-            data: jsonEncode(data),
-            clientDate: DateTime.now().millisecondsSinceEpoch,
-          ),
-        );
-      }
+      final previous = _pending(action, isarId, clientId).findFirstSync();
+      if (previous != null) part.id = previous.id;
+      isar.changedParts.putSync(part);
     }
 
     if (writeTxn) {
@@ -92,30 +93,17 @@ class ChangedPartRepository {
     bool writeTxn, {
     int? clientId,
   }) async {
-    final changedPart = isar.changedParts
-        .filter()
-        .actionTypeEqualTo(action)
-        .isarIdEqualTo(isarId)
-        .findFirstSync();
+    final part = ChangedPart(
+      actionType: action,
+      isarId: isarId,
+      clientId: clientId,
+      data: jsonEncode(data),
+      clientDate: DateTime.now().millisecondsSinceEpoch,
+    );
     Future<void> putChangedPart() async {
-      if (changedPart != null) {
-        await isar.changedParts.put(
-          changedPart
-            ..clientId = clientId ?? changedPart.clientId
-            ..data = jsonEncode(data)
-            ..clientDate = DateTime.now().millisecondsSinceEpoch,
-        );
-      } else {
-        await isar.changedParts.put(
-          ChangedPart(
-            actionType: action,
-            isarId: isarId,
-            clientId: clientId,
-            data: jsonEncode(data),
-            clientDate: DateTime.now().millisecondsSinceEpoch,
-          ),
-        );
-      }
+      final previous = await _pending(action, isarId, clientId).findFirst();
+      if (previous != null) part.id = previous.id;
+      await isar.changedParts.put(part);
     }
 
     if (writeTxn) {
@@ -123,6 +111,31 @@ class ChangedPartRepository {
     } else {
       await putChangedPart();
     }
+  }
+
+  /// Only acknowledge the snapshot sent to the host. Clearing by action
+  /// type would also discard deletions made while the request was in flight.
+  Future<void> acknowledge(List<ChangedPart> sent) async {
+    if (sent.isEmpty) return;
+    await dbWriteQueue.run(() {
+      isar.writeTxnSync(() {
+        final ids = <int>[];
+        for (final part in sent) {
+          final id = part.id;
+          if (id == null) continue;
+          final current = isar.changedParts.getSync(id);
+          if (current != null &&
+              current.actionType == part.actionType &&
+              current.clientId == part.clientId &&
+              current.isarId == part.isarId &&
+              current.clientDate == part.clientDate &&
+              current.data == part.data) {
+            ids.add(id);
+          }
+        }
+        if (ids.isNotEmpty) isar.changedParts.deleteAllSync(ids);
+      });
+    });
   }
 
   Future<void> clear(List<ActionType> actions, bool txn) async {
@@ -150,46 +163,37 @@ class ChangedPartRepository {
     }
   }
 
-  Future<void> backfillMissingClientIds(int Function() generateId) async {
-    final categories = isar.categorys.filter().clientIdIsNull().findAllSync();
-    final mangas = isar.mangas.filter().clientIdIsNull().findAllSync();
-    final chapters = isar.chapters.filter().clientIdIsNull().findAllSync();
-    final tracks = isar.tracks.filter().clientIdIsNull().findAllSync();
-    final histories = isar.historys.filter().clientIdIsNull().findAllSync();
-    final updates = isar.updates.filter().clientIdIsNull().findAllSync();
-
-    if (categories.isEmpty &&
-        mangas.isEmpty &&
-        chapters.isEmpty &&
-        tracks.isEmpty &&
-        histories.isEmpty &&
-        updates.isEmpty) {
-      return;
-    }
-
-    await dbWriteQueue.run(() {
-      isar.writeTxnSync(() {
-        for (final row in categories) {
-          isar.categorys.putSync(row..clientId = generateId());
-        }
-        for (final row in mangas) {
-          isar.mangas.putSync(row..clientId = generateId());
-        }
-        for (final row in chapters) {
-          isar.chapters.putSync(row..clientId = generateId());
-        }
-        for (final row in tracks) {
-          isar.tracks.putSync(row..clientId = generateId());
-        }
-        for (final row in histories) {
-          isar.historys.putSync(row..clientId = generateId());
-        }
-        for (final row in updates) {
-          isar.updates.putSync(row..clientId = generateId());
-        }
-      });
+  /// The clientId index stores null before positive IDs. Use it to avoid
+  /// scanning six collections every startup. Read inside the queued write
+  /// to avoid restoring a deleted row or overwriting a newer edit.
+  Future<void> backfillMissingClientIds(
+    int Function() generateId,
+  ) => dbWriteQueue.run(() {
+    isar.writeTxnSync(() {
+      for (final row
+          in isar.categorys.where().clientIdLessThan(1).findAllSync()) {
+        isar.categorys.putSync(row..clientId = generateId());
+      }
+      for (final row in isar.mangas.where().clientIdLessThan(1).findAllSync()) {
+        isar.mangas.putSync(row..clientId = generateId());
+      }
+      for (final row
+          in isar.chapters.where().clientIdLessThan(1).findAllSync()) {
+        isar.chapters.putSync(row..clientId = generateId());
+      }
+      for (final row in isar.tracks.where().clientIdLessThan(1).findAllSync()) {
+        isar.tracks.putSync(row..clientId = generateId());
+      }
+      for (final row
+          in isar.historys.where().clientIdLessThan(1).findAllSync()) {
+        isar.historys.putSync(row..clientId = generateId());
+      }
+      for (final row
+          in isar.updates.where().clientIdLessThan(1).findAllSync()) {
+        isar.updates.putSync(row..clientId = generateId());
+      }
     });
-  }
+  });
 }
 
 final changedPartRepository = ChangedPartRepository();

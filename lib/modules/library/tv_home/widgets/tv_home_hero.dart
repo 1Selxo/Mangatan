@@ -5,8 +5,10 @@ import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:shiori/shiori.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/manga.dart';
+import 'package:mangayomi/modules/more/providers/incognito_mode_state_provider.dart';
 import 'package:mangayomi/modules/library/widgets/library_entry_utils.dart';
 import 'package:mangayomi/utils/extensions/chapter_extensions.dart';
 import 'package:mangayomi/modules/library/tv_home/tv_home_layout.dart';
@@ -161,7 +163,10 @@ class _HeroContent extends ConsumerWidget {
     final total = manga.chapters.length;
     final read = manga.chapters.where((c) => c.isRead ?? false).length;
     final unread = manga.chapters.where((c) => !(c.isRead ?? true)).length;
-    final resume = tvResumeChapter(manga);
+    final resume = tvResumeChapter(
+      manga,
+      incognito: ref.watch(incognitoModeStateProvider),
+    );
     final posMs = int.tryParse(resume?.lastPageRead ?? '') ?? 0;
 
     // Series progress = watched / total (episode duration isn't reliably
@@ -351,9 +356,12 @@ class _HeroContinueButtonState extends State<_HeroContinueButton> {
   bool _focused = false;
 
   void _resume() {
-    (widget.chapter ?? tvResumeChapter(widget.manga))?.pushToReaderView(
-      context,
-    );
+    final chapter = widget.chapter;
+    if (chapter == null) {
+      context.push('/manga-reader/detail', extra: widget.manga.id);
+      return;
+    }
+    chapter.pushToReaderView(context);
   }
 
   @override

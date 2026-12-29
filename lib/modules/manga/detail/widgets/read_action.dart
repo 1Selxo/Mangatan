@@ -14,10 +14,7 @@ import 'package:shiori/shiori.dart';
 /// none, or while incognito (whose reading is not remembered).
 Chapter? resumeChapterFor(Manga manga, {required bool incognito}) {
   if (incognito || manga.id == null) return null;
-  final history = historyRepository.findByMangaId(manga.id!);
-  if (history == null) return null;
-  if (!history.chapter.isLoaded) history.chapter.loadSync();
-  return history.chapter.value;
+  return historyRepository.mostRecentChapter(manga.id!);
 }
 
 /// The chapter to open when there is no history: the first unread one in

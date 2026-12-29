@@ -82,37 +82,50 @@ class UpdateRepository {
       .chapter((c) => c.not().isReadEqualTo(true))
       .watch(fireImmediately: true);
 
-  Stream<List<Update>> watchByMangaIds(List<int> mangaIds) => isar.updates
-      .filter()
-      .anyOf(mangaIds, (q, int id) => q.mangaIdEqualTo(id))
-      .watch(fireImmediately: true);
+  Stream<List<Update>> watchByMangaIds(List<int> mangaIds) => mangaIds.isEmpty
+      ? Stream.value(const [])
+      : isar.updates
+            .where()
+            .anyOf(mangaIds.toSet(), (q, int id) => q.mangaIdEqualTo(id))
+            .watch(fireImmediately: true);
+
+  /// Each Isar watch stays open indefinitely. Switch watches when a title
+  /// joins or leaves the selection, including while the tab stays mounted.
+  Stream<List<Update>> watchForTitles(Stream<List<int>> titles) =>
+      Stream.multi((events) {
+        StreamSubscription<List<Update>>? current;
+        final selection = titles.listen(
+          (ids) {
+            unawaited(current?.cancel());
+            current = watchByMangaIds(ids)
+                .listen(events.add, onError: events.addError);
+          },
+          onError: events.addError,
+          onDone: events.close,
+        );
+        events.onCancel = () async {
+          await selection.cancel();
+          await current?.cancel();
+        };
+      });
 
   int countByMangaIds(List<int> mangaIds) => isar.updates
       .filter()
       .anyOf(mangaIds, (q, id) => q.mangaIdEqualTo(id))
       .countSync();
 
-  // Records sync outbox entries for each id first (its own transaction,
-  // matching the original two-step shape), then deletes the rows.
-  Future<void> deleteAll(List<int> ids) async {
-    await dbWriteQueue.run(() {
-      isar.writeTxnSync(() {
-        for (var id in ids) {
-          final clientId = isar.updates.getSync(id)?.clientId;
-          changedPartRepository.recordIfSyncOn(
-            ActionType.removeUpdate,
-            id,
-            "{}",
-            false,
-            clientId: clientId,
-          );
-        }
-      });
+  Future<void> deleteAll(List<int> ids) => dbWriteQueue.run(() {
+    if (ids.isEmpty) return;
+    isar.writeTxnSync(() {
+      final unique = ids.toSet().toList();
+      final rows = isar.updates.getAllSync(unique).nonNulls;
+      changedPartRepository.recordRemovals(
+        ActionType.removeUpdate,
+        rows.map((row) => (id: row.id, clientId: row.clientId)),
+      );
+      isar.updates.deleteAllSync(unique);
     });
-    await dbWriteQueue.run(
-      () => isar.writeTxn(() => isar.updates.deleteAll(ids)),
-    );
-  }
+  });
 
   // Sync primitive below is for callers already inside a write transaction
   // opened by transaction()/writeTransaction() — it doesn't queue on its own.

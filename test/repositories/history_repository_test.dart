@@ -1,28 +1,41 @@
+import 'dart:async';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:isar_community/isar.dart';
-import 'package:mangayomi/main.dart';
+import 'package:mangayomi/models/changed.dart';
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/history.dart';
 import 'package:mangayomi/models/manga.dart';
+import 'package:mangayomi/models/sync_preference.dart';
+import 'package:mangayomi/repositories/db.dart';
+import 'package:mangayomi/repositories/db_write_queue.dart';
 import 'package:mangayomi/repositories/history_repository.dart';
+import 'package:mangayomi/utils/activity_timestamp.dart';
+
+import '../test_utils/isar_library.dart';
 
 void main() {
   late Directory dir;
 
+  setUpAll(() async {
+    await Isar.initializeIsarCore(
+      libraries: {Abi.current(): await isarTestLibraryPath()},
+    );
+  });
+
   setUp(() async {
-    TestWidgetsFlutterBinding.ensureInitialized();
-    final overrides = HttpOverrides.current;
-    HttpOverrides.global = null;
-    try {
-      await Isar.initializeIsarCore(download: true);
-    } finally {
-      HttpOverrides.global = overrides;
-    }
+    dbWriteQueue.reset();
     dir = await Directory.systemTemp.createTemp('history_repository');
     isar = await Isar.open(
-      [HistorySchema, ChapterSchema, MangaSchema],
+      [
+        HistorySchema,
+        ChapterSchema,
+        MangaSchema,
+        ChangedPartSchema,
+        SyncPreferenceSchema,
+      ],
       directory: dir.path,
       name: 'history_${dir.path.hashCode}',
     );
@@ -46,19 +59,83 @@ void main() {
       // A season page and its series page both watch history; each must only
       // see its own entries, or the resume button follows the wrong title.
       final seasonHistory = historyRepository.watchByMangaId(1);
-      final emissions = <List<int?>>[];
-      final subscription = seasonHistory.listen(
-        (entries) => emissions.add([for (final e in entries) e.chapterId]),
-      );
-      addTearDown(subscription.cancel);
+      final snapshots = StreamIterator(seasonHistory);
+      addTearDown(snapshots.cancel);
+      expect(await snapshots.moveNext(), isTrue);
+      expect(snapshots.current, isEmpty);
 
       await isar.writeTxn(() async {
         await isar.historys.putAll([entry(1, 10), entry(2, 20)]);
       });
-      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(
+        await snapshots.moveNext().timeout(const Duration(seconds: 5)),
+        isTrue,
+      );
+      expect(snapshots.current.map((row) => row.chapterId), [10]);
+    },
+  );
 
-      expect(emissions.first, isEmpty);
-      expect(emissions.last, [10]);
+  test(
+    'resume selects the latest valid chapter, regardless of insertion order',
+    () async {
+      final rows = [
+        entry(1, 10)..date = '9',
+        entry(1, 11)..date = '120',
+        entry(1, 12)..date = '20',
+        entry(1, 13)..date = '201',
+        entry(1, 99)..date = '303',
+      ];
+      isar.writeTxnSync(() {
+        isar.chapters.putAllSync([
+          for (final id in [10, 11, 12, 13])
+            Chapter(id: id, mangaId: id == 13 ? 2 : 1, name: 'Chapter $id'),
+        ]);
+        isar.historys.putAllSync(rows);
+      });
+      expect(historyRepository.mostRecentChapter(1)?.id, 11);
+      expect(historyRepository.mostRecentChapter(1, entries: rows)?.id, 11);
+      expect(rows.first.chapterId, 10);
+      expect(historyRepository.mostRecentChapter(2), isNull);
+      expect(activityTimestamp(null, 123), 123);
+      expect(activityTimestamp('bad', 456), 456);
+      expect(activityTimestamp('999999999999999999', null), 0);
+    },
+  );
+
+  test(
+    'bulk history removal queues actual remote identities only when syncing',
+    () async {
+      isar.writeTxnSync(() {
+        isar.syncPreferences.putSync(SyncPreference(syncId: 1, syncOn: true));
+        isar.historys.putAllSync([
+          entry(1, 10)
+            ..id = 1
+            ..clientId = 201,
+          entry(1, 11)
+            ..id = 2
+            ..clientId = 202,
+          entry(1, 12)..id = 3,
+          entry(1, 13)
+            ..id = 4
+            ..clientId = 204,
+        ]);
+      });
+      await historyRepository.deleteAll([1, 1, 2, 3, 9]);
+      expect(isar.historys.where().findAllSync().single.id, 4);
+      final changes = isar.changedParts.where().findAllSync();
+      expect(changes.map((row) => row.clientId), [201, 202]);
+      expect(
+        changes.every((row) => row.actionType == ActionType.removeHistory),
+        isTrue,
+      );
+      isar.writeTxnSync(
+        () => isar.syncPreferences.putSync(
+          SyncPreference(syncId: 1, syncOn: false),
+        ),
+      );
+      await historyRepository.delete(4);
+      expect(isar.historys.countSync(), 0);
+      expect(isar.changedParts.countSync(), 2);
     },
   );
 }

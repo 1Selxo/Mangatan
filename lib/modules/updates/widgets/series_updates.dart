@@ -111,8 +111,8 @@ class _SeriesUpdatesTileState extends ConsumerState<SeriesUpdatesTile> {
                           ),
                           headers: ref.watch(
                             headersProvider(
-                              source: manga.source!,
-                              lang: manga.lang!,
+                              source: manga.source ?? '',
+                              lang: manga.lang ?? '',
                               sourceId: manga.sourceId,
                             ),
                           ),
@@ -123,7 +123,7 @@ class _SeriesUpdatesTileState extends ConsumerState<SeriesUpdatesTile> {
                 ),
               ),
             ),
-            title: manga.name!,
+            title: manga.name ?? '',
             subtitle:
                 '${l10n.n_new_chapters(chapters.length)} · ${chapters.first.name}',
             dimmed: unread == 0,

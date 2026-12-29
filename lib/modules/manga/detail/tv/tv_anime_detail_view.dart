@@ -17,6 +17,7 @@ import 'package:mangayomi/modules/manga/detail/tv/widgets/tv_detail_left_info.da
 import 'package:mangayomi/modules/manga/detail/tv/widgets/tv_detail_top_bar.dart';
 import 'package:mangayomi/modules/manga/detail/widgets/tracking_menu.dart';
 import 'package:mangayomi/modules/more/providers/algorithm_weights_state_provider.dart';
+import 'package:mangayomi/modules/more/providers/incognito_mode_state_provider.dart';
 import 'package:mangayomi/repositories/history_repository.dart';
 import 'package:mangayomi/repositories/track_repository.dart';
 import 'package:mangayomi/services/discovery/media_lookup_context.dart';
@@ -110,11 +111,9 @@ class _TvAnimeDetailViewState extends ConsumerState<TvAnimeDetailView> {
   /// The episode Play/Continue lands on: the one in watch history, else the
   /// first unwatched, else the first.
   Chapter? _resumeEpisode(List<Chapter> reading) {
-    final history = historyRepository.getAllByMangaId(manga.id!);
-    if (history.isNotEmpty) {
-      history.first.chapter.loadSync();
-      final ch = history.first.chapter.value;
-      if (ch != null) return ch;
+    if (!ref.watch(incognitoModeStateProvider)) {
+      final latest = historyRepository.mostRecentChapter(manga.id!);
+      if (latest != null) return latest;
     }
     for (final c in reading) {
       if (!(c.isRead ?? false)) return c;

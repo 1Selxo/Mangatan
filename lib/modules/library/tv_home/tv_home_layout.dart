@@ -49,12 +49,10 @@ SliverGridDelegate tvGridDelegate(int gridSize) => gridSize <= 0
 
 /// The episode to resume for [manga] — the last from watch history, else the
 /// first chapter.
-Chapter? tvResumeChapter(Manga manga) {
-  final history = historyRepository.getAllByMangaId(manga.id!);
-  if (history.isNotEmpty) {
-    history.first.chapter.loadSync();
-    final ch = history.first.chapter.value;
-    if (ch != null) return ch;
+Chapter? tvResumeChapter(Manga manga, {required bool incognito}) {
+  if (!incognito) {
+    final latest = historyRepository.mostRecentChapter(manga.id!);
+    if (latest != null) return latest;
   }
   return manga.chapters.isNotEmpty ? manga.chapters.first : null;
 }

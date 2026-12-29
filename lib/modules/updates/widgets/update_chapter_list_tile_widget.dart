@@ -35,8 +35,8 @@ class UpdateChapterListTileWidget extends ConsumerWidget {
           toImgUrl(manga.customCoverFromTracker ?? manga.imageUrl ?? ''),
           headers: ref.watch(
             headersProvider(
-              source: manga.source!,
-              lang: manga.lang!,
+              source: manga.source ?? '',
+              lang: manga.lang ?? '',
               sourceId: manga.sourceId,
             ),
           ),
@@ -84,7 +84,7 @@ class UpdateChapterListTileWidget extends ConsumerWidget {
     }
     return ShioriListRow(
       leading: cover,
-      title: manga.name!,
+      title: manga.name ?? '',
       subtitle: chapter.name,
       dimmed: chapter.isRead ?? false,
       onTap: onTap,

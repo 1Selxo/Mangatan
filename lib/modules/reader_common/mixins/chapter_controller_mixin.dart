@@ -33,7 +33,7 @@ mixin ChapterControllerMixin {
 
   // Declared as a getter so concrete classes can override with a `final` field
   // (which is more efficient since incognito status never changes mid-session).
-  bool get incognitoMode => settingsRepository.current.incognitoMode!;
+  bool get incognitoMode => settingsRepository.current.incognitoMode ?? false;
 
   bool get hasNextChapter {
     final idx = getChapterIndex();
@@ -119,14 +119,38 @@ mixin ChapterControllerMixin {
         final persistedChapter = await isar.chapters.get(chapterId);
         // An authoritative restore may have removed this portable row while the
         // reader was waiting. Do not resurrect it from a detached widget model.
-        if (manga == null || persistedChapter == null) return;
+        if (manga == null ||
+            persistedChapter == null ||
+            persistedChapter.mangaId != mangaId ||
+            (chapter.url?.isNotEmpty == true &&
+                persistedChapter.url?.isNotEmpty == true &&
+                chapter.url != persistedChapter.url &&
+                chapter.clientId != persistedChapter.clientId)) {
+          return;
+        }
         manga
           ..lastRead = now
           ..updatedAt = now;
         await isar.mangas.put(manga);
 
+        // A normal session maintains one resume entry per title. Imported
+        // histories can have one per chapter. Preserve those entries and
+        // their individual reading times when revisiting a chapter.
+        final recent = await isar.historys
+            .where()
+            .mangaIdEqualTo(mangaId)
+            .limit(2)
+            .findAll();
+        final existing = recent.length < 2
+            ? recent.firstOrNull
+            : await isar.historys
+                  .where()
+                  .chapterIdEqualTo(chapterId)
+                  .filter()
+                  .mangaIdEqualTo(mangaId)
+                  .findFirst();
         final history =
-            await isar.historys.filter().mangaIdEqualTo(mangaId).findFirst() ??
+            existing ??
             History(
               mangaId: mangaId,
               date: now.toString(),
@@ -134,6 +158,7 @@ mixin ChapterControllerMixin {
               chapterId: chapterId,
             );
         history
+          ..itemType = manga.itemType
           ..chapterId = chapterId
           ..date = now.toString()
           ..chapter.value = persistedChapter

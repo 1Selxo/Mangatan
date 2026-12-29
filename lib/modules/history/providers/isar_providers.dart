@@ -29,17 +29,6 @@ Stream<List<Update>> getAllUpdateStream(
   Ref ref, {
   required ItemType itemType,
   String search = "",
-}) async* {
-  // Filtering via .chapter((q) => q.manga(...)) makes Isar walk and fully
-  // deserialize the linked Chapter+Manga for every Update row on every watch
-  // re-evaluation. Resolving matching manga ids up front (indexed) and
-  // filtering Updates by mangaId (also indexed) avoids that link traversal.
-  final mangaIdsStream = mangaRepository.watchIdsByItemTypeAndSearch(
-    itemType,
-    search,
-  );
-
-  await for (final mangaIds in mangaIdsStream) {
-    yield* updateRepository.watchByMangaIds(mangaIds);
-  }
-}
+}) => updateRepository.watchForTitles(
+  mangaRepository.watchIdsByItemTypeAndSearch(itemType, search),
+);

@@ -242,8 +242,11 @@ class _MangaDetailsViewState extends ConsumerState<MangaDetailsView> {
               final incognitoMode = ref.watch(incognitoModeStateProvider);
               final entries = snapshot.data ?? const <History>[];
               if (entries.isNotEmpty && !incognitoMode) {
-                historyChapter = entries.last.chapter.value;
-                buttonLabel = l10n.resume;
+                historyChapter = historyRepository.mostRecentChapter(
+                  widget.manga.id!,
+                  entries: entries,
+                );
+                if (historyChapter != null) buttonLabel = l10n.resume;
               }
               final chapter = selectResumeChapter(
                 widget.manga.getChapterListForReading(

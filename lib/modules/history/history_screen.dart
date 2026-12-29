@@ -22,6 +22,7 @@ import 'package:mangayomi/modules/history/providers/isar_providers.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/utils/cached_network.dart';
 import 'package:mangayomi/utils/constant.dart';
+import 'package:mangayomi/utils/activity_timestamp.dart';
 import 'package:mangayomi/utils/date.dart';
 import 'package:mangayomi/utils/extensions/chapter_extensions.dart';
 import 'package:mangayomi/utils/headers.dart';
@@ -248,7 +249,7 @@ class _HistoryTabState extends ConsumerState<HistoryTab>
         final entries = allEntries.where((e) {
           if (_pendingRemoval.contains(e.id)) return false;
           final c = chapterById[e.chapterId];
-          if (c == null) return false;
+          if (c == null || c.mangaId != e.mangaId) return false;
           final manga = mangaById[c.mangaId];
           if (manga == null) return false;
           return switch (widget.filter) {
@@ -268,7 +269,7 @@ class _HistoryTabState extends ConsumerState<HistoryTab>
               CustomSliverGroupedListView<History, String>(
                 elements: entries,
                 groupBy: (element) => dateFormat(
-                  element.date!,
+                  activityTimestamp(element.date, element.updatedAt).toString(),
                   context: context,
                   ref: ref,
                   forHistoryValue: true,
@@ -297,7 +298,14 @@ class _HistoryTabState extends ConsumerState<HistoryTab>
                         Expanded(
                           child: TvRowButton(
                             onTap: () => chapter.pushToReaderView(context),
-                            child: _row(manga, chapter.name!, element.date!),
+                            child: _row(
+                              manga,
+                              chapter.name ?? '',
+                              activityTimestamp(
+                                element.date,
+                                element.updatedAt,
+                              ).toString(),
+                            ),
                           ),
                         ),
                         TvRowButton(
@@ -353,7 +361,13 @@ class _HistoryTabState extends ConsumerState<HistoryTab>
                     read: chapter.isRead ?? false,
                     bookmarked: chapter.isBookmarked ?? false,
                     detail: [
-                      dateFormatHour(element.date!, context),
+                      dateFormatHour(
+                        activityTimestamp(
+                          element.date,
+                          element.updatedAt,
+                        ).toString(),
+                        context,
+                      ),
                       ?progress,
                     ].join(' • '),
                     selected: _selected.contains(id),
@@ -373,8 +387,10 @@ class _HistoryTabState extends ConsumerState<HistoryTab>
                           ),
                   );
                 },
-                itemComparator: (item1, item2) =>
-                    item1.date!.compareTo(item2.date!),
+                itemComparator: (item1, item2) => activityTimestamp(
+                  item1.date,
+                  item1.updatedAt,
+                ).compareTo(activityTimestamp(item2.date, item2.updatedAt)),
                 order: GroupedListOrder.DESC,
               ),
             ],
@@ -463,7 +479,7 @@ class _HistoryTabState extends ConsumerState<HistoryTab>
         height: _thumbHeight,
         child: _getCoverImage(manga),
       ),
-      title: manga.name!,
+      title: manga.name ?? '',
       titleMaxLines: 2,
       subtitle: '$chapterName · ${dateFormatHour(date, context)}',
     );
@@ -479,8 +495,8 @@ class _HistoryTabState extends ConsumerState<HistoryTab>
           : cachedCompressedNetworkImage(
               headers: ref.watch(
                 headersProvider(
-                  source: manga.source!,
-                  lang: manga.lang!,
+                  source: manga.source ?? '',
+                  lang: manga.lang ?? '',
                   sourceId: manga.sourceId,
                 ),
               ),

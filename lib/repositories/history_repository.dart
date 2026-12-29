@@ -8,6 +8,7 @@ import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/history.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/repositories/db_write_queue.dart';
+import 'package:mangayomi/utils/activity_timestamp.dart';
 
 class HistoryRepository {
   Stream<List<Chapter?>> watchRecentChapters({required int limit}) => isar
@@ -21,8 +22,24 @@ class HistoryRepository {
         (rows) => isar.chapters.getAll(rows.map((r) => r.chapterId!).toList()),
       );
 
-  History? findByMangaId(int mangaId) =>
-      isar.historys.where().mangaIdEqualTo(mangaId).findFirstSync();
+  /// Restores and sync can insert chapters out of reading order. Ignore
+  /// orphaned records and never resume another title through a reused ID.
+  Chapter? mostRecentChapter(int mangaId, {List<History>? entries}) {
+    final rows = (entries?.toList() ?? getAllByMangaId(mangaId))
+      ..sort(
+        (a, b) => activityTimestamp(
+          b.date,
+          b.updatedAt,
+        ).compareTo(activityTimestamp(a.date, a.updatedAt)),
+      );
+    for (final row in rows) {
+      final id = row.chapterId;
+      if (id == null) continue;
+      final chapter = isar.chapters.getSync(id);
+      if (chapter?.mangaId == mangaId) return chapter;
+    }
+    return null;
+  }
 
   bool isEmptyForManga(int? mangaId) => mangaId == null
       ? true
@@ -81,7 +98,7 @@ class HistoryRepository {
       .watch(fireImmediately: true);
 
   Stream<List<History>> watchByMangaId(int mangaId) => isar.historys
-      .filter()
+      .where()
       .mangaIdEqualTo(mangaId)
       .watch(fireImmediately: true);
 
@@ -138,22 +155,20 @@ class HistoryRepository {
     });
   });
 
-  Future<void> deleteAll(List<int> ids) =>
-      dbWriteQueue.run(() => isar.writeTxn(() => isar.historys.deleteAll(ids)));
-
-  Future<void> delete(int id) => dbWriteQueue.run(() {
+  Future<void> deleteAll(List<int> ids) => dbWriteQueue.run(() {
+    if (ids.isEmpty) return;
     isar.writeTxnSync(() {
-      final clientId = isar.historys.getSync(id)?.clientId;
-      isar.historys.deleteSync(id);
-      changedPartRepository.recordIfSyncOn(
+      final unique = ids.toSet().toList();
+      final rows = isar.historys.getAllSync(unique).nonNulls;
+      changedPartRepository.recordRemovals(
         ActionType.removeHistory,
-        id,
-        "{}",
-        false,
-        clientId: clientId,
+        rows.map((row) => (id: row.id, clientId: row.clientId)),
       );
+      isar.historys.deleteAllSync(unique);
     });
   });
+
+  Future<void> delete(int id) => deleteAll([id]);
 
   // Sync primitives below are for callers already inside a write transaction
   // opened by transaction()/writeTransaction() — they don't queue on their own.

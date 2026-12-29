@@ -45,6 +45,38 @@ class ChangedPartRepository {
     add(action, isarId, data, writeTxn, clientId: clientId);
   }
 
+  /// Called from the same transaction as a bulk history or updates removal.
+  /// Only rows that already had a sync identity can exist on another device.
+  /// Read the outbox once, even when clearing thousands of entries.
+  void recordRemovals(
+    ActionType action,
+    Iterable<({int? id, int? clientId})> rows,
+  ) {
+    final sent = {
+      for (final row in rows)
+        if (row.clientId != null && row.clientId! > 0) row.clientId!: row.id,
+    };
+    if (sent.isEmpty || syncPreferenceRepository.getById(1)?.syncOn != true) {
+      return;
+    }
+    final existing = getByActions([action])
+        .map((part) => part.clientId)
+        .toSet();
+    sent.removeWhere((id, _) => existing.contains(id));
+    if (sent.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    isar.changedParts.putAllSync([
+      for (final entry in sent.entries)
+        ChangedPart(
+          actionType: action,
+          isarId: entry.value,
+          clientId: entry.key,
+          data: '{}',
+          clientDate: now,
+        ),
+    ]);
+  }
+
   // A restore may reuse the local ID of a deleted row. Distinguish
   // remote identities and perform the lookup in the same transaction as
   // the write, including for callers queued behind another deletion.

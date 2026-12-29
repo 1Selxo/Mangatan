@@ -16,6 +16,7 @@ import 'package:mangayomi/modules/manga/detail/widgets/chapter_sort_list_tile_wi
 import 'package:mangayomi/modules/widgets/bottom_text_widget.dart';
 import 'package:mangayomi/modules/widgets/cover_view_widget.dart';
 import 'package:mangayomi/modules/widgets/custom_draggable_tabbar.dart';
+import 'package:mangayomi/modules/more/providers/incognito_mode_state_provider.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/repositories/history_repository.dart';
 import 'package:mangayomi/repositories/manga_repository.dart';
@@ -291,12 +292,9 @@ class _AnimeSeasonListState extends ConsumerState<AnimeSeasonList>
     if (id == null) return;
     final current = await mangaRepository.findByIdAsync(id);
     if (current == null || !mounted) return;
-    final history = historyRepository.getAllByMangaId(id);
-    Chapter? historyChapter;
-    if (history.isNotEmpty) {
-      history.first.chapter.loadSync();
-      historyChapter = history.first.chapter.value;
-    }
+    final historyChapter = ref.read(incognitoModeStateProvider)
+        ? null
+        : historyRepository.mostRecentChapter(id);
     final episode = selectResumeChapter(
       current.getChapterListForReading(),
       historyChapter: historyChapter,

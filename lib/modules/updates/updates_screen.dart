@@ -21,6 +21,7 @@ import 'package:mangayomi/modules/library/widgets/library_update_runner.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/router/router.dart';
 import 'package:mangayomi/services/library_updater.dart';
+import 'package:mangayomi/utils/activity_timestamp.dart';
 import 'package:mangayomi/utils/date.dart';
 import 'package:mangayomi/modules/widgets/entry_badge_chip.dart';
 import 'package:mangayomi/modules/widgets/error_state.dart';
@@ -258,7 +259,9 @@ class _UpdateTabState extends ConsumerState<UpdateTab>
             // updates instead: the row has nothing left to show anyway.
             final resolved = entries.where((e) {
               final chapter = chapterByUpdateId[e.id];
-              return chapter != null && mangaById.containsKey(chapter.mangaId);
+              return chapter != null &&
+                  chapter.mangaId == e.mangaId &&
+                  mangaById.containsKey(chapter.mangaId);
             }).toList();
 
             int? lastUpdated;
@@ -273,7 +276,7 @@ class _UpdateTabState extends ConsumerState<UpdateTab>
               resolved,
               mangaIdOf: (u) => chapterByUpdateId[u.id]?.mangaId,
               dayOf: (u) => dateFormat(
-                u.date!,
+                activityTimestamp(u.date, u.updatedAt).toString(),
                 context: context,
                 ref: ref,
                 forHistoryValue: true,

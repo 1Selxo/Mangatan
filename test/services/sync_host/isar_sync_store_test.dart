@@ -1,3 +1,4 @@
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -6,12 +7,16 @@ import 'package:mangayomi/services/sync_host/host_row.dart';
 import 'package:mangayomi/services/sync_host/isar_sync_store.dart';
 import 'package:mangayomi_sync/testing.dart';
 
+import '../../test_utils/isar_library.dart';
+
 void main() {
   late Directory dir;
   late Isar db;
 
   setUpAll(() async {
-    await Isar.initializeIsarCore(download: true);
+    await Isar.initializeIsarCore(
+      libraries: {Abi.current(): await isarTestLibraryPath()},
+    );
   });
 
   syncStoreSuite(

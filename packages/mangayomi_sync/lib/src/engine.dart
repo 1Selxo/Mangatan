@@ -111,7 +111,13 @@ class SyncEngine {
     for (final row in request.rows['histories']!) {
       final manga = _liveParent(row);
       final chapter = _canonical('chapters', row['chapterClientId'] as int);
-      if (manga == null || !_live('chapters', chapter)) continue;
+      final parent = _store.get('chapters', chapter);
+      if (manga == null ||
+          parent == null ||
+          parent.deleted ||
+          parent.parentClientId != manga) {
+        continue;
+      }
       row['chapterClientId'] = chapter;
       if (_upsert('histories', row, parent: manga)) {
         applied['histories']!.add(row['clientId']);
@@ -337,6 +343,10 @@ class SyncEngine {
           }
         : null;
 
+    // A null cursor restarts an entity from `since`. While another entity
+    // still has pages, advance finished cursors to the current host stamp.
+    // Any edit made after this transaction will have a newer stamp.
+    if (hasMore) cursors.updateAll((_, value) => value ?? '$_lastStamp');
     response['hasMore'] = hasMore;
     // Everything stored up to this stamp has now reached the device, its own
     // uploads included: the next sync starts after it. A fresh stamp rather

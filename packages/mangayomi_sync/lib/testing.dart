@@ -227,6 +227,51 @@ void syncStoreSuite({
     expect(ids(engine.handle({}), 'manga'), [1]);
   });
 
+  test('a history cannot link another title’s chapter', () {
+    engine.handle({
+      'manga': [manga(1), manga(2, link: '/other')],
+      'chapters': [chapter(11, 1)],
+      'histories': [
+        for (final parent in [1, 2])
+          {
+            'clientId': 40 + parent,
+            'mangaClientId': parent,
+            'chapterClientId': 11,
+            'itemType': 'MANGA',
+            'updatedAt': 10,
+          },
+      ],
+    });
+    expect(ids(engine.handle({}), 'histories'), [41]);
+  });
+
+  test('finished cursors stay caught up while other entities page', () {
+    engine = SyncEngine(store, clock: () => now, pageSize: 1);
+    engine.handle({
+      'manga': [manga(1), manga(2, link: '/other')],
+      'chapters': [for (var i = 1; i <= 3; i++) chapter(i, 1, url: '/c$i')],
+      'deleted': {
+        'updates': [11, 12],
+      },
+    });
+
+    final titles = <int>[];
+    final chapters = <int>[];
+    final deleted = <int>[];
+    Map<String, dynamic>? cursors;
+    for (var i = 0; i < 3; i++) {
+      final response = engine.handle({'since': 0, 'cursors': ?cursors});
+      titles.addAll(ids(response, 'manga'));
+      chapters.addAll(ids(response, 'chapters'));
+      deleted.addAll((response['tombstones']['updates'] as List).cast<int>());
+      expect(response['hasMore'], i < 2);
+      cursors = Map<String, dynamic>.from(response['cursors'] as Map);
+    }
+    expect(titles, [1, 2]);
+    expect(chapters, [1, 2, 3]);
+    expect(deleted, [11, 12]);
+  });
+
   test('a large library comes in pages, then the watermark', () {
     engine = SyncEngine(store, clock: () => now, pageSize: 2);
     engine.handle({

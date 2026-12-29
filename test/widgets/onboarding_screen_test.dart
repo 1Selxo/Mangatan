@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mangayomi/l10n/generated/app_localizations.dart';
 import 'package:mangayomi/models/manga.dart';
+import 'package:mangayomi/modules/browse/browse_screen.dart';
 import 'package:mangayomi/modules/library/providers/file_scanner.dart';
 import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/modules/more/settings/browse/providers/browse_state_provider.dart';
@@ -16,6 +17,30 @@ import 'package:mangayomi/utils/platform_utils.dart';
 const _goodUrl = 'https://example.invalid/index.json';
 
 void main() {
+  test('finishing setup opens scanned titles from an enabled library', () {
+    BrowseTab? landing(ItemType? repository, Map<ItemType, int> titles) =>
+        onboardingBrowseTab(
+          libraries: {ItemType.manga, ItemType.novel},
+          repository: repository,
+          localTitles: titles,
+        );
+
+    expect(landing(null, {}), isNull);
+    expect(landing(null, {ItemType.manga: 0, ItemType.anime: 2}), isNull);
+    expect(
+      landing(null, {ItemType.novel: 1}),
+      const BrowseTab(ItemType.novel, BrowseTabKind.sources),
+    );
+    expect(
+      landing(ItemType.anime, {ItemType.manga: 2}),
+      const BrowseTab(ItemType.manga, BrowseTabKind.sources),
+    );
+    expect(
+      landing(ItemType.novel, {ItemType.manga: 2}),
+      const BrowseTab(ItemType.novel, BrowseTabKind.extensions),
+    );
+  });
+
   tearDown(() => debugIsTvOverride = null);
 
   Future<void> pump(

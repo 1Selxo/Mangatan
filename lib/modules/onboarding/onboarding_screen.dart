@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/l10n/generated/app_localizations.dart';
 import 'package:mangayomi/models/manga.dart';
+import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/modules/browse/browse_screen.dart';
 import 'package:mangayomi/modules/browse/providers/browse_initial_tab_provider.dart';
@@ -32,6 +33,24 @@ const _libraryRoutes = {
   ItemType.anime: '/AnimeLibrary',
   ItemType.novel: '/NovelLibrary',
 };
+
+/// Local titles are available in Browse until the user adds favourites.
+/// Open the scanned titles instead of dropping the user into an empty library.
+BrowseTab? onboardingBrowseTab({
+  required Set<ItemType> libraries,
+  required ItemType? repository,
+  required Map<ItemType, int> localTitles,
+}) {
+  if (repository != null && libraries.contains(repository)) {
+    return BrowseTab(repository, BrowseTabKind.extensions);
+  }
+  for (final type in libraries) {
+    if ((localTitles[type] ?? 0) > 0) {
+      return BrowseTab(type, BrowseTabKind.sources);
+    }
+  }
+  return null;
+}
 
 /// Shown once, on the first launch of a fresh install.
 ///
@@ -466,35 +485,32 @@ class _OnboardingScreenState extends ConsumerState<_OnboardingBody>
     }
   }
 
-  /// Leaves on the extensions list for the library the repository stocks,
-  /// which is where the extensions it provides are waiting to be installed.
-  /// That is the next thing to do, so there is no reason to make the user go
-  /// and find it.
-  ///
-  /// Only when a repository was actually added. Somebody who skipped has
-  /// nothing to install and is better off in their library.
   void _finish() {
-    // The library the repository was filed under, and only while the user
-    // still reads it. Changing the picker afterwards, or going back and
-    // dropping that library, would otherwise land them on an extensions list
-    // with nothing in it.
-    final landing = _addedFor;
-    if (landing == null || !_libraries.contains(landing)) {
+    final folder = _addedFolderPath;
+    final showLocal =
+        folder != null &&
+        (_foundTitles ?? 0) > 0 &&
+        ref.read(localFoldersStateProvider).contains(folder);
+    final landing = onboardingBrowseTab(
+      libraries: _libraries,
+      repository: _addedFor,
+      localTitles: showLocal ? _foundByType : const {},
+    );
+    if (landing == null) {
       ref.read(onboardingCompletedStateProvider.notifier).complete();
       return;
     }
-    ref
-        .read(browseInitialTabProvider.notifier)
-        .request(BrowseTab(landing, BrowseTabKind.extensions));
-    ref.read(routerProvider).go('/browse');
-    // Let Browse build behind this screen before fading to it. Navigating and
-    // finishing in the same frame meant the fade ran over the frame the branch
-    // was still being created in, tab controllers, permission check and all,
-    // which is what made the end of the flow the roughest part of it.
+    ref.read(browseInitialTabProvider.notifier).request(landing);
+    final router = ref.read(routerProvider);
+    router.go('/browse');
+    // Browse stays underneath so Back lets people switch media types.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        ref.read(onboardingCompletedStateProvider.notifier).complete();
+      if (!mounted) return;
+      if (landing.kind == BrowseTabKind.sources) {
+        final local = Source(name: 'local', lang: '', itemType: landing.type);
+        unawaited(router.push<void>('/mangaHome', extra: (local, false)));
       }
+      ref.read(onboardingCompletedStateProvider.notifier).complete();
     });
   }
 

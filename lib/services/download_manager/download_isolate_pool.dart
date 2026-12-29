@@ -20,29 +20,27 @@ import 'package:mangayomi/utils/extensions/string_extensions.dart';
 import 'package:path/path.dart' as path;
 import 'package:encrypt/encrypt.dart' as encrypt;
 
-final downloadTaskCancellation = <String, bool>{};
-
-/// Shared Isolate pool to optimize performance
-/// Instead of creating a new Isolate for each download,
-/// we use a limited pool of workers that process tasks in queue.
+/// Download workers initialize Rust and a network client each. Start them
+/// only when a queued download cannot be served by an idle worker.
 class DownloadIsolatePool {
   static DownloadIsolatePool? _instance;
-  final List<_PoolWorker> _workers = [];
+  final Set<_PoolWorker> _workers = {};
+  final Queue<_PoolWorker> _availableWorkers = Queue();
   final Queue<_DownloadTask> _taskQueue = Queue();
-  final Set<int> _availableWorkers = {}; // Track available workers by index
-  final int poolSize;
-  bool _initialized = false;
-  Future<void>? _initializing;
   final Map<String, _PoolWorker> _runningTasks = {};
-  void Function(SendPort)? _testWorkerEntryPoint;
+  final int poolSize;
+  final void Function(SendPort)? _testWorkerEntryPoint;
+  Future<void>? _initializing;
+  int _generation = 0;
 
   @visibleForTesting
   DownloadIsolatePool.forTesting({
     this.poolSize = 1,
     required void Function(SendPort) workerEntryPoint,
-  }) : _testWorkerEntryPoint = workerEntryPoint;
+  }) : assert(poolSize > 0),
+       _testWorkerEntryPoint = workerEntryPoint;
 
-  DownloadIsolatePool._({this.poolSize = 3});
+  DownloadIsolatePool._() : poolSize = 6, _testWorkerEntryPoint = null;
 
   /// Get the singleton instance of the pool
   static DownloadIsolatePool get instance {
@@ -60,69 +58,39 @@ class DownloadIsolatePool {
     );
   }
 
-  /// Configure the pool size (call before initialize)
-  static void configure({int poolSize = 3}) {
-    if (_instance != null && _instance!._initialized) {
-      if (kDebugMode) {
-        print('[DownloadPool] Cannot reconfigure after initialization');
-      }
-      return;
-    }
-    _instance = DownloadIsolatePool._(poolSize: poolSize);
-  }
-
-  /// Initialize the Isolate pool
+  /// Optionally warm the first worker. Concurrent requests share its start.
   Future<void> initialize() =>
-      _initializing ??= _initialize().catchError((Object error) {
-        for (final worker in _workers) {
-          worker.dispose();
-        }
-        _workers.clear();
-        _availableWorkers.clear();
-        _initializing = null;
-        throw error;
-      });
+      _workers.isEmpty ? _startWorker() : Future<void>.value();
 
-  Future<void> _initialize() async {
-    if (_initialized) return;
+  Future<void> _startWorker() => _initializing ??= _spawnWorker(_generation);
 
-    if (kDebugMode) {
-      print('[DownloadPool] Initializing with $poolSize workers...');
-    }
-
-    for (int i = 0; i < poolSize; i++) {
+  Future<void> _spawnWorker(int generation) async {
+    try {
       final worker = await _PoolWorker.create(
-        i,
         entryPoint: _testWorkerEntryPoint,
       );
+      if (generation != _generation) {
+        worker.dispose();
+        return;
+      }
       _workers.add(worker);
-      _availableWorkers.add(i); // All workers start as available
-    }
-
-    _initialized = true;
-    if (kDebugMode) {
-      print('[DownloadPool] Pool initialized with $poolSize workers');
-    }
-  }
-
-  /// Submit a file download task (manga/anime)
-  Future<bool> _prepareSubmission(
-    String taskId,
-    void Function(Exception) onError,
-  ) async {
-    downloadTaskCancellation[taskId] = false;
-    try {
-      if (!_initialized) await initialize();
-    } catch (_) {
-      downloadTaskCancellation.remove(taskId);
+      _availableWorkers.add(worker);
+    } catch (error) {
+      // A failed replacement must not leave a queued downloader waiting
+      // indefinitely. A surviving worker can still drain the queue.
+      if (generation == _generation && _workers.isEmpty) {
+        _failQueued(
+          DownloadPoolException(
+            'Download worker failed to start',
+            error.toString(),
+          ),
+        );
+      }
       rethrow;
+    } finally {
+      if (generation == _generation) _initializing = null;
     }
-    if (downloadTaskCancellation[taskId] == true) {
-      downloadTaskCancellation.remove(taskId);
-      onError(Exception('Download cancelled'));
-      return false;
-    }
-    return true;
+    _processQueue();
   }
 
   Future<void> submitFileDownload({
@@ -134,8 +102,6 @@ class DownloadIsolatePool {
     required void Function() onComplete,
     required void Function(Exception) onError,
   }) async {
-    if (!await _prepareSubmission(taskId, onError)) return;
-
     final receivePort = ReceivePort();
     final task = _DownloadTask(
       taskId: taskId,
@@ -149,13 +115,12 @@ class DownloadIsolatePool {
     );
 
     // Listen for progress messages
-    _listenToTask(receivePort, taskId, onProgress, onComplete, onError);
+    _listenToTask(receivePort, onProgress, onComplete, onError);
     _enqueueTask(task);
   }
 
   void _listenToTask(
     ReceivePort receivePort,
-    String taskId,
     void Function(DownloadProgress) onProgress,
     void Function() onComplete,
     void Function(Exception) onError,
@@ -164,7 +129,6 @@ class DownloadIsolatePool {
       if (message is DownloadProgress) {
         onProgress(message);
       } else if (message is DownloadComplete || message is Exception) {
-        downloadTaskCancellation.remove(taskId);
         receivePort.close();
         if (message is DownloadComplete) onComplete();
         if (message is Exception) onError(message);
@@ -187,8 +151,6 @@ class DownloadIsolatePool {
     required void Function() onComplete,
     required void Function(Exception) onError,
   }) async {
-    if (!await _prepareSubmission(taskId, onError)) return;
-
     final receivePort = ReceivePort();
     final task = _DownloadTask(
       taskId: taskId,
@@ -206,16 +168,13 @@ class DownloadIsolatePool {
       sendPort: receivePort.sendPort,
     );
 
-    _listenToTask(receivePort, taskId, onProgress, onComplete, onError);
+    _listenToTask(receivePort, onProgress, onComplete, onError);
 
     _enqueueTask(task);
   }
 
   /// Cancel a download task
   void cancelTask(String taskId) {
-    if (downloadTaskCancellation.containsKey(taskId)) {
-      downloadTaskCancellation[taskId] = true;
-    }
     final queued = _taskQueue.where((task) => task.taskId == taskId).toList();
     _taskQueue.removeWhere((task) => task.taskId == taskId);
     for (final task in queued) {
@@ -230,56 +189,66 @@ class DownloadIsolatePool {
     _processQueue();
   }
 
-  /// Process the task queue
   void _processQueue() {
-    while (_taskQueue.isNotEmpty && _availableWorkers.isNotEmpty) {
-      final task = _taskQueue.removeFirst();
-      final workerIndex = _availableWorkers.first;
-      _availableWorkers.remove(workerIndex);
-      final worker = _workers[workerIndex];
-
-      if (kDebugMode) {
-        print(
-          '[DownloadPool] Worker $workerIndex starting task ${task.taskId}',
-        );
+    while (_taskQueue.isNotEmpty) {
+      if (_availableWorkers.isEmpty &&
+          (_workers.length >= poolSize || _initializing != null)) {
+        return;
       }
-
+      // A retry can arrive before cancellation finishes. Never give two
+      // workers the same chapter's files or overwrite its cancellation handle.
+      final task = _taskQueue
+          .where((task) => !_runningTasks.containsKey(task.taskId))
+          .firstOrNull;
+      if (task == null) return;
+      if (_availableWorkers.isEmpty) {
+        // _spawnWorker reports initialization failures through the task ports.
+        _startWorker().ignore();
+        return;
+      }
+      final worker = _availableWorkers.removeFirst();
+      if (worker.terminated) {
+        _workers.remove(worker);
+        continue;
+      }
+      _taskQueue.remove(task);
       _runningTasks[task.taskId] = worker;
-      worker.executeTask(task).then((_) async {
-        _runningTasks.remove(task.taskId);
-        if (worker.terminated) {
-          _workers[workerIndex] = await _PoolWorker.create(
-            workerIndex,
-            entryPoint: _testWorkerEntryPoint,
-          );
-        }
-        _availableWorkers.add(workerIndex); // Worker is free again
-        if (kDebugMode) {
-          print(
-            '[DownloadPool] Worker $workerIndex finished task ${task.taskId}, available workers: ${_availableWorkers.length}',
-          );
-        }
-        _processQueue(); // Process the next task
-      });
+      final generation = _generation;
+      unawaited(
+        worker.executeTask(task).then((_) {
+          if (generation != _generation) return;
+          _runningTasks.remove(task.taskId);
+          if (worker.terminated) {
+            _workers.remove(worker);
+          } else {
+            _availableWorkers.add(worker);
+          }
+          _processQueue();
+        }),
+      );
     }
   }
 
-  /// Number of pending tasks
+  void _failQueued(Exception error) {
+    while (_taskQueue.isNotEmpty) {
+      _taskQueue.removeFirst().sendPort.send(error);
+    }
+  }
+
   int get pendingTasks => _taskQueue.length;
+  int get activeWorkers => _runningTasks.length;
 
-  /// Number of active workers
-  int get activeWorkers => poolSize - _availableWorkers.length;
+  @visibleForTesting
+  int get workerCount => _workers.length;
 
-  /// Close the pool
   void dispose() {
+    _generation++;
+    _failQueued(Exception('Download cancelled'));
     for (final worker in _workers) {
       worker.dispose();
     }
     _workers.clear();
-    _taskQueue.clear();
     _availableWorkers.clear();
-    downloadTaskCancellation.clear();
-    _initialized = false;
     _initializing = null;
     _runningTasks.clear();
   }
@@ -341,24 +310,21 @@ class M3u8DownloadParams {
 
 /// Pool worker that executes tasks in a persistent Isolate
 class _PoolWorker {
-  final int id;
   late Isolate _isolate;
   late SendPort _sendPort;
   late ReceivePort _receivePort;
-  final Completer<void> _ready = Completer();
   void Function(Exception)? _cancelCurrent;
   bool terminated = false;
 
   void cancelCurrentTask() =>
       _cancelCurrent?.call(Exception('Download cancelled'));
 
-  _PoolWorker._(this.id);
+  _PoolWorker._();
 
-  static Future<_PoolWorker> create(
-    int id, {
+  static Future<_PoolWorker> create({
     void Function(SendPort)? entryPoint,
   }) async {
-    final worker = _PoolWorker._(id);
+    final worker = _PoolWorker._();
     await worker._spawn(entryPoint);
     return worker;
   }
@@ -366,12 +332,17 @@ class _PoolWorker {
   Future<void> _spawn(void Function(SendPort)? entryPoint) async {
     _receivePort = ReceivePort();
 
-    _isolate = await Isolate.spawn(
-      entryPoint ?? _workerEntryPoint,
-      _receivePort.sendPort,
-      onError: _receivePort.sendPort,
-      onExit: _receivePort.sendPort,
-    );
+    try {
+      _isolate = await Isolate.spawn(
+        entryPoint ?? _workerEntryPoint,
+        _receivePort.sendPort,
+        onError: _receivePort.sendPort,
+        onExit: _receivePort.sendPort,
+      );
+    } catch (_) {
+      _receivePort.close();
+      rethrow;
+    }
 
     // Wait for the worker to be ready and get its SendPort
     final completer = Completer<SendPort>();
@@ -386,6 +357,8 @@ class _PoolWorker {
         if (!completer.isCompleted) {
           completer.completeError(error);
         } else {
+          terminated = true;
+          _receivePort.close();
           _cancelCurrent?.call(error);
         }
       }
@@ -398,13 +371,12 @@ class _PoolWorker {
       _receivePort.close();
       rethrow;
     }
-    _ready.complete();
   }
 
   /// Execute a task in this worker
-  Future<void> executeTask(_DownloadTask task) async {
-    await _ready.future;
-
+  // Workers enter the available queue only after the handshake. Install the
+  // cancellation handler synchronously so an immediate cancel cannot miss it.
+  Future<void> executeTask(_DownloadTask task) {
     final completer = Completer<void>();
 
     // Create a port to receive messages from this worker
@@ -433,20 +405,29 @@ class _PoolWorker {
     });
 
     // Send the task to the worker
-    _sendPort.send(
-      _WorkerTask(
-        taskId: task.taskId,
-        type: task.type,
-        params: task.params,
-        replyPort: taskPort.sendPort,
-      ),
-    );
+    try {
+      _sendPort.send(
+        _WorkerTask(
+          taskId: task.taskId,
+          type: task.type,
+          params: task.params,
+          replyPort: taskPort.sendPort,
+        ),
+      );
+    } catch (error) {
+      _cancelCurrent?.call(
+        DownloadPoolException('Could not submit download', error.toString()),
+      );
+    }
 
     return completer.future;
   }
 
   void dispose() {
-    _isolate.kill();
+    cancelCurrentTask();
+    if (terminated) return;
+    terminated = true;
+    _isolate.kill(priority: Isolate.immediate);
     _receivePort.close();
   }
 }

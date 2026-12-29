@@ -43,13 +43,6 @@ class MDownloader {
     }
   }
 
-  /// Initialize the Isolate pool (call once at app startup)
-  /// poolSize = 6 workers allows 6 chapters to download in parallel
-  static Future<void> initializeIsolatePool({int poolSize = 6}) async {
-    DownloadIsolatePool.configure(poolSize: poolSize);
-    await DownloadIsolatePool.instance.initialize();
-  }
-
   void close() {
     // Cancel the task in the pool
     DownloadIsolatePool.instance.cancelTask('${chapter.id}');

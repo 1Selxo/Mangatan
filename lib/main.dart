@@ -60,7 +60,6 @@ import 'package:mangayomi/services/isolate_service.dart';
 import 'package:mangayomi/services/m_extension_server.dart';
 import 'package:mangayomi/services/reconcile_mihon_sources.dart';
 import 'package:mangayomi/services/source_json_migration.dart';
-import 'package:mangayomi/services/download_manager/m_downloader.dart';
 import 'package:mangayomi/services/mining/mining_preferences.dart';
 import 'package:mangayomi/services/mining/dictionary_update_service.dart';
 import 'package:mangayomi/services/mining/anki_mobile_service.dart';
@@ -334,7 +333,7 @@ class _StartupErrorApp extends StatelessWidget {
 /// left behind, in the directory `Hive.initFlutter` used to open it.
 Future<void> _deleteLegacyHiveCache() async {
   try {
-    final docs = await getApplicationDocumentsDirectory();
+    final docs = await StorageProvider().getDocumentsDirectory();
     final dir = Platform.isAndroid
         ? docs.path
         : p.join(
@@ -369,7 +368,6 @@ Future<void> _postLaunchInit(StorageProvider storage) async {
   // launch rather than gating on a version check - once caught up it's just
   // six empty indexed lookups, so there's no real cost to checking again.
   unawaited(backfillMissingClientIds());
-  unawaited(MDownloader.initializeIsolatePool(poolSize: 6));
   if (isApple || Platform.isAndroid) {
     await Hive.initFlutter(isApple ? "databases" : "");
     if (Platform.isMacOS) {
@@ -402,13 +400,22 @@ Future<void> _postLaunchInit(StorageProvider storage) async {
   // setup. Running it here (post-first-frame territory) avoids the
   // "CoInitialize has not been called" PlatformException.
   if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
-    final availableVersion = await WebViewEnvironment.getAvailableVersion();
-    if (availableVersion != null) {
-      final document = await getApplicationDocumentsDirectory();
-      webViewEnvironment = await WebViewEnvironment.create(
-        settings: WebViewEnvironmentSettings(
-          userDataFolder: p.join(document.path, 'flutter_inappwebview'),
-        ),
+    try {
+      final availableVersion = await WebViewEnvironment.getAvailableVersion();
+      if (availableVersion != null) {
+        final document = await storage.getDocumentsDirectory();
+        webViewEnvironment = await WebViewEnvironment.create(
+          settings: WebViewEnvironmentSettings(
+            userDataFolder: p.join(document.path, 'flutter_inappwebview'),
+          ),
+        );
+      }
+    } catch (error) {
+      // A locked WebView2 data folder must not skip the remaining startup
+      // work. The reader can still show Flutter dictionary results.
+      AppLogger.log(
+        'Could not initialize WebView2: $error',
+        logLevel: LogLevel.warning,
       );
     }
   }
@@ -458,6 +465,12 @@ class _MyAppState extends ConsumerState<MyApp>
     );
     WidgetsBinding.instance.addObserver(this);
     if (!isMobile) windowManager.addListener(this);
+    if (Platform.isLinux) {
+      // Keep GTK and the Flutter engine alive until onWindowClose has saved
+      // geometry and stopped the JVM. Otherwise GTK destroys the view while
+      // the window manager plugin is still reading its bounds.
+      unawaited(windowManager.setPreventClose(true));
+    }
     initializeDateFormatting();
     ref.listenManual(
       secureScreenOnProvider,
@@ -797,13 +810,22 @@ class _MyAppState extends ConsumerState<MyApp>
   @override
   void onWindowMoved() => WindowGeometryStore.scheduleSave();
 
+  bool _closingLinuxWindow = false;
+
   @override
   Future<void> onWindowClose() async {
-    // Awaited: on Linux the exit below would otherwise come first.
-    await WindowGeometryStore.save();
-    // Workaround for libepoxy error when closing app; caused by media-kit
-    if (Platform.isLinux) {
-      unawaited(_stopExtensionServerForExit().whenComplete(() => exit(0)));
+    if (!Platform.isLinux) return WindowGeometryStore.save();
+    if (_closingLinuxWindow) return;
+    _closingLinuxWindow = true;
+    try {
+      await Future.wait([
+        WindowGeometryStore.save(),
+        _stopExtensionServerForExit(),
+      ]).timeout(const Duration(seconds: 3));
+    } finally {
+      // Avoid the media-kit/libepoxy teardown issue. A missing platform
+      // reply must not leave a window that can never be closed.
+      exit(0);
     }
   }
 

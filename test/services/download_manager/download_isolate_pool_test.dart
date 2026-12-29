@@ -99,6 +99,110 @@ void main() {
     );
   });
 
+  group('on-demand download workers', () {
+    Future<void> submit(
+      DownloadIsolatePool pool,
+      String id,
+      Completer<void> started,
+      Completer<Object?> finished,
+    ) => pool.submitFileDownload(
+      taskId: id,
+      pageUrls: [],
+      concurrentDownloads: 1,
+      itemType: ItemType.manga,
+      onProgress: (_) {
+        if (!started.isCompleted) started.complete();
+      },
+      onComplete: () => finished.complete(null),
+      onError: finished.complete,
+    );
+
+    test('a second worker starts only when another task needs it', () async {
+      final pool = DownloadIsolatePool.forTesting(
+        poolSize: 6,
+        workerEntryPoint: fakeWorker,
+      );
+      addTearDown(pool.dispose);
+      expect(pool.workerCount, 0);
+      expect(pool.activeWorkers, 0);
+      final started = Completer<void>();
+      final cancelled = Completer<Object?>();
+      await submit(pool, 'blocked', started, cancelled);
+      await started.future;
+      expect(pool.workerCount, 1);
+      expect(pool.activeWorkers, 1);
+
+      final finished = Completer<Object?>();
+      await submit(pool, 'another', Completer(), finished);
+      expect(await finished.future, isNull);
+      expect(pool.workerCount, 2);
+
+      pool.cancelTask('blocked');
+      expect(await cancelled.future, isA<Exception>());
+      final next = Completer<Object?>();
+      await submit(pool, 'reuse', Completer(), next);
+      expect(await next.future, isNull);
+      expect(pool.workerCount, 1);
+      expect(pool.activeWorkers, 0);
+    });
+
+    test('a duplicate waits without blocking unrelated chapters', () async {
+      final pool = DownloadIsolatePool.forTesting(
+        poolSize: 2,
+        workerEntryPoint: fakeWorker,
+      );
+      addTearDown(pool.dispose);
+      final active = Completer<Object?>();
+      final duplicate = Completer<Object?>();
+      final other = Completer<Object?>();
+      final started = Completer<void>();
+      final queued = Completer<void>();
+      await submit(pool, 'blocked', started, active);
+      await started.future;
+      await submit(pool, 'blocked', queued, duplicate);
+      await submit(pool, 'other', Completer(), other);
+      expect(await other.future, isNull);
+      expect(queued.isCompleted, isFalse);
+      expect(pool.pendingTasks, 1);
+      expect(pool.activeWorkers, 1);
+
+      pool.cancelTask('blocked');
+      expect(await duplicate.future, isA<Exception>());
+      expect(await active.future, isA<Exception>());
+      expect(pool.pendingTasks, 0);
+      expect(pool.activeWorkers, 0);
+    });
+
+    test('disposing settles both an active and a waiting download', () async {
+      final pool = DownloadIsolatePool.forTesting(workerEntryPoint: fakeWorker);
+      final started = Completer<void>();
+      final active = Completer<Object?>();
+      final waiting = Completer<Object?>();
+      await submit(pool, 'blocked', started, active);
+      await started.future;
+      await submit(pool, 'waiting', Completer(), waiting);
+      expect(pool.pendingTasks, 1);
+      pool.dispose();
+      expect(await active.future, isA<Exception>());
+      expect(await waiting.future, isA<Exception>());
+      expect(pool.workerCount, 0);
+      expect(pool.activeWorkers, 0);
+      expect(pool.pendingTasks, 0);
+    });
+
+    test('tasks get an error if the first worker fails to start', () async {
+      final pool = DownloadIsolatePool.forTesting(
+        workerEntryPoint: brokenWorker,
+      );
+      addTearDown(pool.dispose);
+      final failed = Completer<Object?>();
+      await submit(pool, 'first', Completer(), failed);
+      expect(await failed.future, isA<DownloadPoolException>());
+      expect(pool.pendingTasks, 0);
+      expect(pool.activeWorkers, 0);
+    });
+  });
+
   test(
     'cancellation during cold worker initialization prevents submission',
     () async {

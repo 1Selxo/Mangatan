@@ -217,6 +217,30 @@ class SourceRepository {
       .itemTypeEqualTo(itemType)
       .watch(fireImmediately: true);
 
+  // The repository counts screen needs no extension code or preferences.
+  Stream<List<Repo?>> watchRepositoriesByItemType(ItemType itemType) => isar
+      .sources
+      .filter()
+      .itemTypeEqualTo(itemType)
+      .repoProperty()
+      .watch(fireImmediately: true);
+
+  // Restrict settings to the APK URL before decoding rows. A package may
+  // expose several native source IDs. Its metadata is checked by the caller.
+  List<Source> mihonPackageCandidates(Source selected) {
+    final url = selected.sourceCodeUrl;
+    final query = isar.sources
+        .filter()
+        .itemTypeEqualTo(selected.itemType)
+        .sourceCodeLanguageEqualTo(SourceCodeLanguage.mihon);
+    if (url == null || url.isEmpty) {
+      return query
+          .group((q) => q.sourceCodeUrlIsNull().or().sourceCodeUrlIsEmpty())
+          .findAllSync();
+    }
+    return query.sourceCodeUrlEqualTo(url).findAllSync();
+  }
+
   Stream<List<Source>> watchActiveByItemType(ItemType itemType) => isar.sources
       .where()
       .isActiveEqualTo(true)
@@ -263,22 +287,38 @@ class SourceRepository {
 
   // Marks source as the last one tapped into within itemType, so it sorts
   // first next time; every other source of that itemType loses the flag.
-  Future<void> markLastUsed(ItemType itemType, int? sourceId) =>
-      dbWriteQueue.run(
-        () => isar.writeTxn(() async {
-          final sources = await isar.sources
-              .filter()
-              .idIsNotNull()
-              .itemTypeEqualTo(itemType)
-              .findAll();
-          final updated = sources.map((src) {
-            return src
-              ..lastUsed = src.id == sourceId
-              ..updatedAt = DateTime.now().millisecondsSinceEpoch;
-          }).toList();
-          await isar.sources.putAll(updated);
-        }),
-      );
+  Future<void> markLastUsed(
+    ItemType itemType,
+    int? sourceId,
+  ) => dbWriteQueue.run(
+    () => isar.writeTxn(() async {
+      // Each row may carry a full APK. Read only IDs first so opening a
+      // source never decodes, rewrites or re-timestamps the whole catalogue.
+      final previous = await isar.sources
+          .filter()
+          .itemTypeEqualTo(itemType)
+          .lastUsedEqualTo(true)
+          .idProperty()
+          .findAll();
+      final changed = [
+        for (final id in previous)
+          if (id != sourceId) id,
+        if (sourceId != null && !previous.contains(sourceId)) sourceId,
+      ];
+      if (changed.isEmpty) return;
+      final rows = await isar.sources.getAll(changed);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final updated = <Source>[];
+      for (final source in rows) {
+        if (source == null || source.itemType != itemType) continue;
+        source
+          ..lastUsed = source.id == sourceId
+          ..updatedAt = now;
+        updated.add(source);
+      }
+      if (updated.isNotEmpty) await isar.sources.putAll(updated);
+    }),
+  );
 
   Future<void> putAll(List<Source> sources) => dbWriteQueue.run(
     () => isar.writeTxnSync(() => isar.sources.putAllSync(sources)),

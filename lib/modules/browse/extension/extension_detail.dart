@@ -33,8 +33,8 @@ import 'package:mangayomi/services/reconcile_mihon_sources.dart';
 import 'package:mangayomi/services/uninstall_extension.dart';
 import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 import 'package:mangayomi/utils/language.dart';
-import 'package:isar_community/isar.dart';
 import 'package:mangayomi/repositories/db_write_queue.dart';
+import 'package:mangayomi/repositories/source_repository.dart';
 import 'package:mangayomi/utils/ascii_json.dart';
 
 class ExtensionDetail extends ConsumerStatefulWidget {
@@ -83,9 +83,12 @@ class _ExtensionDetailState extends ConsumerState<ExtensionDetail> {
   }
 
   List<Source> _loadPackageSources(Source selectedSource) {
+    if (selectedSource.sourceCodeLanguage != SourceCodeLanguage.mihon) {
+      return [selectedSource];
+    }
     return extensionSettingsSources(
       selectedSource,
-      isar.sources.filter().idIsNotNull().findAllSync(),
+      sourceRepository.mihonPackageCandidates(selectedSource),
     );
   }
 
@@ -132,7 +135,7 @@ class _ExtensionDetailState extends ConsumerState<ExtensionDetail> {
         ),
       ),
     ]);
-    if (!mounted) return;
+    if (!mounted || sourceId != _dictionaryProfileSourceId) return;
     final profiles = values[0] as List<DictionaryProfile>;
     final overrideId = values[1] as String;
     final autoProfile = values[2] as DictionaryProfile;
@@ -164,7 +167,8 @@ class _ExtensionDetailState extends ConsumerState<ExtensionDetail> {
   Future<void> _refreshMihonPreferences({
     SourcePreference? changedPreference,
   }) async {
-    if (_isRefreshingPreferences ||
+    if (!mounted ||
+        _isRefreshingPreferences ||
         source.sourceCodeLanguage != SourceCodeLanguage.mihon ||
         source.sourceCode?.isEmpty != false) {
       return;

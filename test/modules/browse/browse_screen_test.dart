@@ -12,6 +12,7 @@ import 'package:mangayomi/l10n/generated/app_localizations.dart';
 import 'package:mangayomi/l10n/l10n_delegates.dart';
 import 'package:mangayomi/main.dart' as app;
 import 'package:mangayomi/models/manga.dart';
+import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/modules/browse/browse_screen.dart';
 import 'package:mangayomi/modules/browse/extension/extension_package.dart';
@@ -20,6 +21,8 @@ import 'package:mangayomi/modules/browse/extension/providers/extensions_provider
 import 'package:mangayomi/modules/browse/sources/sources_screen.dart';
 import 'package:mangayomi/providers/reader_state_provider.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
+import 'package:mangayomi/repositories/db_write_queue.dart';
+import 'package:mangayomi/repositories/source_repository.dart';
 import 'package:mangayomi/services/fetch_item_sources.dart';
 import 'package:shiori/shiori.dart';
 
@@ -55,6 +58,100 @@ void main() {
     if (await dir.exists()) await dir.delete(recursive: true);
   });
 
+  test(
+    'last used only rewrites changed flags within the current media type',
+    () async {
+      dbWriteQueue.reset();
+      final rows = [
+        Source(id: 801, itemType: ItemType.novel, lastUsed: true),
+        Source(id: 802, itemType: ItemType.novel, lastUsed: true),
+        Source(id: 803, itemType: ItemType.novel),
+        Source(
+          id: 804,
+          itemType: ItemType.novel,
+          updatedAt: 42,
+          sourceCode: 'unchanged',
+        ),
+        Source(
+          id: 805,
+          itemType: ItemType.anime,
+          lastUsed: true,
+          updatedAt: 123,
+        ),
+      ];
+      final ids = rows.map((row) => row.id!).toList();
+      await db.writeTxn(() => db.sources.putAll(rows));
+      addTearDown(() => db.writeTxn(() => db.sources.deleteAll(ids)));
+
+      await sourceRepository.markLastUsed(ItemType.novel, 803);
+      final updated = await db.sources.getAll(ids);
+      expect(updated.map((row) => row!.lastUsed), [
+        false,
+        false,
+        true,
+        false,
+        true,
+      ]);
+      expect(updated[3]!.updatedAt, 42);
+      expect(updated[3]!.sourceCode, 'unchanged');
+      expect(updated[4]!.updatedAt, 123);
+      final selected = updated[2]!..updatedAt = 99;
+      await db.writeTxn(() => db.sources.put(selected));
+      await sourceRepository.markLastUsed(ItemType.novel, 803);
+      expect((await db.sources.get(803))!.updatedAt, 99);
+      await sourceRepository.markLastUsed(ItemType.novel, null);
+      expect((await db.sources.get(803))!.lastUsed, isFalse);
+    },
+  );
+
+  test(
+    'settings read relevant APK siblings and repository fields only',
+    () async {
+      Source row(int id, {String? url, ItemType type = ItemType.novel}) =>
+          Source(
+            id: id,
+            itemType: type,
+            sourceCodeUrl: url,
+            repo: Repo(jsonUrl: 'repo-$id'),
+          )..sourceCodeLanguage = SourceCodeLanguage.mihon;
+      final rows = [
+        row(810, url: 'one.apk'),
+        row(811, url: 'one.apk'),
+        row(812, url: 'other.apk'),
+        row(813, url: 'one.apk', type: ItemType.anime),
+        row(814),
+        row(815, url: ''),
+        Source(id: 816, itemType: ItemType.novel, sourceCodeUrl: 'one.apk'),
+      ];
+      final ids = rows.map((row) => row.id!).toList();
+      await db.writeTxn(() => db.sources.putAll(rows));
+      addTearDown(() => db.writeTxn(() => db.sources.deleteAll(ids)));
+
+      expect(
+        sourceRepository.mihonPackageCandidates(rows[0]).map((r) => r.id),
+        unorderedEquals([810, 811]),
+      );
+      expect(
+        sourceRepository.mihonPackageCandidates(rows[4]).map((r) => r.id),
+        unorderedEquals([814, 815]),
+      );
+      final repos = await sourceRepository
+          .watchRepositoriesByItemType(ItemType.novel)
+          .first;
+      expect(
+        repos.map((r) => r?.jsonUrl),
+        unorderedEquals([
+          'repo-810',
+          'repo-811',
+          'repo-812',
+          'repo-814',
+          'repo-815',
+          null,
+        ]),
+      );
+    },
+  );
+
   Future<void> settle(WidgetTester tester) async {
     for (var i = 0; i < 8; i++) {
       await tester.runAsync(
@@ -69,6 +166,53 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await settle(tester);
   }
+
+  testWidgets(
+    'legacy source rows tolerate missing flags, names and languages',
+    (tester) async {
+      const type = ItemType.manga;
+      final legacy = Source(
+        id: 12345,
+        name: null,
+        lang: null,
+        isPinned: null,
+        lastUsed: null,
+        isAdded: true,
+        isActive: true,
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            getSourcesStreamProvider(type)
+                .overrideWith((_) => Stream.value([legacy])),
+          ],
+          child: MaterialApp(
+            theme: buildShioriTheme(
+              brightness: Brightness.dark,
+              colors: FlexColor.schemesList[2].dark,
+              tintSurfaces: false,
+              blendLevel: 10,
+              density: ShioriDensity.phone,
+            ),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SourcesScreen(
+                itemType: type,
+                tabIndex: (_) {},
+                tabs: const [],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('12345'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await unmountBrowse(tester);
+    },
+  );
 
   testWidgets(
     'Update all survives a disappearing section and does not run twice',

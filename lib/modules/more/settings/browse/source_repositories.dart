@@ -43,10 +43,12 @@ const _repositoryPresets = {
 /// sources as a refresh adds or drops some.
 final repoSourceCountsProvider =
     StreamProvider.family<Map<String?, int>, ItemType>((ref, itemType) {
-      return sourceRepository.watchByItemType(itemType).map((sources) {
+      return sourceRepository.watchRepositoriesByItemType(itemType).map((
+        repos,
+      ) {
         final counts = <String?, int>{};
-        for (final source in sources) {
-          final url = source.repo?.jsonUrl;
+        for (final repo in repos) {
+          final url = repo?.jsonUrl;
           counts[url] = (counts[url] ?? 0) + 1;
         }
         return counts;

@@ -17,6 +17,13 @@ import 'package:mangayomi/utils/language.dart';
 
 enum _SourceAction { latest, dictionary, pin }
 
+/// Legacy imports can omit the display name or language.
+String sourceListName(Source source) {
+  if (source.name?.isNotEmpty == true) return source.name!;
+  if (source.baseUrl?.isNotEmpty == true) return source.baseUrl!;
+  return source.id?.toString() ?? '';
+}
+
 class SourceListTile extends StatelessWidget {
   final ItemType itemType;
   final Source source;
@@ -75,7 +82,7 @@ class SourceListTile extends StatelessWidget {
           subtitle: SourceMeta(source: source),
           title: Text(
             !isLocal
-                ? source.name!
+                ? sourceListName(source)
                 : "${context.l10n.local_source} ${source.itemType.localized(context.l10n)}",
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
@@ -178,14 +185,7 @@ class TvSourceRow extends StatelessWidget {
 
   void _openPopular(BuildContext context) {
     if (!isLocal) {
-      final sources = sourceRepository.getByItemType(itemType);
-      final now = DateTime.now().millisecondsSinceEpoch;
-      for (var src in sources) {
-        src
-          ..lastUsed = src.id == source.id
-          ..updatedAt = now;
-      }
-      sourceRepository.putAll(sources);
+      sourceRepository.markLastUsed(itemType, source.id);
     }
     context.push('/mangaHome', extra: (source, false));
   }
@@ -215,7 +215,7 @@ class TvSourceRow extends StatelessWidget {
                         children: [
                           Text(
                             !isLocal
-                                ? source.name!
+                                ? sourceListName(source)
                                 : "${context.l10n.local_source} ${source.itemType.localized(context.l10n)}",
                             style: context.shiori.text.body,
                             maxLines: 1,
@@ -250,14 +250,16 @@ class TvSourceRow extends StatelessWidget {
             TvRowButton(
               focusNode: pinNode,
               onTap: () {
-                sourceRepository.save(source..isPinned = !source.isPinned!);
+                sourceRepository.save(
+                  source..isPinned = source.isPinned != true,
+                );
               },
               child: Padding(
                 padding: const EdgeInsets.all(ShioriSpace.s12),
                 child: Icon(
                   Symbols.push_pin_rounded,
-                  fill: source.isPinned! ? 1 : 0,
-                  color: source.isPinned!
+                  fill: source.isPinned == true ? 1 : 0,
+                  color: source.isPinned == true
                       ? context.shiori.color.accentInk
                       : null,
                 ),
@@ -337,7 +339,7 @@ class SourceMeta extends StatelessWidget {
         // dictionary profile button makes wider on a phone.
         Flexible(
           child: Text(
-            languageName(context, source.lang!.toLowerCase()),
+            languageName(context, source.lang?.toLowerCase() ?? ''),
             style: tokens.caption,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,

@@ -159,10 +159,14 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
               ),
             );
           }
-          final lastUsedEntries = sources.where((e) => e.lastUsed!).toList();
-          final isPinnedEntries = sources.where((e) => e.isPinned!).toList();
+          final lastUsedEntries = sources
+              .where((e) => e.lastUsed == true)
+              .toList();
+          final isPinnedEntries = sources
+              .where((e) => e.isPinned == true)
+              .toList();
           final allEntriesWithoutIspinned = sources
-              .where((element) => !element.isPinned!)
+              .where((element) => element.isPinned != true)
               .toList();
           final showWarning = sources
               .where((e) => e.sourceCodeLanguage == SourceCodeLanguage.mihon)
@@ -192,7 +196,7 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
                   },
                   groupComparator: (group1, group2) => group1.compareTo(group2),
                   itemComparator: (item1, item2) =>
-                      item1.name!.compareTo(item2.name!),
+                      sourceListName(item1).compareTo(sourceListName(item2)),
                   order: GroupedListOrder.ASC,
                 ),
                 CustomSliverGroupedListView<Source, String>(
@@ -205,13 +209,13 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
                   },
                   groupComparator: (group1, group2) => group1.compareTo(group2),
                   itemComparator: (item1, item2) =>
-                      item1.name!.compareTo(item2.name!),
+                      sourceListName(item1).compareTo(sourceListName(item2)),
                   order: GroupedListOrder.ASC,
                 ),
                 CustomSliverGroupedListView<Source, String>(
                   elements: allEntriesWithoutIspinned,
                   groupBy: (element) =>
-                      languageName(context, element.lang!.toLowerCase()),
+                      languageName(context, element.lang?.toLowerCase() ?? ''),
                   groupSeparatorBuilder: (String groupByValue) =>
                       ShioriSectionHeader(title: groupByValue, overline: true),
                   itemBuilder: (context, Source element) {
@@ -219,7 +223,7 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
                   },
                   groupComparator: (group1, group2) => group1.compareTo(group2),
                   itemComparator: (item1, item2) =>
-                      item1.name!.compareTo(item2.name!),
+                      sourceListName(item1).compareTo(sourceListName(item2)),
                   order: GroupedListOrder.ASC,
                 ),
                 SliverToBoxAdapter(

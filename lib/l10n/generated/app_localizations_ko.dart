@@ -3380,14 +3380,14 @@ class AppLocalizationsKo extends AppLocalizations {
       '이 플랫폼에서는 공유 기능을 사용할 수 없어 클립보드에 복사되었습니다.';
 
   @override
-  String get onboarding_title => 'Mangayomi에 오신 것을 환영합니다';
+  String get onboarding_title => 'Mangatan에 오신 것을 환영합니다';
 
   @override
   String get onboarding_language_title => '언어 선택';
 
   @override
   String get onboarding_language_body =>
-      'Mangayomi가 이 언어로 표시됩니다. 나중에 테마 설정에서 변경할 수 있습니다.';
+      'Mangatan가 이 언어로 표시됩니다. 나중에 테마 설정에서 변경할 수 있습니다.';
 
   @override
   String get onboarding_nav_grouped_body =>
@@ -3467,7 +3467,7 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get onboarding_body =>
-      'Mangayomi에는 기본 소스가 포함되어 있지 않습니다. 저장소를 추가하면 확장 프로그램을 설치하여 탐색할 수 있습니다.';
+      'Mangatan에는 기본 소스가 포함되어 있지 않습니다. 저장소를 추가하면 확장 프로그램을 설치하여 탐색할 수 있습니다.';
 
   @override
   String get onboarding_add => '저장소 추가';

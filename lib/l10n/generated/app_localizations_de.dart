@@ -3481,14 +3481,14 @@ class AppLocalizationsDe extends AppLocalizations {
       'Teilen nicht verfügbar, in Zwischenablage kopiert.';
 
   @override
-  String get onboarding_title => 'Willkommen bei Mangayomi';
+  String get onboarding_title => 'Willkommen bei Mangatan';
 
   @override
   String get onboarding_language_title => 'Wähle deine Sprache';
 
   @override
   String get onboarding_language_body =>
-      'Mangayomi wird in dieser Sprache angezeigt. Du kannst sie später unter Erscheinungsbild ändern.';
+      'Mangatan wird in dieser Sprache angezeigt. Du kannst sie später unter Erscheinungsbild ändern.';
 
   @override
   String get onboarding_nav_grouped_body =>

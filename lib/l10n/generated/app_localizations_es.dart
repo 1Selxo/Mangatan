@@ -3496,14 +3496,14 @@ class AppLocalizationsEs extends AppLocalizations {
       'La función de compartir no está disponible en esta plataforma, por lo que se copió al portapapeles.';
 
   @override
-  String get onboarding_title => 'Bienvenido a Mangayomi';
+  String get onboarding_title => 'Bienvenido a Mangatan';
 
   @override
   String get onboarding_language_title => 'Elige tu idioma';
 
   @override
   String get onboarding_language_body =>
-      'Mangayomi se muestra en este idioma. Puedes cambiarlo más tarde en Apariencia.';
+      'Mangatan se muestra en este idioma. Puedes cambiarlo más tarde en Apariencia.';
 
   @override
   String get onboarding_nav_grouped_body =>
@@ -3586,7 +3586,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get onboarding_body =>
-      'Mangayomi no incluye fuentes propias. Agrega un repositorio para que sus extensiones estén disponibles para instalar y explorar.';
+      'Mangatan no incluye fuentes propias. Agrega un repositorio para que sus extensiones estén disponibles para instalar y explorar.';
 
   @override
   String get onboarding_add => 'Agregar repositorio';
@@ -8644,14 +8644,14 @@ class AppLocalizationsEs419 extends AppLocalizationsEs {
       'La función de compartir no está disponible en esta plataforma, por lo que se copió al portapapeles.';
 
   @override
-  String get onboarding_title => 'Bienvenido a Mangayomi';
+  String get onboarding_title => 'Bienvenido a Mangatan';
 
   @override
   String get onboarding_language_title => 'Elige tu idioma';
 
   @override
   String get onboarding_language_body =>
-      'Mangayomi se muestra en este idioma. Puedes cambiarlo más tarde en Apariencia.';
+      'Mangatan se muestra en este idioma. Puedes cambiarlo más tarde en Apariencia.';
 
   @override
   String get onboarding_nav_grouped_body =>
@@ -8734,7 +8734,7 @@ class AppLocalizationsEs419 extends AppLocalizationsEs {
 
   @override
   String get onboarding_body =>
-      'Mangayomi no incluye fuentes propias. Agrega un repositorio para que sus extensiones estén disponibles para instalar y explorar.';
+      'Mangatan no incluye fuentes propias. Agrega un repositorio para que sus extensiones estén disponibles para instalar y explorar.';
 
   @override
   String get onboarding_add => 'Agregar repositorio';

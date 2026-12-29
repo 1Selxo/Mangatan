@@ -3463,14 +3463,14 @@ class AppLocalizationsTr extends AppLocalizations {
       'Paylaşım kullanılamıyor, panoya kopyalandı.';
 
   @override
-  String get onboarding_title => 'Mangayomi\'ye Hoş Geldiniz';
+  String get onboarding_title => 'Mangatan\'a Hoş Geldiniz';
 
   @override
   String get onboarding_language_title => 'Dilinizi seçin';
 
   @override
   String get onboarding_language_body =>
-      'Mangayomi bu dilde gösterilir. Daha sonra Görünüm bölümünden değiştirebilirsiniz.';
+      'Mangatan bu dilde gösterilir. Daha sonra Görünüm bölümünden değiştirebilirsiniz.';
 
   @override
   String get onboarding_nav_grouped_body =>

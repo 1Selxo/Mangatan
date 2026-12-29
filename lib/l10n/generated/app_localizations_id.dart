@@ -3459,14 +3459,14 @@ class AppLocalizationsId extends AppLocalizations {
       'Berbagi tidak tersedia, disalin ke papan klip.';
 
   @override
-  String get onboarding_title => 'Selamat datang di Mangayomi';
+  String get onboarding_title => 'Selamat datang di Mangatan';
 
   @override
   String get onboarding_language_title => 'Pilih bahasa Anda';
 
   @override
   String get onboarding_language_body =>
-      'Mangayomi ditampilkan dalam bahasa ini. Anda bisa mengubahnya nanti di Tampilan.';
+      'Mangatan ditampilkan dalam bahasa ini. Anda bisa mengubahnya nanti di Tampilan.';
 
   @override
   String get onboarding_nav_grouped_body =>

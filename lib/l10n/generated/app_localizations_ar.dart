@@ -3453,14 +3453,14 @@ class AppLocalizationsAr extends AppLocalizations {
       'المشاركة غير متاحة، تم النسخ إلى الحافظة.';
 
   @override
-  String get onboarding_title => 'مرحباً بك في Mangayomi';
+  String get onboarding_title => 'مرحباً بك في Mangatan';
 
   @override
   String get onboarding_language_title => 'اختر لغتك';
 
   @override
   String get onboarding_language_body =>
-      'يُعرض Mangayomi بهذه اللغة. يمكنك تغييرها لاحقًا من المظهر.';
+      'يُعرض Mangatan بهذه اللغة. يمكنك تغييرها لاحقًا من المظهر.';
 
   @override
   String get onboarding_nav_grouped_body =>

@@ -3440,14 +3440,14 @@ class AppLocalizationsTh extends AppLocalizations {
       'ไม่สามารถแชร์ได้ จึงคัดลอกไปยังคลิปบอร์ดแทน';
 
   @override
-  String get onboarding_title => 'ยินดีต้อนรับสู่ Mangayomi';
+  String get onboarding_title => 'ยินดีต้อนรับสู่ Mangatan';
 
   @override
   String get onboarding_language_title => 'เลือกภาษาของคุณ';
 
   @override
   String get onboarding_language_body =>
-      'Mangayomi จะแสดงเป็นภาษานี้ คุณเปลี่ยนได้ภายหลังในส่วนรูปลักษณ์';
+      'Mangatan จะแสดงเป็นภาษานี้ คุณเปลี่ยนได้ภายหลังในส่วนรูปลักษณ์';
 
   @override
   String get onboarding_nav_grouped_body =>

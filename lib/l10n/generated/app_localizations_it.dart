@@ -3490,14 +3490,14 @@ class AppLocalizationsIt extends AppLocalizations {
       'Condivisione non disponibile, copiato negli appunti.';
 
   @override
-  String get onboarding_title => 'Benvenuto in Mangayomi';
+  String get onboarding_title => 'Benvenuto in Mangatan';
 
   @override
   String get onboarding_language_title => 'Scegli la tua lingua';
 
   @override
   String get onboarding_language_body =>
-      'Mangayomi viene mostrato in questa lingua. Puoi cambiarla più tardi in Aspetto.';
+      'Mangatan viene mostrato in questa lingua. Puoi cambiarla più tardi in Aspetto.';
 
   @override
   String get onboarding_nav_grouped_body =>

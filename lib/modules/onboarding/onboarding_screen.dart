@@ -545,17 +545,13 @@ class _OnboardingScreenState extends ConsumerState<_OnboardingBody>
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              // The app's own mark rather than a stock glyph. icon.png is
-              // the bare silhouette, tinted against the background the same
-              // way the More and About screens tint it. The full colour
-              // icons are drawn on a white tile, which reads as a bright
-              // block on a dark theme, so they are not used here.
+              // Mangatan's icon is a full-colour tile. Tinting its alpha
+              // channel turns it into a solid rectangle.
               Image.asset(
                 appIconAssets[2],
                 height: isTv ? 96 : 80,
-                color: theme.brightness == Brightness.light
-                    ? Colors.black
-                    : Colors.white,
+                cacheWidth: isTv ? 288 : 240,
+                excludeFromSemantics: true,
                 fit: BoxFit.contain,
               ),
               const SizedBox(height: 16),

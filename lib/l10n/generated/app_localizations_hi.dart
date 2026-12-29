@@ -3455,14 +3455,14 @@ class AppLocalizationsHi extends AppLocalizations {
       'साझाकरण उपलब्ध नहीं है, क्लिपबोर्ड पर कॉपी किया गया।';
 
   @override
-  String get onboarding_title => 'Mangayomi में आपका स्वागत है';
+  String get onboarding_title => 'Mangatan में आपका स्वागत है';
 
   @override
   String get onboarding_language_title => 'अपनी भाषा चुनें';
 
   @override
   String get onboarding_language_body =>
-      'Mangayomi इसी भाषा में दिखेगा। आप इसे बाद में रूप-रंग में बदल सकते हैं।';
+      'Mangatan इसी भाषा में दिखेगा। आप इसे बाद में रूप-रंग में बदल सकते हैं।';
 
   @override
   String get onboarding_nav_grouped_body =>

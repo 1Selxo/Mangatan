@@ -6198,7 +6198,7 @@ abstract class AppLocalizations {
   /// No description provided for @onboarding_title.
   ///
   /// In en, this message translates to:
-  /// **'Welcome to Mangayomi'**
+  /// **'Welcome to Mangatan'**
   String get onboarding_title;
 
   /// No description provided for @onboarding_language_title.
@@ -6210,7 +6210,7 @@ abstract class AppLocalizations {
   /// No description provided for @onboarding_language_body.
   ///
   /// In en, this message translates to:
-  /// **'Mangayomi is shown in this language. You can change it later under Appearance.'**
+  /// **'Mangatan is shown in this language. You can change it later under Appearance.'**
   String get onboarding_language_body;
 
   /// No description provided for @onboarding_nav_grouped_body.
@@ -6348,7 +6348,7 @@ abstract class AppLocalizations {
   /// No description provided for @onboarding_body.
   ///
   /// In en, this message translates to:
-  /// **'Mangayomi comes with no sources of its own. Add a repository and the extensions it holds become available to install and browse.'**
+  /// **'Mangatan comes with no sources of its own. Add a repository and the extensions it holds become available to install and browse.'**
   String get onboarding_body;
 
   /// No description provided for @onboarding_add.

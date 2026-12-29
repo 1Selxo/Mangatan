@@ -3467,14 +3467,14 @@ class AppLocalizationsFa extends AppLocalizations {
       'اشتراک‌گذاری در این پلتفرم در دسترس نیست، بنابراین در کلیپ‌بورد کپی شد.';
 
   @override
-  String get onboarding_title => 'به Mangayomi خوش آمدید';
+  String get onboarding_title => 'به Mangatan خوش آمدید';
 
   @override
   String get onboarding_language_title => 'زبان خود را انتخاب کنید';
 
   @override
   String get onboarding_language_body =>
-      'برنامه Mangayomi به این زبان نمایش داده می‌شود. می‌توانید بعداً آن را در بخش «ظاهر» تغییر دهید.';
+      'برنامه Mangatan به این زبان نمایش داده می‌شود. می‌توانید بعداً آن را در بخش «ظاهر» تغییر دهید.';
 
   @override
   String get onboarding_nav_grouped_body =>
@@ -3556,7 +3556,7 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get onboarding_body =>
-      'برنامه Mangayomi به‌خودی‌خود هیچ منبعی ندارد. یک مخزن اضافه کنید تا افزونه‌های موجود در آن برای نصب و مرور در دسترس قرار گیرند.';
+      'برنامه Mangatan به‌خودی‌خود هیچ منبعی ندارد. یک مخزن اضافه کنید تا افزونه‌های موجود در آن برای نصب و مرور در دسترس قرار گیرند.';
 
   @override
   String get onboarding_add => 'افزودن مخزن';

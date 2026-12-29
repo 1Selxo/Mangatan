@@ -3362,14 +3362,14 @@ class AppLocalizationsJa extends AppLocalizations {
   String get share_unavailable_copied => '共有機能が利用できないためクリップボードにコピーしました。';
 
   @override
-  String get onboarding_title => 'Mangayomiへようこそ';
+  String get onboarding_title => 'Mangatanへようこそ';
 
   @override
   String get onboarding_language_title => '言語を選択';
 
   @override
   String get onboarding_language_body =>
-      'Mangayomi はこの言語で表示されます。あとで「外観」から変更できます。';
+      'Mangatan はこの言語で表示されます。あとで「外観」から変更できます。';
 
   @override
   String get onboarding_nav_grouped_body =>

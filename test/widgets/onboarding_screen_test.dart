@@ -147,7 +147,7 @@ void main() {
       tester,
     ) async {
       await pump(tester);
-      expect(find.text('Welcome to Mangayomi'), findsOneWidget);
+      expect(find.text('Welcome to Mangatan'), findsOneWidget);
       for (final label in ['Manga', 'Anime', 'Novel']) {
         expect(find.widgetWithText(FilterChip, label), findsOneWidget);
       }
@@ -409,7 +409,7 @@ void main() {
 
       await tester.tap(find.widgetWithIcon(IconButton, Icons.arrow_back));
       await tester.pumpAndSettle();
-      expect(find.text('Welcome to Mangayomi'), findsOneWidget);
+      expect(find.text('Welcome to Mangatan'), findsOneWidget);
       expect(find.widgetWithIcon(IconButton, Icons.arrow_back), findsNothing);
     });
 
@@ -428,7 +428,7 @@ void main() {
       await tester.tap(find.widgetWithIcon(IconButton, Icons.arrow_back));
       await tester.pumpAndSettle();
       expect(find.text('Your libraries'), findsNothing);
-      expect(find.text('Welcome to Mangayomi'), findsOneWidget);
+      expect(find.text('Welcome to Mangatan'), findsOneWidget);
     });
   });
 
@@ -529,31 +529,20 @@ void main() {
     }
   });
 
-  group('the app mark', () {
-    Image logo(WidgetTester tester) =>
-        tester.widget<Image>(find.byType(Image).first);
-
-    String asset(WidgetTester tester) =>
-        (logo(tester).image as AssetImage).assetName;
-
-    testWidgets('is the silhouette, tinted white, on a dark theme', (
+  for (final brightness in Brightness.values) {
+    testWidgets('keeps the full-colour icon visible in $brightness', (
       tester,
     ) async {
-      await pump(tester, brightness: Brightness.dark);
-      expect(asset(tester), 'assets/app_icons/icon.png');
-      expect(logo(tester).color, Colors.white);
+      await pump(tester, brightness: brightness);
+      final logo = tester.widget<Image>(find.byType(Image).first);
+      final resized = logo.image as ResizeImage;
+      expect(
+        (resized.imageProvider as AssetImage).assetName,
+        'assets/app_icons/icon.png',
+      );
+      expect(logo.color, isNull);
     });
-
-    testWidgets('is the same silhouette, tinted black, on a light theme', (
-      tester,
-    ) async {
-      // The mark is a silhouette, so it vanishes into one background or the
-      // other unless the tint is flipped with the theme.
-      await pump(tester, brightness: Brightness.light);
-      expect(asset(tester), 'assets/app_icons/icon.png');
-      expect(logo(tester).color, Colors.black);
-    });
-  });
+  }
 
   group('on a TV', () {
     setUp(() {

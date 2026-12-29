@@ -3,11 +3,6 @@ import 'package:shiori/shiori.dart';
 import 'package:mangayomi/utils/constant.dart';
 
 /// The full screen shown while the app finishes starting up.
-///
-/// This used to paint a fixed white background with a black icon, which meant a
-/// full screen white flash on every cold start under a dark theme. Both colours
-/// now come from the active scheme, so the splash matches whatever palette the
-/// user picked.
 class LoadingIcon extends StatelessWidget {
   const LoadingIcon({super.key});
 
@@ -18,7 +13,7 @@ class LoadingIcon extends StatelessWidget {
       body: Center(
         child: Image.asset(
           appIconAssets[2],
-          color: context.shiori.color.fg,
+          cacheWidth: 300,
           fit: BoxFit.cover,
           height: 100,
         ),

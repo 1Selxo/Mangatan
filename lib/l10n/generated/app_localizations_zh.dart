@@ -3323,13 +3323,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get share_unavailable_copied => '此平台不支持分享，已复制到剪贴板。';
 
   @override
-  String get onboarding_title => '欢迎使用 Mangayomi';
+  String get onboarding_title => '欢迎使用 Mangatan';
 
   @override
   String get onboarding_language_title => '选择语言';
 
   @override
-  String get onboarding_language_body => 'Mangayomi 将以此语言显示。之后可在“外观”中更改。';
+  String get onboarding_language_body => 'Mangatan 将以此语言显示。之后可在“外观”中更改。';
 
   @override
   String get onboarding_nav_grouped_body =>

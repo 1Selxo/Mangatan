@@ -3497,14 +3497,14 @@ class AppLocalizationsRu extends AppLocalizations {
       'Отправка недоступна, скопировано в буфер обмена.';
 
   @override
-  String get onboarding_title => 'Добро пожаловать в Mangayomi';
+  String get onboarding_title => 'Добро пожаловать в Mangatan';
 
   @override
   String get onboarding_language_title => 'Выберите язык';
 
   @override
   String get onboarding_language_body =>
-      'Mangayomi отображается на этом языке. Его можно изменить позже в разделе «Оформление».';
+      'Mangatan отображается на этом языке. Его можно изменить позже в разделе «Оформление».';
 
   @override
   String get onboarding_nav_grouped_body =>

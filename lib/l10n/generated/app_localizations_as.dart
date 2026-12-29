@@ -3454,14 +3454,14 @@ class AppLocalizationsAs extends AppLocalizations {
       'শ্বেয়াৰ উপলব্ধ নহয়, ক্লিপব\'ৰ্ডলৈ কপি কৰা হ\'ল।';
 
   @override
-  String get onboarding_title => 'Mangayomi লৈ স্বাগতম';
+  String get onboarding_title => 'Mangatan লৈ স্বাগতম';
 
   @override
   String get onboarding_language_title => 'আপোনাৰ ভাষা বাছক';
 
   @override
   String get onboarding_language_body =>
-      'Mangayomi এই ভাষাত দেখুওৱা হ\'ব। পিছত ৰূপ-সজ্জাত সলনি কৰিব পাৰে।';
+      'Mangatan এই ভাষাত দেখুওৱা হ\'ব। পিছত ৰূপ-সজ্জাত সলনি কৰিব পাৰে।';
 
   @override
   String get onboarding_nav_grouped_body =>

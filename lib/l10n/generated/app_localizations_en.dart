@@ -3451,14 +3451,14 @@ class AppLocalizationsEn extends AppLocalizations {
       'Sharing isn\'t available on this platform, so it was copied to the clipboard instead.';
 
   @override
-  String get onboarding_title => 'Welcome to Mangayomi';
+  String get onboarding_title => 'Welcome to Mangatan';
 
   @override
   String get onboarding_language_title => 'Choose your language';
 
   @override
   String get onboarding_language_body =>
-      'Mangayomi is shown in this language. You can change it later under Appearance.';
+      'Mangatan is shown in this language. You can change it later under Appearance.';
 
   @override
   String get onboarding_nav_grouped_body =>
@@ -3540,7 +3540,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get onboarding_body =>
-      'Mangayomi comes with no sources of its own. Add a repository and the extensions it holds become available to install and browse.';
+      'Mangatan comes with no sources of its own. Add a repository and the extensions it holds become available to install and browse.';
 
   @override
   String get onboarding_add => 'Add repository';

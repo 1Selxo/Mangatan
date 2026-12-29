@@ -3485,14 +3485,14 @@ class AppLocalizationsPt extends AppLocalizations {
       'Partilha indisponível, copiado para a área de transferência.';
 
   @override
-  String get onboarding_title => 'Bem-vindo ao Mangayomi';
+  String get onboarding_title => 'Bem-vindo ao Mangatan';
 
   @override
   String get onboarding_language_title => 'Escolha o seu idioma';
 
   @override
   String get onboarding_language_body =>
-      'O Mangayomi é mostrado neste idioma. Pode alterá-lo mais tarde em Aparência.';
+      'O Mangatan é mostrado neste idioma. Pode alterá-lo mais tarde em Aparência.';
 
   @override
   String get onboarding_nav_grouped_body =>
@@ -8617,14 +8617,14 @@ class AppLocalizationsPtBr extends AppLocalizationsPt {
       'Partilha indisponível, copiado para a área de transferência.';
 
   @override
-  String get onboarding_title => 'Bem-vindo ao Mangayomi';
+  String get onboarding_title => 'Bem-vindo ao Mangatan';
 
   @override
   String get onboarding_language_title => 'Escolha seu idioma';
 
   @override
   String get onboarding_language_body =>
-      'O Mangayomi será exibido neste idioma. Você pode alterá-lo depois em Aparência.';
+      'O Mangatan será exibido neste idioma. Você pode alterá-lo depois em Aparência.';
 
   @override
   String get onboarding_nav_grouped_body =>

@@ -1,6 +1,5 @@
 import 'package:isar_community/isar.dart';
 import 'package:mangayomi/repositories/db.dart';
-import 'package:collection/collection.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/eval/model/source_preference.dart';
 import 'package:mangayomi/models/category.dart';
@@ -14,7 +13,9 @@ import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/models/track.dart';
 import 'package:mangayomi/models/track_preference.dart';
 import 'package:mangayomi/models/update.dart';
+import 'package:mangayomi/modules/more/data_and_storage/providers/backup_decoder.dart';
 import 'package:mangayomi/modules/more/data_and_storage/providers/backup_format.dart';
+import 'package:mangayomi/modules/more/data_and_storage/providers/native_library_restore.dart';
 import 'package:mangayomi/modules/more/data_and_storage/providers/restore_invalidation.dart';
 import 'package:mangayomi/repositories/category_repository.dart';
 import 'package:mangayomi/repositories/chapter_repository.dart';
@@ -41,11 +42,7 @@ class MangayomiRestoreService {
     Map<String, bool> categoryDecisions = const {},
     Map<String, int> sourceDecisions = const {},
   }) async {
-    final version = backup['version'];
-    if (!["1", "2"].any((e) => e == version)) {
-      throw "Failed to restore the backup";
-    }
-
+    verifyBackupSections(backup);
     try {
       final manga = (backup["manga"] as List?)
           ?.map((e) => Manga.fromJson(e)..itemType = convertToItemType(e))
@@ -88,7 +85,6 @@ class MangayomiRestoreService {
           ?.map((e) => CustomButton.fromJson(e))
           .toList();
 
-      final currentSettings = settingsRepository.currentOrNull;
       await restoreRepository.run(() {
         if (merge) {
           _mergeMangayomiBackup(
@@ -102,97 +98,96 @@ class MangayomiRestoreService {
           );
           return;
         }
-        mangaRepository.clearSync();
+        final selected = NativeLibraryRestore(
+          manga: manga,
+          chapters: chapters,
+          downloads: full ? downloads : null,
+          history: history,
+          updates: updates,
+          tracks: track,
+        )..retainOmittedSections(isar);
         if (manga != null) {
+          mangaRepository.clearSync();
           mangaRepository.putAllSync(manga);
-          if (chapters != null) {
-            chapterRepository.clearSync();
-            final mangaMap = {for (var m in mangaRepository.getAll()) m.id!: m};
-            final chaptersToPut = <Chapter>[];
-            for (var chapter in chapters) {
-              final manga = mangaMap[chapter.mangaId];
-              if (manga != null) {
-                chapter.manga.value = manga;
-                chaptersToPut.add(chapter);
-              }
-            }
-            chapterRepository.putAllSync(chaptersToPut);
-            for (var chapter in chaptersToPut) {
-              chapter.manga.saveSync();
-            }
-
-            final chapterMap = {
-              for (var c in chapterRepository.getAll()) c.id!: c,
-            };
-
-            if (full) {
-              downloadRepository.clearSync();
-              if (downloads != null) {
-                final downloadsToPut = <Download>[];
-                for (var download in downloads) {
-                  final chapter = chapterMap[download.id];
-                  if (chapter != null) {
-                    download.chapter.value = chapter;
-                    downloadsToPut.add(download);
-                  }
-                }
-                downloadRepository.putAllSync(downloadsToPut);
-                for (var download in downloadsToPut) {
-                  download.chapter.saveSync();
-                }
-              }
-            }
-
-            historyRepository.clearSync();
-            if (history != null) {
-              final historyToPut = <History>[];
-              for (var element in history) {
-                final chapter = chapterMap[element.chapterId];
-                if (chapter != null) {
-                  element.chapter.value = chapter;
-                  historyToPut.add(element);
-                }
-              }
-              historyRepository.putAllSync(historyToPut);
-              for (var element in historyToPut) {
-                element.chapter.saveSync();
-              }
-            }
-
-            updateRepository.clearSync();
-            if (updates != null) {
-              // The first chapter (in id order) for each manga and name, as
-              // a lookup by name has always found: a later chapter that
-              // repeats a name must not take over its updates.
-              final chapterMapByKey = <String, Chapter>{};
-              for (final c in chapterMap.values) {
-                chapterMapByKey.putIfAbsent("${c.mangaId}_${c.name}", () => c);
-              }
-              final updatesToPut = <Update>[];
-              for (var update in updates) {
-                final matchingChapter =
-                    chapterMapByKey["${update.mangaId}_${update.chapterName}"];
-                if (matchingChapter != null) {
-                  update.chapter.value = matchingChapter;
-                  updatesToPut.add(update);
-                }
-              }
-              updateRepository.putAllSync(updatesToPut);
-              for (var update in updatesToPut) {
-                update.chapter.saveSync();
-              }
-            }
+        }
+        if (selected.chapters case final rows?) {
+          chapterRepository.clearSync();
+          final mangaMap = {for (final m in mangaRepository.getAll()) m.id!: m};
+          final chaptersToPut = <Chapter>[];
+          for (final row in rows) {
+            final parent = mangaMap[row.mangaId];
+            if (parent == null) continue;
+            row.manga.value = parent;
+            chaptersToPut.add(row);
           }
-
-          categoryRepository.clearSync();
-          if (categories != null) {
-            categoryRepository.putAllSync(categories);
+          chapterRepository.putAllSync(chaptersToPut);
+          for (final chapter in chaptersToPut) {
+            chapter.manga.saveSync();
           }
         }
 
-        trackRepository.clearSync();
-        if (track != null) {
-          trackRepository.putAllSync(track);
+        if (selected.downloads != null ||
+            selected.history != null ||
+            selected.updates != null) {
+          final byId = {for (final c in chapterRepository.getAll()) c.id!: c};
+          if (selected.downloads case final rows?) {
+            downloadRepository.clearSync();
+            final valid = <Download>[];
+            for (final row in rows) {
+              final chapter = byId[row.id];
+              if (chapter == null) continue;
+              row.chapter.value = chapter;
+              valid.add(row);
+            }
+            downloadRepository.putAllSync(valid);
+            for (final row in valid) {
+              row.chapter.saveSync();
+            }
+          }
+          if (selected.history case final rows?) {
+            historyRepository.clearSync();
+            final valid = <History>[];
+            for (final row in rows) {
+              final chapter = byId[row.chapterId];
+              if (chapter == null || chapter.mangaId != row.mangaId) continue;
+              row.chapter.value = chapter;
+              valid.add(row);
+            }
+            historyRepository.putAllSync(valid);
+            for (final row in valid) {
+              row.chapter.saveSync();
+            }
+          }
+          if (selected.updates case final rows?) {
+            updateRepository.clearSync();
+            // Keep the first ID for repeated chapter names.
+            final byName = <(int?, String?), Chapter>{};
+            for (final chapter in byId.values) {
+              byName.putIfAbsent((
+                chapter.mangaId,
+                chapter.name,
+              ), () => chapter);
+            }
+            final valid = <Update>[];
+            for (final row in rows) {
+              final chapter = byName[(row.mangaId, row.chapterName)];
+              if (chapter == null) continue;
+              row.chapter.value = chapter;
+              valid.add(row);
+            }
+            updateRepository.putAllSync(valid);
+            for (final row in valid) {
+              row.chapter.saveSync();
+            }
+          }
+        }
+        if (categories != null) {
+          categoryRepository.clearSync();
+          categoryRepository.putAllSync(categories);
+        }
+        if (selected.tracks case final rows?) {
+          trackRepository.clearSync();
+          trackRepository.putAllSync(rows);
         }
 
         if (full) {
@@ -200,16 +195,17 @@ class MangayomiRestoreService {
             trackRepository.clearPreferencesSync();
             trackRepository.putAllPreferencesSync(trackPreferences);
           }
-          sourceRepository.clearSync();
           if (extensions != null) {
+            sourceRepository.clearSync();
             sourceRepository.putAllSync(extensions);
           }
-          sourcePreferenceRepository.clearSync();
           if (sourcesPrefs != null) {
+            sourcePreferenceRepository.clearSync();
             sourcePreferenceRepository.putAllSync(sourcesPrefs);
           }
-          settingsRepository.clearSync();
-          if (settings != null) {
+          if (settings != null && settings.isNotEmpty) {
+            final currentSettings = settingsRepository.currentOrNull;
+            settingsRepository.clearSync();
             settingsRepository.putAllSync(
               settings
                   .map(
@@ -223,8 +219,8 @@ class MangayomiRestoreService {
                   .toList(),
             );
           }
-          customButtonRepository.clearSync();
           if (customButtons != null) {
+            customButtonRepository.clearSync();
             customButtonRepository.putAllSync(customButtons);
           }
         }
@@ -248,13 +244,14 @@ class MangayomiRestoreService {
   }) {
     final oldToNewCategoryId = <int, int>{};
     if (categories != null) {
-      final existingCategories = categoryRepository.getAll();
+      final existingCategories = {
+        for (final item in categoryRepository.getAll())
+          (item.forItemType, item.name): item,
+      };
       for (final category in categories) {
         final oldId = category.id;
-        final existing = existingCategories.firstWhereOrNull(
-          (c) =>
-              c.name == category.name && c.forItemType == category.forItemType,
-        );
+        final key = (category.forItemType, category.name);
+        final existing = existingCategories[key];
         if (existing != null) {
           if (oldId != null) oldToNewCategoryId[oldId] = existing.id!;
           continue;
@@ -262,30 +259,53 @@ class MangayomiRestoreService {
         if (categoryDecisions[category.name] == false) continue;
         category.id = null;
         categoryRepository.putSync(category);
+        existingCategories[key] = category;
         if (oldId != null) oldToNewCategoryId[oldId] = category.id!;
       }
     }
 
     final oldToNewMangaId = <int, int>{};
     final newMangaIds = <int>{};
-    String restoreIdentity(Manga entry) {
-      final source = entry.itemType == ItemType.anime
-          ? entry.mihonSourceId?.toString() ?? '${entry.source}|${entry.lang}'
-          : '';
-      return '${entry.itemType.index}|$source|${entry.link}';
-    }
-
     if (manga != null) {
-      final existingMangaByKey = {
-        for (final m in mangaRepository.getAll())
-          if (m.link != null) restoreIdentity(m): m,
-      };
+      final existingMangaByKey = <NativeSeriesKey, Manga>{};
+      for (final entry in mangaRepository.getAll()) {
+        existingMangaByKey.putIfAbsent(nativeSeriesKey(entry), () => entry);
+      }
+      // Resolve the installed catalogue once, rather than reading it for
+      // every title in a large import. Avoid binding a different language.
+      final installed = <(ItemType, String, String), Source>{};
+      final byId = <int, Source>{};
+      for (final source in sourceRepository.getAll()) {
+        if (source.id != null) byId[source.id!] = source;
+        if (source.isAdded != true) continue;
+        final key = (
+          source.itemType,
+          source.name?.toLowerCase() ?? '',
+          source.lang?.toLowerCase() ?? '',
+        );
+        installed.putIfAbsent(key, () => source);
+      }
       for (final tempManga in manga) {
         final oldId = tempManga.id;
-        final key = restoreIdentity(tempManga);
-        final existing = tempManga.link != null
-            ? existingMangaByKey[key]
-            : null;
+        final key = nativeSeriesKey(tempManga);
+        final originalSourceName = tempManga.source ?? "Unknown";
+        final chosen = byId[sourceDecisions[originalSourceName]];
+        final name = originalSourceName.toLowerCase();
+        final lang = tempManga.lang?.toLowerCase() ?? '';
+        final boundSource =
+            chosen != null && chosen.itemType == tempManga.itemType
+            ? chosen
+            : installed[(tempManga.itemType, name, lang)] ??
+                  installed[(tempManga.itemType, name, 'all')];
+        if (boundSource != null) {
+          tempManga.sourceId = boundSource.id;
+          tempManga.source = boundSource.name;
+        } else {
+          tempManga.sourceId = null;
+        }
+        final boundKey = nativeSeriesKey(tempManga);
+        final existing =
+            existingMangaByKey[key] ?? existingMangaByKey[boundKey];
         final remappedCategories = (tempManga.categories ?? [])
             .map((id) => oldToNewCategoryId[id])
             .whereType<int>()
@@ -311,24 +331,12 @@ class MangayomiRestoreService {
           if (oldId != null) oldToNewMangaId[oldId] = existing.id!;
           continue;
         }
-        final originalSourceName = tempManga.source ?? "Unknown";
-        final decidedSourceId = sourceDecisions[originalSourceName];
-        final boundSource = decidedSourceId != null
-            ? sourceRepository.getById(decidedSourceId)
-            : installedSourcesFor(tempManga.itemType).firstWhereOrNull(
-                (s) =>
-                    s.name?.toLowerCase() == originalSourceName.toLowerCase(),
-              );
         tempManga.id = null;
         tempManga.categories = remappedCategories;
         tempManga.favorite ??= true;
-        if (boundSource != null) {
-          tempManga.sourceId = boundSource.id;
-          tempManga.source = boundSource.name;
-        } else {
-          tempManga.sourceId = null;
-        }
         mangaRepository.putSync(tempManga);
+        existingMangaByKey[key] = tempManga;
+        existingMangaByKey[boundKey] = tempManga;
         if (oldId != null) oldToNewMangaId[oldId] = tempManga.id!;
         newMangaIds.add(tempManga.id!);
       }
@@ -350,9 +358,8 @@ class MangayomiRestoreService {
           newMangaId,
           () => _chapterUrlsOfManga(newMangaId),
         );
-        if (tempChapter.url != null && existingUrls.contains(tempChapter.url)) {
-          continue;
-        }
+        final url = tempChapter.url;
+        if (url != null && url.isNotEmpty && !existingUrls.add(url)) continue;
         // Mangas don't change while chapters are merged, so each one is read
         // once instead of once per chapter.
         final mangaRef = mangaRefs.containsKey(newMangaId)
@@ -364,7 +371,6 @@ class MangayomiRestoreService {
         tempChapter.mangaId = newMangaId;
         chapterRepository.putSync(tempChapter..manga.value = mangaRef);
         tempChapter.manga.saveSync();
-        if (tempChapter.url != null) existingUrls.add(tempChapter.url!);
         if (oldId != null) oldToNewChapterId[oldId] = tempChapter.id!;
       }
     }
@@ -381,7 +387,7 @@ class MangayomiRestoreService {
         // history already reflects this device's own progress.
         if (newChapterId == null || newMangaId == null) continue;
         final chapterRef = chapterRepository.findByIdSync(newChapterId);
-        if (chapterRef == null) continue;
+        if (chapterRef == null || chapterRef.mangaId != newMangaId) continue;
         tempHistory.id = null;
         tempHistory.mangaId = newMangaId;
         tempHistory.chapterId = newChapterId;

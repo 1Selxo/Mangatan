@@ -13,6 +13,7 @@ import 'package:mangayomi/models/category.dart';
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/source.dart';
+import 'package:mangayomi/modules/more/data_and_storage/providers/native_library_restore.dart';
 import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupAniyomi.pb.dart';
 import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupMihon.pb.dart';
 import 'package:mangayomi/repositories/category_repository.dart';
@@ -244,8 +245,7 @@ TachiBkImportPreview previewMangayomiBackup(Map<String, dynamic> backup) {
   final unmatchedSources = <String, ItemType>{};
 
   final existingMangaByKey = {
-    for (final m in mangaRepository.getAll())
-      if (m.link != null) '${m.itemType.index}|${m.link}': m,
+    for (final m in mangaRepository.getAll()) nativeSeriesKey(m): m,
   };
   final chaptersByMangaId = <int, List<Chapter>>{};
   for (final c in chapterList ?? <Chapter>[]) {
@@ -254,25 +254,36 @@ TachiBkImportPreview previewMangayomiBackup(Map<String, dynamic> backup) {
   }
 
   int newSeries = 0, updatedSeries = 0, newChapters = 0;
+  final seen = <NativeSeriesKey>{};
+  final urlsBySeries = <NativeSeriesKey, Set<String>>{};
   for (final m in mangaList ?? <Manga>[]) {
     final srcName = m.source ?? "Unknown";
     if (!installedSourceNames.contains((m.itemType, srcName.toLowerCase()))) {
       unmatchedSources[srcName] = m.itemType;
     }
-    final key = '${m.itemType.index}|${m.link}';
-    final existing = m.link != null ? existingMangaByKey[key] : null;
+    final key = nativeSeriesKey(m);
+    final existing = existingMangaByKey[key];
     final mangaChapters = m.id != null
         ? chaptersByMangaId[m.id!] ?? const <Chapter>[]
         : const <Chapter>[];
-    if (existing != null) {
-      updatedSeries++;
-      final existingUrls = _chapterUrlsOfManga(existing.id);
-      newChapters += mangaChapters
-          .where((c) => c.url != null && !existingUrls.contains(c.url))
-          .length;
-    } else {
-      newSeries++;
-      newChapters += mangaChapters.length;
+    if (seen.add(key)) {
+      if (existing != null) {
+        updatedSeries++;
+      } else {
+        newSeries++;
+      }
+    }
+    final urls = urlsBySeries.putIfAbsent(
+      key,
+      () => existing == null ? <String>{} : _chapterUrlsOfManga(existing.id),
+    );
+    for (final chapter in mangaChapters) {
+      final url = chapter.url;
+      if (url == null || url.isEmpty) {
+        if (existing == null) newChapters++;
+      } else if (urls.add(url)) {
+        newChapters++;
+      }
     }
   }
 

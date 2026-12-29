@@ -1,11 +1,7 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:mangayomi/services/anime_seasons.dart';
-import 'package:archive/archive_io.dart';
 import 'package:mangayomi/eval/model/m_bridge.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mangayomi/models/settings.dart';
+import 'package:mangayomi/modules/more/data_and_storage/providers/backup_archive.dart';
 import 'package:mangayomi/modules/more/data_and_storage/providers/backup_compression.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/repositories/category_repository.dart';
@@ -20,7 +16,6 @@ import 'package:mangayomi/repositories/source_repository.dart';
 import 'package:mangayomi/repositories/track_repository.dart';
 import 'package:mangayomi/repositories/update_repository.dart';
 import 'package:mangayomi/services/backup_password_storage.dart';
-import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:mangayomi/utils/share.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:share_plus/share_plus.dart';
@@ -126,11 +121,6 @@ Future<String> writeMangayomiBackupZip({
   if (list.contains(6)) {
     final res = settingsRepository.getAll().map((e) => e.toJson()).toList();
     datas.addAll({"settings": res});
-  } else {
-    final setting = Settings()..themeIsDark = isTv;
-    datas.addAll({
-      "settings": [setting.toJson()],
-    });
   }
   if (list.contains(7)) {
     final res = sourcePreferenceRepository
@@ -164,23 +154,15 @@ Future<String> writeMangayomiBackupZip({
         'Re-enter it in Data and Storage settings.',
       );
     }
-    datas.addAll({"backupEncryptionPassword": encryptionPassword});
   }
   final regExp = RegExp(r'[^a-zA-Z0-9 .()\-\s]');
   final name =
       'mangayomi_${DateTime.now().toString().replaceAll(regExp, '_').replaceAll(' ', '_')}';
-  final backupFilePath = p.join(directory, "$name.backup.db");
-  final file = File(backupFilePath);
-
-  await file.writeAsString(jsonEncode(datas));
-  final zipPath = p.join(directory, "$name.backup");
-  final zipEncoder = ZipFileEncoder(password: encryptionPassword);
-  zipEncoder.create(zipPath, level: compressionLevel);
-  await zipEncoder.addFile(file);
-  await zipEncoder.close();
-  // The archive is complete; a leftover staging file is not a failed backup.
-  try {
-    await file.delete();
-  } catch (_) {}
-  return zipPath;
+  return writeNativeBackupArchive(
+    sections: datas,
+    directory: directory,
+    name: name,
+    compressionLevel: compressionLevel,
+    password: encryptionPassword,
+  );
 }

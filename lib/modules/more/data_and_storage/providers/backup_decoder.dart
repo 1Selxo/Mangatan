@@ -11,21 +11,27 @@ import 'package:mangayomi/modules/more/data_and_storage/widgets/backup_encryptio
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/services/backup_password_storage.dart';
 
-/// Tries with no password, then the locally-stored password (if any), then
-/// prompts the user - retrying on a wrong password until it succeeds or the
-/// user cancels.
-///
-/// On success, if the backup embeds an encryption password (see
-/// `backup.dart`), persists it locally so future backups/restores on this
-/// device don't need it retyped - mirroring how every other part of a
-/// restored backup overwrites the local settings, just kept out of the
-/// generic Settings JSON round-trip (see backup_password_fallback.dart).
-///
-/// Public so the restore UI can decode+preview a mangayomi-format backup
-/// (merge/replace choice, category/source conflicts) before committing to
-/// the actual restore - doRestore accepts the result back as
-/// decodedMangayomiBackup so it isn't decrypted (and the password
-/// re-prompted) a second time.
+// Passwords belong to the local restore session. Legacy archives can
+// contain a password field, even in plain JSON. Never use that as a credential.
+final _restorePasswords = Expando<String>();
+
+/// A cancelled preview or a merge must leave this device's settings alone.
+Future<void> rememberRestoredPassword(
+  Map<String, dynamic> backup,
+  BuildContext context,
+) async {
+  final password = _restorePasswords[backup];
+  _restorePasswords[backup] = null;
+  if (password == null || !context.mounted) return;
+  final settings = backup['settings'];
+  if (settings is List &&
+      settings.any((row) => row['backupEncryptionEnabled'] == true)) {
+    await persistResolvedPassword(password, context);
+  }
+}
+
+/// Tries the locally stored password before prompting. A successful
+/// decryption can be previewed before the user decides whether to restore.
 Future<Map<String, dynamic>> decodeMangayomiBackup(
   String path,
   BuildContext context,
@@ -39,10 +45,7 @@ Future<Map<String, dynamic>> decodeMangayomiBackup(
     try {
       final backup = await readMangayomiBackupJson(path, passwordToTry);
 
-      final embeddedPassword = backup['backupEncryptionPassword'] as String?;
-      if (embeddedPassword != null && context.mounted) {
-        await persistResolvedPassword(embeddedPassword, context);
-      }
+      if (passwordToTry != null) _restorePasswords[backup] = passwordToTry;
       return backup;
     } catch (error) {
       if (!isBackupPasswordError(error, triedPassword: passwordToTry != null)) {
@@ -121,6 +124,7 @@ Map<String, dynamic> _readBackupJson(String path, String? password) {
       throw const BackupIntegrityError('Missing backup object.');
     }
     verifyBackupSections(decoded);
+    decoded.remove('backupEncryptionPassword');
     return decoded;
   } finally {
     stream.close();

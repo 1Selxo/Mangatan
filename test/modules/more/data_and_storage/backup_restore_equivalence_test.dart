@@ -423,6 +423,196 @@ void main() {
     );
   });
 
+  test(
+    'settings-only replacement leaves every library table and link alone',
+    () async {
+      await reset();
+      isar = newDb;
+      Map<String, dynamic> library() =>
+          (jsonDecode(_dump()) as Map<String, dynamic>)..remove('settings');
+      final before = library();
+      final settings = isar.settings.where().findFirstSync()!;
+      settings.cropBorders = !(settings.cropBorders ?? false);
+      await _restoreNew({
+        'version': '2',
+        'settings': [settings.toJson()],
+      });
+      expect(library(), before);
+      expect(
+        isar.settings.where().findFirstSync()!.cropBorders,
+        settings.cropBorders,
+      );
+
+      final path = await writeMangayomiBackupZip(
+        list: const [1],
+        directory: root.path,
+        encrypt: false,
+      );
+      final categoriesOnly = await readMangayomiBackupJson(path, null);
+      expect(categoriesOnly.keys, unorderedEquals(['version', 'categories']));
+      await _restoreNew(categoriesOnly);
+      expect(library(), before);
+      expect(
+        isar.settings.where().findFirstSync()!.cropBorders,
+        settings.cropBorders,
+      );
+    },
+  );
+
+  Manga entry(int id, String source, {String lang = 'en'}) => Manga(
+    id: id,
+    name: '同名',
+    link: '/series/42',
+    source: source,
+    lang: lang,
+    sourceId: null,
+    imageUrl: '',
+    genre: [],
+    author: '',
+    artist: '',
+    status: Status.unknown,
+    description: '',
+    favorite: true,
+  );
+  Chapter chapter(
+    int id,
+    int parent, {
+    String url = '/ch1',
+    String name = 'One',
+  }) => Chapter(
+    id: id,
+    mangaId: parent,
+    name: name,
+    url: url,
+    isBookmarked: true,
+    isRead: true,
+  );
+
+  test(
+    'partial replacement relinks surviving titles when database IDs move',
+    () async {
+      await reset();
+      isar = newDb;
+      await _restoreNew({
+        'version': '2',
+        'manga': [entry(11, 'Source 0').toJson()],
+        'chapters': [chapter(101, 11).toJson()],
+        'tracks': [Track(mangaId: 11, status: TrackStatus.reading).toJson()],
+        'downloads': [
+          Download(
+            id: 101,
+            succeeded: 1,
+            failed: 0,
+            total: 1,
+            isDownload: true,
+            isStartDownload: false,
+          ).toJson(),
+        ],
+        'history': [
+          History(
+            mangaId: 11,
+            chapterId: 101,
+            date: '123',
+            itemType: ItemType.manga,
+            readingTimeSeconds: 30,
+          ).toJson(),
+        ],
+        'updates': [
+          Update(mangaId: 11, chapterName: 'One', date: '123').toJson(),
+        ],
+      });
+      void check(int series, int page) {
+        final row = isar.chapters.getSync(page)!;
+        expect(row.mangaId, series);
+        expect(row.manga.value!.id, series);
+        expect(row.isBookmarked, isTrue);
+        final history = isar.historys.where().findAllSync().single;
+        expect(history.mangaId, series);
+        expect(history.chapterId, page);
+        expect(history.chapter.value!.id, page);
+        expect(history.readingTimeSeconds, 30);
+        expect(isar.tracks.where().findAllSync().single.mangaId, series);
+        expect(
+          isar.updates.where().findAllSync().single.chapter.value!.id,
+          page,
+        );
+        expect(
+          isar.downloads.where().findAllSync().single.chapter.value!.id,
+          page,
+        );
+      }
+
+      check(11, 101);
+      await _restoreNew({
+        'version': '2',
+        'manga': [
+          entry(22, 'Source 0').toJson(),
+          entry(11, 'Source 1').toJson(),
+        ],
+      });
+      check(22, 101);
+      await _restoreNew({
+        'version': '2',
+        'chapters': [chapter(202, 22).toJson(), chapter(101, 11).toJson()],
+      });
+      check(22, 202);
+      await _restoreNew({'version': '2', 'history': []});
+      expect(isar.historys.countSync(), 0);
+      expect(isar.tracks.countSync(), 1);
+      expect(isar.chapters.countSync(), 2);
+    },
+  );
+
+  test(
+    'merge uses source identity and preserves distinct chapters without URLs',
+    () async {
+      await reset();
+      isar = newDb;
+      await _restoreNew({
+        'version': '2',
+        'manga': [entry(33, 'Source 0').toJson()],
+        'chapters': [chapter(303, 33).toJson()],
+        'categories': [],
+      });
+      final payload = <String, dynamic>{
+        'version': '2',
+        'manga': [
+          entry(1, 'Source 1').toJson(),
+          entry(2, 'Source 1').toJson(),
+          entry(3, 'Source 0', lang: 'ja').toJson(),
+        ],
+        'chapters': [
+          chapter(8, 1, url: '').toJson(),
+          chapter(9, 2, url: '', name: 'Two').toJson(),
+        ],
+        'categories': [
+          for (final id in [1, 2])
+            Category(id: id, name: '読む', forItemType: ItemType.manga).toJson(),
+        ],
+      };
+      final preview = previewMangayomiBackup(payload);
+      expect(preview.newSeriesCount, 2);
+      expect(preview.newChapterCount, 2);
+      await _restoreNew(payload, merge: true);
+      await _restoreNew(payload, merge: true);
+      expect(isar.mangas.countSync(), 3);
+      expect(isar.chapters.countSync(), 3);
+      expect(isar.categorys.countSync(), 1);
+      expect(
+        isar.mangas.filter().langEqualTo('ja').findFirstSync()!.sourceId,
+        isNull,
+      );
+      expect(
+        isar.mangas
+            .filter()
+            .sourceEqualTo('Source 1')
+            .findFirstSync()!
+            .sourceId,
+        501,
+      );
+    },
+  );
+
   test('replace restore writes the same database', () async {
     await reset();
     isar = legacyDb;

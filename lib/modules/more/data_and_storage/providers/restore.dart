@@ -145,6 +145,9 @@ Future<void> doRestore(
         // Listened to so the auto-dispose sub-provider lives until we're done.
         ref.listen(restoreProvider, (_, _) {}, onError: (_, _) {});
         await ref.read(restoreProvider.future);
+        if (!merge && context.mounted) {
+          await rememberRestoredPassword(backup, context);
+        }
         break;
       case BackupType.kotatsu:
         final restoreProvider = restoreKotatsuBackupProvider(archive);

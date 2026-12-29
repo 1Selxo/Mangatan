@@ -135,6 +135,70 @@ void main() {
     expect(saved?.duration, '1440000');
   });
 
+  test('a late progress save cannot reinsert a removed episode', () async {
+    final episode = Chapter(mangaId: 1, name: 'Episode 1');
+    await database.writeTxn(() => database.chapters.put(episode));
+    final controller = container.read(
+      animeStreamControllerProvider(episode: episode).notifier,
+    );
+    await database.writeTxn(() => database.chapters.delete(episode.id!));
+    await controller.setCurrentPosition(
+      const Duration(seconds: 10),
+      const Duration(seconds: 60),
+      save: true,
+    );
+    expect(await database.chapters.count(), 0);
+  });
+
+  test('a queued position update preserves a concurrent bookmark', () async {
+    final episode = Chapter(
+      mangaId: 1,
+      name: 'Episode 1',
+      isRead: null,
+      lastPageRead: 'corrupt',
+    );
+    await database.writeTxn(() => database.chapters.put(episode));
+    final controller = container.read(
+      animeStreamControllerProvider(episode: episode).notifier,
+    );
+    expect(controller.getCurrentPosition(), Duration.zero);
+    await database.writeTxn(() async {
+      final stored = (await database.chapters.get(episode.id!))!;
+      await database.chapters.put(stored..isBookmarked = true);
+    });
+    await controller.setCurrentPosition(
+      const Duration(seconds: 10),
+      const Duration(seconds: 60),
+      save: true,
+    );
+    final stored = (await database.chapters.get(episode.id!))!;
+    expect(stored.isBookmarked, isTrue);
+    expect(stored.lastPageRead, '10000');
+    expect(controller.getCurrentPosition(), const Duration(seconds: 10));
+  });
+
+  test(
+    'an exit save cannot undo a queued completion without a duration',
+    () async {
+      final episode = Chapter(mangaId: 1, name: 'Episode 1');
+      await database.writeTxn(() => database.chapters.put(episode));
+      final controller = container.read(
+        animeStreamControllerProvider(episode: episode).notifier,
+      );
+      await Future.wait([
+        controller.completeEpisode(
+          Duration.zero,
+          lastPosition: const Duration(seconds: 42),
+        ),
+        controller.setCurrentPosition(Duration.zero, Duration.zero, save: true),
+      ]);
+      final stored = (await database.chapters.get(episode.id!))!;
+      expect(stored.isRead, isTrue);
+      expect(stored.lastPageRead, '42000');
+      expect(controller.getCurrentPosition(), Duration.zero);
+    },
+  );
+
   test(
     'completing playback marks the episode seen and updates history',
     () async {

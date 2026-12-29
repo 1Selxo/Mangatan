@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/misc.dart';
 import 'package:mangayomi/repositories/settings_repository.dart';
 import 'package:mangayomi/repositories/track_repository.dart';
 import 'package:mangayomi/models/chapter.dart';
+import 'package:mangayomi/modules/anime/utils/playback_progress.dart';
 import 'package:mangayomi/modules/reader_common/mixins/chapter_controller_mixin.dart';
 import 'package:mangayomi/utils/extensions/chapter_extensions.dart';
 import 'package:mangayomi/modules/more/settings/player/providers/player_state_provider.dart';
@@ -65,46 +66,55 @@ class AnimeStreamController extends _$AnimeStreamController
   // ---------------------------------------------------------------------------
 
   Duration getCurrentPosition() {
-    if (incognitoMode) return Duration.zero;
-    final position = episode.lastPageRead ?? '0';
-    return Duration(
-      milliseconds: episode.isRead!
-          ? 0
-          : int.parse(position.isEmpty ? "0" : position),
-    );
+    if (incognitoMode || episode.isRead == true) return Duration.zero;
+    return storedPlaybackTime(episode.lastPageRead);
   }
 
-  /// Uses a queued async transaction: playback can overlap a sync import, and
-  /// Isar rejects a synchronous transaction while an async one is open.
+  /// A queued progress update may run after an import or a more recent
+  /// completion. Only edit the playback fields on a still-existing episode.
   Future<void> setCurrentPosition(
     Duration duration,
     Duration? totalDuration, {
     bool save = false,
+    bool completed = false,
   }) async {
-    if (episode.isRead!) return;
-    if (incognitoMode) return;
-    final markEpisodeAsSeenType = ref.read(markEpisodeAsSeenTypeStateProvider);
-    final isWatch =
-        totalDuration != null &&
-            totalDuration != Duration.zero &&
-            duration != Duration.zero
-        ? duration.inSeconds >=
-              ((totalDuration.inSeconds * markEpisodeAsSeenType) / 100).ceil()
-        : false;
-    if (isWatch || save) {
-      final ep = episode;
-      await chapterRepository.writeTransactionAsync(() async {
-        ep.isRead = isWatch;
-        ep.lastPageRead = (duration.inMilliseconds).toString();
-        if (totalDuration != null && totalDuration > Duration.zero) {
-          ep.duration = totalDuration.inMilliseconds.toString();
-        }
-        ep.updatedAt = DateTime.now().millisecondsSinceEpoch;
-        await isar.chapters.put(ep);
-      });
-      if (isWatch) {
-        episode.updateTrackChapterRead(ref);
+    if (incognitoMode || episode.isRead == true || duration.isNegative) return;
+    final ep = episode;
+    final id = ep.id;
+    if (id == null) return;
+    final seen =
+        completed ||
+        reachedPlaybackThreshold(
+          duration,
+          totalDuration,
+          ref.read(markEpisodeAsSeenTypeStateProvider),
+        );
+    if (!seen && !save) return;
+    final session = ref;
+    final saved = await chapterRepository.writeTransactionAsync(() async {
+      final stored = await isar.chapters.get(id);
+      if (stored == null ||
+          stored.mangaId != ep.mangaId ||
+          stored.isRead == true) {
+        return null;
       }
+      stored.isRead = seen;
+      stored.lastPageRead = duration.inMilliseconds.toString();
+      if (totalDuration != null && totalDuration > Duration.zero) {
+        stored.duration = totalDuration.inMilliseconds.toString();
+      }
+      stored.updatedAt = DateTime.now().millisecondsSinceEpoch;
+      await isar.chapters.put(stored);
+      return stored;
+    });
+    if (saved == null) return;
+    ep
+      ..isRead = saved.isRead
+      ..lastPageRead = saved.lastPageRead
+      ..duration = saved.duration
+      ..updatedAt = saved.updatedAt;
+    if (seen && session.mounted && ep.manga.value != null) {
+      ep.updateTrackChapterRead(session);
     }
   }
 
@@ -116,12 +126,18 @@ class AnimeStreamController extends _$AnimeStreamController
   Future<void> completeEpisode(
     Duration totalDuration, {
     int elapsedSeconds = 0,
+    Duration? lastPosition,
   }) async {
     if (incognitoMode) return;
-    final completedPosition = totalDuration > Duration.zero
+    final total = totalDuration > Duration.zero
         ? totalDuration
-        : Duration(milliseconds: int.tryParse(episode.lastPageRead ?? '') ?? 0);
-    await setCurrentPosition(completedPosition, totalDuration, save: true);
+        : storedPlaybackTime(episode.duration);
+    final completedPosition = total > Duration.zero
+        ? total
+        : lastPosition != null && lastPosition > Duration.zero
+        ? lastPosition
+        : storedPlaybackTime(episode.lastPageRead);
+    await setCurrentPosition(completedPosition, total, completed: true);
     await setHistoryUpdate(elapsedSeconds: elapsedSeconds);
   }
 

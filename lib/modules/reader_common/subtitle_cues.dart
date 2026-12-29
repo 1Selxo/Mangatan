@@ -18,41 +18,57 @@ class AnimeSubtitleCue {
   bool contains(Duration position) => position >= start && position <= end;
 }
 
+double _subtitleSpeed(double value) => value.isFinite && value > 0 ? value : 1;
+
+/// Live subtitles arrive when displayed. Store the original track time so
+/// seeking, mining and later speed/delay edits use the same timeline as SRT.
+Duration subtitlePositionForPlayback(
+  Duration playbackPosition, {
+  required int subtitleDelayMs,
+  double subtitleSpeed = 1,
+}) {
+  final adjusted = playbackPosition - Duration(milliseconds: subtitleDelayMs);
+  return Duration(
+    microseconds: (adjusted.inMicroseconds / _subtitleSpeed(subtitleSpeed))
+        .round(),
+  );
+}
+
 int? subtitleDelayForAdjacentCue({
   required List<AnimeSubtitleCue> cues,
   required Duration playbackPosition,
   required int currentDelayMs,
   required bool next,
+  double subtitleSpeed = 1,
 }) {
   if (cues.isEmpty) return null;
-  final subtitlePosition =
-      playbackPosition - Duration(milliseconds: currentDelayMs);
+  final adjusted = playbackPosition - Duration(milliseconds: currentDelayMs);
+  final speed = _subtitleSpeed(subtitleSpeed);
   const tolerance = Duration(milliseconds: 2);
-  AnimeSubtitleCue? target;
-  if (next) {
-    for (final cue in cues) {
-      if (cue.start > subtitlePosition + tolerance) {
-        target = cue;
-        break;
-      }
-    }
-  } else {
-    for (final cue in cues.reversed) {
-      if (cue.start < subtitlePosition - tolerance) {
-        target = cue;
-        break;
-      }
+  final lower = adjusted - tolerance;
+  final upper = adjusted + tolerance;
+  Duration? target;
+  // A backwards seek appends live cues out of chronological order.
+  for (final cue in cues) {
+    final start = cue.start * speed;
+    if (next
+        ? start > upper && (target == null || start < target)
+        : start < lower && (target == null || start > target)) {
+      target = start;
     }
   }
   if (target == null) return null;
-  return playbackPosition.inMilliseconds - target.start.inMilliseconds;
+  return playbackPosition.inMilliseconds - target.inMilliseconds;
 }
 
 Duration subtitleCuePlaybackTime(
   AnimeSubtitleCue cue, {
   required int subtitleDelayMs,
+  double subtitleSpeed = 1,
 }) {
-  final delayed = cue.start + Duration(milliseconds: subtitleDelayMs);
+  final delayed =
+      cue.start * _subtitleSpeed(subtitleSpeed) +
+      Duration(milliseconds: subtitleDelayMs);
   return delayed.isNegative ? Duration.zero : delayed;
 }
 
@@ -60,9 +76,13 @@ int activeSubtitleCueIndex({
   required List<AnimeSubtitleCue> cues,
   required Duration playbackPosition,
   required int subtitleDelayMs,
+  double subtitleSpeed = 1,
 }) {
-  final subtitlePosition =
-      playbackPosition - Duration(milliseconds: subtitleDelayMs);
+  final subtitlePosition = subtitlePositionForPlayback(
+    playbackPosition,
+    subtitleDelayMs: subtitleDelayMs,
+    subtitleSpeed: subtitleSpeed,
+  );
   return cues.lastIndexWhere((cue) => cue.contains(subtitlePosition));
 }
 

@@ -1,10 +1,83 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mangayomi/modules/anime/utils/player_lifecycle.dart';
 
 void main() {
+  testWidgets(
+    'episode replacement leaves the next player immersive and landscape',
+    (tester) async {
+      final calls = <MethodCall>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        calls.add(call);
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      setPlayerLandscape(true);
+      restorePlayerSystemUi(isDesktop: false, isEpisodeReplacement: true);
+      await tester.pump();
+      expect(calls.map((c) => c.method), [
+        'SystemChrome.setPreferredOrientations',
+      ]);
+      expect(calls.single.arguments, [
+        'DeviceOrientation.landscapeLeft',
+        'DeviceOrientation.landscapeRight',
+      ]);
+      calls.clear();
+      restorePlayerSystemUi(isDesktop: false, isEpisodeReplacement: false);
+      await tester.pump();
+      expect(calls.map((c) => c.method), [
+        'SystemChrome.setPreferredOrientations',
+        'SystemChrome.setEnabledSystemUIOverlays',
+      ]);
+      expect(calls.first.arguments, contains('DeviceOrientation.portraitUp'));
+    },
+  );
+
+  testWidgets('an unacknowledged PiP request restores background handling', (
+    tester,
+  ) async {
+    final startup = PictureInPictureStartup();
+    var failures = 0;
+    startup.start(isActive: () async => false, onFailure: () => failures++);
+    await tester.pump(const Duration(seconds: 8));
+    expect(failures, 1);
+    startup.start(isActive: () async => true, onFailure: () => failures++);
+    await tester.pump(const Duration(seconds: 8));
+    expect(failures, 1);
+    final missing = Completer<bool>();
+    startup.start(isActive: () => missing.future, onFailure: () => failures++);
+    await tester.pump(const Duration(seconds: 8));
+    await tester.pump(const Duration(seconds: 2));
+    expect(failures, 2);
+    startup.cancel();
+  });
+
+  testWidgets('a stale PiP status cannot cancel a newer session', (
+    tester,
+  ) async {
+    final startup = PictureInPictureStartup();
+    final oldStatus = Completer<bool>();
+    var failures = 0;
+    startup.start(
+      isActive: () => oldStatus.future,
+      onFailure: () => failures++,
+    );
+    await tester.pump(const Duration(seconds: 8));
+    startup.start(isActive: () async => false, onFailure: () => failures++);
+    oldStatus.complete(false);
+    await tester.pump();
+    expect(failures, 0);
+    startup.cancel();
+    await tester.pump(const Duration(seconds: 15));
+    expect(failures, 0);
+  });
+
   group('Windows playback surface lifecycle', () {
     test('retires the texture for hidden and suspended states', () {
       expect(

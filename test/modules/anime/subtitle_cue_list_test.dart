@@ -59,6 +59,58 @@ void main() {
         isNull,
       );
     });
+
+    test('a live cue round-trips through speed and delay exactly once', () {
+      const displayed = Duration(milliseconds: 19500);
+      const delay = -500;
+      const speed = 2.0;
+      final start = subtitlePositionForPlayback(
+        displayed,
+        subtitleDelayMs: delay,
+        subtitleSpeed: speed,
+      );
+      expect(start, cues[1].start);
+      expect(
+        subtitleCuePlaybackTime(
+          cues[1],
+          subtitleDelayMs: delay,
+          subtitleSpeed: speed,
+        ),
+        displayed,
+      );
+      expect(
+        activeSubtitleCueIndex(
+          cues: cues,
+          playbackPosition: displayed + const Duration(milliseconds: 1500),
+          subtitleDelayMs: delay,
+          subtitleSpeed: speed,
+        ),
+        1,
+      );
+      expect(
+        activeSubtitleCueIndex(
+          cues: cues,
+          playbackPosition: displayed - const Duration(milliseconds: 1),
+          subtitleDelayMs: delay,
+          subtitleSpeed: speed,
+        ),
+        -1,
+      );
+    });
+
+    test('delay snaps to the closest live cue after a backward seek', () {
+      final history = [cues[2], cues[0], cues[1]];
+      int? snap(int position, bool next) => subtitleDelayForAdjacentCue(
+        cues: history,
+        playbackPosition: Duration(seconds: position),
+        currentDelayMs: 1000,
+        subtitleSpeed: 2,
+        next: next,
+      );
+      expect(snap(11, true), -9000);
+      expect(snap(31, false), 11000);
+      expect(snap(31, true), isNull);
+    });
   });
 
   test('parses and orders SRT cues for the subtitle side list', () {

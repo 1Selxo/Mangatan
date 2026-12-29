@@ -1,4 +1,59 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:mangayomi/utils/system_ui.dart';
+
+void setPlayerLandscape(bool enabled) {
+  SystemChrome.setPreferredOrientations([
+    if (!enabled) DeviceOrientation.portraitUp,
+    if (!enabled) DeviceOrientation.portraitDown,
+    DeviceOrientation.landscapeLeft,
+    DeviceOrientation.landscapeRight,
+  ]);
+}
+
+/// The incoming episode can already be visible when the outgoing route is
+/// disposed. Only release the session's orientation and overlays on exit.
+void restorePlayerSystemUi({
+  required bool isDesktop,
+  required bool isEpisodeReplacement,
+}) {
+  if (isEpisodeReplacement) return;
+  if (!isDesktop) setPlayerLandscape(false);
+  restoreSystemUI();
+}
+
+/// Some platform versions can accept a PiP request but never report either
+/// success or failure. Restore normal background handling if it never starts.
+class PictureInPictureStartup {
+  Timer? _timer;
+
+  void start({
+    required Future<bool> Function() isActive,
+    required VoidCallback onFailure,
+  }) {
+    cancel();
+    late final Timer timer;
+    timer = Timer(const Duration(seconds: 8), () async {
+      var active = false;
+      try {
+        active = await isActive().timeout(const Duration(seconds: 2));
+      } catch (_) {
+        // A disposed or unsupported native controller has no active session.
+      }
+      if (_timer != timer) return;
+      _timer = null;
+      if (!active) onFailure();
+    });
+    _timer = timer;
+  }
+
+  void cancel() {
+    _timer?.cancel();
+    _timer = null;
+  }
+}
 
 /// Cancels every player listener before releasing the native player.
 ///

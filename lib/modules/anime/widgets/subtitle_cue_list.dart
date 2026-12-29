@@ -13,6 +13,7 @@ class AnimeSubtitleListPanel extends StatefulWidget {
     required this.cues,
     required this.position,
     required this.subtitleDelayMs,
+    this.subtitleSpeed = 1,
     required this.onSelect,
     required this.onDismiss,
     this.onRegex,
@@ -21,6 +22,7 @@ class AnimeSubtitleListPanel extends StatefulWidget {
   final List<AnimeSubtitleCue> cues;
   final ValueListenable<Duration> position;
   final int subtitleDelayMs;
+  final double subtitleSpeed;
   final ValueChanged<AnimeSubtitleCue> onSelect;
   final VoidCallback onDismiss;
   final VoidCallback? onRegex;
@@ -252,6 +254,7 @@ class _AnimeSubtitleListPanelState extends State<AnimeSubtitleListPanel> {
                   subtitleCuePlaybackTime(
                     cue,
                     subtitleDelayMs: widget.subtitleDelayMs,
+                    subtitleSpeed: widget.subtitleSpeed,
                   ),
                 ),
                 style: TextStyle(
@@ -338,6 +341,7 @@ class _AnimeSubtitleListPanelState extends State<AnimeSubtitleListPanel> {
                               cues: widget.cues,
                               playbackPosition: position,
                               subtitleDelayMs: widget.subtitleDelayMs,
+                              subtitleSpeed: widget.subtitleSpeed,
                             );
                             if (active >= 0 && _searchController.text.isEmpty) {
                               _centerActive(active);

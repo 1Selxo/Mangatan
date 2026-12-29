@@ -457,4 +457,33 @@ void main() {
       expect(isar.changedParts.where().findAllSync().single.clientId, 102);
     },
   );
+
+  test(
+    'duplicate chapter names ignore read order when linking updates',
+    () async {
+      await applier.apply({
+        'manga': [title(10)],
+        'chapters': [
+          chapter(100, 10, url: '/first')
+            ..['name'] = 'Same'
+            ..['isRead'] = true,
+          chapter(200, 10, url: '/later')
+            ..['name'] = 'Same'
+            ..['isRead'] = false,
+        ],
+        'updates': [
+          {
+            'clientId': 400,
+            'mangaClientId': 10,
+            'chapterName': 'Same',
+            'updatedAt': 10,
+          },
+        ],
+      });
+      expect(
+        isar.updates.where().findFirstSync()!.chapter.value?.clientId,
+        100,
+      );
+    },
+  );
 }

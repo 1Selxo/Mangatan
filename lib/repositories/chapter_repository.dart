@@ -16,12 +16,22 @@ class ChapterRepository {
 
   Chapter? findByIdSync(int id) => isar.chapters.getSync(id);
 
-  Chapter? findByMangaIdAndName(int? mangaId, String? name) => isar.chapters
-      .where()
-      .mangaIdEqualToAnyIsRead(mangaId)
-      .filter()
-      .nameEqualTo(name)
-      .findFirstSync();
+  // The manga index groups chapters by read state. Preserve the first
+  // primary key for duplicate names, as the original table-order search
+  // and native backup restore do, even when a chapter is marked read.
+  Chapter? findByMangaIdAndName(int? mangaId, String? name) {
+    final matches = isar.chapters
+        .where()
+        .mangaIdEqualToAnyIsRead(mangaId)
+        .filter()
+        .nameEqualTo(name)
+        .findAllSync();
+    Chapter? first;
+    for (final chapter in matches) {
+      if (first == null || chapter.id! < first.id!) first = chapter;
+    }
+    return first;
+  }
 
   Future<Chapter?> findByMangaIdAndNameAsync(int? mangaId, String? name) => isar
       .chapters

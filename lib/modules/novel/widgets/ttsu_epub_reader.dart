@@ -790,9 +790,11 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
     );
     listen(
       handlerName: 'readerDictionary',
-      callback: (arguments) async {
+      callback: (arguments) {
+        // The page does not consume a reply. Release the native callback
+        // before either the lookup or the popup can outlive this WebView.
         final data = _firstMap(arguments);
-        if (data != null) await _showDictionary(data);
+        if (data != null) unawaited(_showDictionary(data));
       },
     );
     listen(
@@ -937,51 +939,55 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
     // Consume once. In particular, a failed presentation must be retryable.
     _prefetchedLookup = null;
 
-    final handle = await DictionaryLookupPopup.show(
-      context: context,
-      anchor: anchor,
-      text: text,
-      prefetch: prefetchedLookup,
-      placement: widget.layout.isVerticalWriting
-          ? DictionaryPopupPlacement.leftOrRight
-          : DictionaryPopupPlacement.aboveOrBelow,
-      dismissOnOutsideTap: !hover,
-      onHoverChanged: hover ? _handlePopupHover : null,
-      miningContext: _dictionaryMiningContext(
-        sentence?.isNotEmpty == true ? sentence! : text,
-      ),
-      onMatchChanged: (length) {
-        if (!mounted ||
-            generation != _dictionaryGeneration ||
-            lookupToken == null) {
-          return;
-        }
-        final visibleLength = length < 1 ? 1 : length;
-        unawaited(
-          _webView?.evaluateJavascript(
-            source:
-                'window.mangatanReader?.highlightMatch($visibleLength, $lookupTokenLiteral);',
-          ),
-        );
-      },
-    );
-    if (!mounted || generation != _dictionaryGeneration) return;
-    if (handle == null) {
-      _resetPopupHover();
-      await _webView?.evaluateJavascript(
-        source: 'window.mangatanReader?.clearLookup($lookupTokenLiteral);',
+    try {
+      final handle = await DictionaryLookupPopup.show(
+        context: context,
+        anchor: anchor,
+        text: text,
+        prefetch: prefetchedLookup,
+        placement: widget.layout.isVerticalWriting
+            ? DictionaryPopupPlacement.leftOrRight
+            : DictionaryPopupPlacement.aboveOrBelow,
+        dismissOnOutsideTap: !hover,
+        onHoverChanged: hover ? _handlePopupHover : null,
+        miningContext: _dictionaryMiningContext(
+          sentence?.isNotEmpty == true ? sentence! : text,
+        ),
+        onMatchChanged: (length) {
+          if (!mounted ||
+              generation != _dictionaryGeneration ||
+              lookupToken == null) {
+            return;
+          }
+          final visibleLength = length < 1 ? 1 : length;
+          unawaited(
+            _evaluateLookupScript(
+              'window.mangatanReader?.highlightMatch($visibleLength, $lookupTokenLiteral);',
+            ),
+          );
+        },
       );
-      return;
-    }
-    unawaited(
-      handle.dismissed.then((_) async {
-        if (!mounted || generation != _dictionaryGeneration) return;
+      if (!mounted || generation != _dictionaryGeneration) return;
+      await handle?.dismissed;
+    } catch (error) {
+      debugPrint('Dictionary popup failed: ${error.runtimeType}');
+    } finally {
+      if (mounted && generation == _dictionaryGeneration) {
         _resetPopupHover();
-        await _webView?.evaluateJavascript(
-          source: 'window.mangatanReader?.clearLookup($lookupTokenLiteral);',
+        await _evaluateLookupScript(
+          'window.mangatanReader?.clearLookup($lookupTokenLiteral);',
         );
-      }),
-    );
+      }
+    }
+  }
+
+  Future<void> _evaluateLookupScript(String source) async {
+    try {
+      await _webView?.evaluateJavascript(source: source);
+    } catch (error) {
+      // The platform view can disappear during a chapter or layout change.
+      debugPrint('Reader selection update failed: ${error.runtimeType}');
+    }
   }
 
   MiningContext _dictionaryMiningContext(String sentence) => novelMiningContext(
@@ -2477,7 +2483,8 @@ String buildTtsuEpubDocument({
             range.setEnd(source.node, end);
             ranges.push(range);
             offset = end;
-            remaining -= 1;
+            // Dart's matched.length and DOM offsets both count UTF-16 units.
+            remaining -= character.length;
           }
           if (remaining <= 0) break;
         }

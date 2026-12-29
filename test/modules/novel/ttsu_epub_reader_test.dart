@@ -858,6 +858,8 @@ void main() {
     expect(document, contains("document.addEventListener('wheel'"));
     expect(document, contains("event.key === 'ArrowLeft'"));
     expect(document, contains('const highlightMatch = (count, expectedToken)'));
+    // A hit on 𠮷野 in 𠮷野家 consumes three UTF-16 units, two glyphs.
+    expect(document, contains('remaining -= character.length;'));
     expect(
       document,
       contains(

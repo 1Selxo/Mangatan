@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anacrolix/torrent"
 )
@@ -189,5 +191,32 @@ func TestConfigureStreamReaderBoostsReadaheadAfterLargeSeek(t *testing.T) {
 
 	if boostedReadahead <= baseReadahead {
 		t.Fatalf("expected boosted readahead to be greater than base, got base=%d boosted=%d", baseReadahead, boostedReadahead)
+	}
+}
+
+func TestPlayRejectsAmbiguousOrMalformedIdentifiers(t *testing.T) {
+	for _, query := range []string{"magnet=x&infohash=y", "infohash=" + strings.Repeat("g", 40), "infohash=short"} {
+		response := httptest.NewRecorder()
+		playTorrent(response, httptest.NewRequest("GET", "/torrent/play?"+query, nil))
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("query %q returned %d", query, response.Code)
+		}
+	}
+}
+
+func TestPendingMetadataDoesNotPublishFiles(t *testing.T) {
+	for _, cancelEarly := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		timeout := time.Duration(0)
+		if cancelEarly {
+			timeout = time.Hour
+			cancel()
+		}
+		response := httptest.NewRecorder()
+		ready := waitForTorrentFiles(ctx, response, &torrent.Torrent{}, timeout)
+		cancel()
+		if ready || response.Code != http.StatusGatewayTimeout {
+			t.Fatalf("unresolved torrent returned ready=%v, status=%d", ready, response.Code)
+		}
 	}
 }

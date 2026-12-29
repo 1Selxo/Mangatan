@@ -2,6 +2,27 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mangayomi/services/torrent_server.dart';
 
 void main() {
+  test('reads the Go torrent list and skips malformed or duplicate rows', () {
+    const hash = '4c811ca573a16a00f742512f58900609b2de4190';
+    expect(
+      MTorrentServer.activeInfoHashes({
+        'Torrents': [
+          {'InfoHash': hash.toUpperCase()},
+          null,
+          {'InfoHash': 'partial'},
+          {'InfoHash': hash},
+        ],
+      }),
+      [hash],
+    );
+    expect(
+      MTorrentServer.activeInfoHashes([
+        {'infoHash': hash},
+      ]),
+      [hash],
+    );
+    expect(MTorrentServer.activeInfoHashes({'Torrents': null}), isEmpty);
+  });
   group('MTorrentServer.normalizeInfoHash', () {
     test('normalizes 40-character hex hash to lowercase', () {
       const hexUpper = '4C811CA573A16A00F742512F58900609B2DE4190';

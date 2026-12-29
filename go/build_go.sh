@@ -37,7 +37,7 @@ check_prerequisites() {
     
     # Check Go
     if ! command -v go &> /dev/null; then
-        log_error "Go is not installed. Please install Go 1.22 or newer."
+        log_error "Go is not installed. Install the Go version declared in go.mod or newer."
         exit 1
     fi
     
@@ -91,7 +91,7 @@ build_windows() {
     export CC=gcc
     export GOARCH=amd64
     
-    if [[ "$OSTYPE" == "msys" || "$OSTYPE" == "win32" ]]; then
+    if [[ "$OSTYPE" == msys* || "$OSTYPE" == win32* ]]; then
         # Native Windows
         go build -buildmode=c-shared -ldflags="-s -w -extldflags=-static" -trimpath -o ../windows/libmtorrentserver.dll ./binding/desktop
     else
@@ -295,55 +295,22 @@ main() {
         esac
     fi
     
-    # Build for each target
+    # A function used as an "if" condition silently disables errexit for
+    # every command inside it. Use separate shells so a failed compiler can
+    # never be mistaken for a successful build of a checked-in library.
+    local failed=0 status target
     for target in "${TARGETS[@]}"; do
         log_info "--- Building for: $target ---"
-        case $target in
-            linux)   
-                if build_linux; then
-                    log_success "✅ Build $target successful"
-                else
-                    log_error "❌ Build $target failed"
-                fi
-                ;;
-            macos)   
-                if build_macos; then
-                    log_success "✅ Build $target successful"
-                else
-                    log_error "❌ Build $target failed"
-                fi
-                ;;
-            windows) 
-                if build_windows; then
-                    log_success "✅ Build $target successful"
-                else
-                    log_error "❌ Build $target failed"
-                fi
-                ;;
-            android) 
-                if build_android; then
-                    log_success "✅ Build $target successful"
-                else
-                    log_error "❌ Build $target failed"
-                    log_warning "Android build may fail due to compatibility issues"
-                    log_warning "Other platforms should work normally"
-                fi
-                ;;
-            ios)     
-                if build_ios; then
-                    log_success "✅ Build $target successful"
-                else
-                    log_error "❌ Build $target failed"
-                fi
-                ;;
-            *)       
-                log_error "Unknown target: $target" 
-                ;;
-        esac
-        echo "" # Empty line for readability
+        set +e
+        (set -e; "build_$target")
+        status=$?
+        set -e
+        if (( status != 0 )); then
+            log_error "Build $target failed (exit $status)"
+            failed=1
+        fi
     done
-    
+    return "$failed"
 }
 
-# Execute main script
 main "$@"

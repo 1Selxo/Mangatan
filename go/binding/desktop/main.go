@@ -1,9 +1,12 @@
 package main
 
+// #include <stdlib.h>
+import "C"
+
 import (
-	"C"
 	"encoding/json"
 	"server"
+	"unsafe"
 )
 
 //export Start
@@ -22,6 +25,13 @@ func Start(mcfg *C.char) (int, *C.char) {
 		return 0, C.CString(err.Error())
 	}
 	return port, nil
+}
+
+// FreeStartError releases Start's error in the same runtime that allocated it.
+//
+//export FreeStartError
+func FreeStartError(message *C.char) {
+	C.free(unsafe.Pointer(message))
 }
 
 func main() {}

@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 
@@ -7,14 +6,23 @@ import 'package:ffi/ffi.dart';
 import 'generated_bindings.dart';
 
 Future<int> start(String mcfg) async {
-  var completer = Completer<int>();
-  var res = _bindings.Start(mcfg.toNativeUtf8().cast());
-  if (res.r1 != nullptr) {
-    completer.completeError(Exception(res.r1.cast<Utf8>().toDartString()));
-  } else {
-    completer.complete(res.r0);
+  final config = mcfg.toNativeUtf8();
+  try {
+    final result = _bindings.Start(config.cast());
+    if (result.r1 != nullptr) {
+      try {
+        throw Exception(result.r1.cast<Utf8>().toDartString());
+      } finally {
+        // Older desktop bundles only export Start. Windows may use a
+        // different C allocator, so let the library free its own string.
+        _freeStartError?.call(result.r1);
+      }
+    }
+    return result.r0;
+  } finally {
+    // The native bridge copies the config with C.GoString during Start.
+    malloc.free(config);
   }
-  return completer.future;
 }
 
 const String _libName = 'libmtorrentserver';
@@ -33,3 +41,11 @@ final DynamicLibrary _dylib = () {
 }();
 
 final TorrentLibrary _bindings = TorrentLibrary(_dylib);
+
+final void Function(Pointer<Char>)? _freeStartError =
+    _dylib.providesSymbol('FreeStartError')
+    ? _dylib.lookupFunction<
+        Void Function(Pointer<Char>),
+        void Function(Pointer<Char>)
+      >('FreeStartError')
+    : null;

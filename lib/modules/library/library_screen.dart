@@ -811,6 +811,7 @@ void addTorrent(BuildContext context, {Manga? manga}) {
   final l10n = context.l10n;
   String torrentUrl = "";
   bool isLoading = false;
+  String? error;
   showDialog(
     context: context,
     builder: (context) => StatefulBuilder(
@@ -819,18 +820,43 @@ void addTorrent(BuildContext context, {Manga? manga}) {
           // From the URL when one is given, else from a file picked on the
           // device.
           Future<void> add({required bool fromUrl}) async {
-            setState(() => isLoading = true);
+            if (isLoading) return;
+            final input = torrentUrl.trim();
+            if (fromUrl) {
+              final uri = Uri.tryParse(input);
+              if (uri == null ||
+                  !(uri.scheme == 'magnet' && uri.hasQuery ||
+                      (uri.scheme == 'https' || uri.scheme == 'http') &&
+                          uri.host.isNotEmpty)) {
+                setState(() => error = l10n.invalid_url_format);
+                return;
+              }
+            }
+            setState(() {
+              isLoading = true;
+              error = null;
+            });
             try {
-              await ref.watch(
+              final added = await ref.refresh(
                 addTorrentFromUrlOrFromFileProvider(
                   manga,
                   init: true,
-                  url: fromUrl ? torrentUrl : null,
+                  url: fromUrl ? input : null,
                 ).future,
               );
-            } catch (_) {}
-            if (!context.mounted) return;
-            setState(() => isLoading = false);
+              if (!context.mounted || added == false) return;
+            } catch (exception) {
+              if (context.mounted) {
+                setState(
+                  () => error = exception is NoTorrentVideos
+                      ? l10n.video_list_empty
+                      : l10n.something_went_wrong,
+                );
+              }
+              return;
+            } finally {
+              if (context.mounted) setState(() => isLoading = false);
+            }
             Navigator.pop(context);
           }
 
@@ -841,9 +867,13 @@ void addTorrent(BuildContext context, {Manga? manga}) {
               content: TextField(
                 enabled: !isLoading,
                 keyboardType: TextInputType.url,
-                onChanged: (value) => setState(() => torrentUrl = value),
+                onChanged: (value) => setState(() {
+                  torrentUrl = value;
+                  error = null;
+                }),
                 decoration: InputDecoration(
                   labelText: l10n.torrent_url,
+                  errorText: error,
                   hintText: l10n.enter_torrent_hint_text,
                 ),
               ),

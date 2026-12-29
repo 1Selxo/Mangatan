@@ -92,6 +92,23 @@ class MTorrentServer {
     return clean;
   }
 
+  /// The embedded Go server returns {"Torrents":[{"InfoHash": ...}]}.
+  /// Older bridge builds returned a bare list using lower camel case.
+  static List<String> activeInfoHashes(Object? response) {
+    final rows = response is Map
+        ? response['Torrents'] ?? response['torrents']
+        : response;
+    if (rows is! List) return const [];
+    final hashes = <String>{};
+    for (final row in rows.whereType<Map>()) {
+      final value = row['InfoHash'] ?? row['infoHash'];
+      if (value is! String) continue;
+      final hash = normalizeInfoHash(value);
+      if (RegExp(r'^[0-9a-f]{40}$').hasMatch(hash)) hashes.add(hash);
+    }
+    return hashes.toList();
+  }
+
   final http = MClient.init(reqcopyWith: {'useDartHttpClient': true});
   Future<bool> removeTorrent(String? inforHash) async {
     if (inforHash == null || inforHash.isEmpty) return false;
@@ -113,14 +130,7 @@ class MTorrentServer {
     try {
       final res = await http.get(Uri.parse("$_baseUrl/torrent/torrents"));
       if (res.statusCode == 200) {
-        final decoded = jsonDecode(res.body);
-        if (decoded is List) {
-          return decoded
-              .map((e) => e['infoHash']?.toString())
-              .whereType<String>()
-              .map(_normalizeInfoHash)
-              .toList();
-        }
+        return activeInfoHashes(jsonDecode(res.body));
       }
       return [];
     } catch (_) {
@@ -138,13 +148,15 @@ class MTorrentServer {
   }
 
   Future<bool> check() async {
-    if (_baseUrl == "http://127.0.0.1:0") return false;
+    final server = Uri.tryParse(_baseUrl);
+    if (server == null || !server.hasPort || server.port == 0) return false;
     try {
-      final res = await http.get(Uri.parse("$_baseUrl/"));
-      if (res.statusCode == 200) {
-        return true;
-      }
-      return false;
+      final res = await http
+          .get(server.resolve('/'))
+          .timeout(const Duration(seconds: 2));
+      // A stale saved port can now belong to another desktop application.
+      return res.statusCode == HttpStatus.ok &&
+          res.body.startsWith('Torrent server is running');
     } catch (_) {
       return false;
     }
@@ -156,27 +168,82 @@ class MTorrentServer {
     List<String> sources = const [],
     List<String> webseeds = const [],
   }) async {
-    try {
-      final torrentByte = isFilePath
-          ? File(url).readAsBytesSync()
-          : (await http.get(Uri.parse(url))).bodyBytes;
-      var request = MultipartRequest(
-        'POST',
-        Uri.parse('$_baseUrl/torrent/add'),
-      );
-
-      request.files.add(
-        MultipartFile.fromBytes('file', torrentByte, filename: 'file.torrent'),
-      );
-      request.fields.addAll({
-        for (final source in sources) 'source': source,
-        for (final webseed in webseeds) 'webseed': webseed,
-      });
-      final response = await http.send(request);
-      return await response.stream.bytesToString();
-    } catch (e) {
-      rethrow;
+    final List<int> torrentByte;
+    if (isFilePath) {
+      torrentByte = await File(url).readAsBytes();
+    } else {
+      final download = await http
+          .get(Uri.parse(url))
+          .timeout(const Duration(seconds: 45));
+      if (download.statusCode != HttpStatus.ok) {
+        throw HttpException(
+          'Torrent download failed (HTTP ${download.statusCode})',
+        );
+      }
+      torrentByte = download.bodyBytes;
     }
+    var request = MultipartRequest('POST', Uri.parse('$_baseUrl/torrent/add'));
+
+    request.files.add(
+      MultipartFile.fromBytes('file', torrentByte, filename: 'file.torrent'),
+    );
+    // MultipartRequest.fields is a map, so repeated keys there would
+    // silently discard all but the last URL. Parts without a filename
+    // are ordinary form values to Go's ParseMultipartForm.
+    request.files.addAll([
+      for (final source in sources) MultipartFile.fromString('source', source),
+      for (final seed in webseeds) MultipartFile.fromString('webseed', seed),
+    ]);
+    final response = await http
+        .send(request)
+        .timeout(const Duration(seconds: 45));
+    final body = await response.stream.bytesToString().timeout(
+      const Duration(seconds: 45),
+    );
+    if (response.statusCode != HttpStatus.ok) {
+      throw HttpException(
+        'Torrent import failed (HTTP ${response.statusCode})',
+      );
+    }
+    final hash = normalizeInfoHash(body);
+    if (!RegExp(r'^[0-9a-f]{40}$').hasMatch(hash)) {
+      throw const FormatException('Invalid torrent identifier');
+    }
+    return hash;
+  }
+
+  static Future<void>? _pendingStart;
+
+  Future<void> _ensureRunning() => _pendingStart ??= _checkAndStart()
+      .whenComplete(() => _pendingStart = null);
+
+  Future<void> _checkAndStart() async {
+    if (await check()) return;
+    final port = await launchServer();
+    if (port <= 0 || port > 65535) {
+      throw StateError('The torrent server failed to start');
+    }
+    // The first magnet request builds its URL immediately. A queued write
+    // would otherwise leave it pointing at the previous session's port.
+    await settingsRepository.updateLocalState((s) => s.btServerPort = port);
+  }
+
+  Future<int> launchServer() async {
+    final directory = await StorageProvider().getBtDirectory();
+    if (directory == null) {
+      throw StateError('The torrent directory is unavailable');
+    }
+    final config = jsonEncode({
+      "path": directory.path,
+      "address": "127.0.0.1:0",
+    });
+    if (isMobile) {
+      const channel = MethodChannel(
+        'com.kodjodevf.mangayomi.libmtorrentserver',
+      );
+      return await channel.invokeMethod<int>('start', {"config": config}) ?? 0;
+    }
+    return Isolate.run(() => libmtorrentserver_ffi.start(config));
   }
 
   Future<(List<Video>, String?)> getTorrentPlaylist(
@@ -185,95 +252,86 @@ class MTorrentServer {
     List<String> sources = const [],
     List<String> webseeds = const [],
   }) async {
-    try {
-      final isFilePath = archivePath?.isNotEmpty ?? false;
-      final isRunning = await check();
-      if (!isRunning) {
-        final path = (await StorageProvider().getBtDirectory())!.path;
-        final config = jsonEncode({"path": path, "address": "127.0.0.1:0"});
-        int port = 0;
-        if (isMobile) {
-          const channel = MethodChannel(
-            'com.kodjodevf.mangayomi.libmtorrentserver',
-          );
-          port = await channel.invokeMethod('start', {"config": config});
-        } else {
-          port = await Isolate.run(() async {
-            return libmtorrentserver_ffi.start(config);
-          });
-        }
-        _setBtServerPort(port);
-      }
-      url = isFilePath ? archivePath! : url!;
-      bool isMagnet = url.startsWith("magnet:?");
-      final magnetFallbacks = _extractMagnetFallbacks(url);
-      final mergedSources = _mergeTorrentFallbacks(sources, magnetFallbacks.$1);
-      final mergedWebseeds = _mergeTorrentFallbacks(
-        webseeds,
-        magnetFallbacks.$2,
+    final isFilePath = archivePath?.isNotEmpty ?? false;
+    url = isFilePath ? archivePath! : url?.trim();
+    if (url == null || url.isEmpty) {
+      throw const FormatException('A torrent URL or file is required');
+    }
+    final isMagnet = url.toLowerCase().startsWith('magnet:?');
+    if (isMagnet) url = 'magnet:${url.substring(7)}';
+    await _ensureRunning();
+    final magnetFallbacks = _extractMagnetFallbacks(url);
+    final mergedSources = _mergeTorrentFallbacks(sources, magnetFallbacks.$1);
+    final mergedWebseeds = _mergeTorrentFallbacks(webseeds, magnetFallbacks.$2);
+    final remoteTorrentSources = !isMagnet && !isFilePath
+        ? _normalizeHttpUrls([url])
+        : const <String>[];
+    final effectiveSources = _mergeTorrentFallbacks(
+      mergedSources,
+      remoteTorrentSources,
+    );
+    String finalUrl = "";
+    String? infohash;
+    if (!isMagnet) {
+      infohash = await getInfohash(
+        url,
+        isFilePath,
+        sources: effectiveSources,
+        webseeds: mergedWebseeds,
       );
-      final remoteTorrentSources = !isMagnet && !isFilePath
-          ? _normalizeHttpUrls([url])
-          : const <String>[];
-      final effectiveSources = _mergeTorrentFallbacks(
-        mergedSources,
-        remoteTorrentSources,
-      );
-      String finalUrl = "";
-      String? infohash;
-      if (!isMagnet) {
-        infohash = await getInfohash(
-          url,
-          isFilePath,
-          sources: effectiveSources,
-          webseeds: mergedWebseeds,
-        );
-        finalUrl =
-            '$_baseUrl/torrent/play?${_buildQueryString({
-              'infohash': [infohash],
-              if (effectiveSources.isNotEmpty) 'source': effectiveSources,
-              if (mergedWebseeds.isNotEmpty) 'webseed': mergedWebseeds,
-            })}';
-      } else {
-        finalUrl =
-            '$_baseUrl/torrent/play?${_buildQueryString({
-              'magnet': [url],
-              if (effectiveSources.isNotEmpty) 'source': effectiveSources,
-              if (mergedWebseeds.isNotEmpty) 'webseed': mergedWebseeds,
-            })}';
-      }
+      finalUrl =
+          '$_baseUrl/torrent/play?${_buildQueryString({
+            'infohash': [infohash],
+            if (effectiveSources.isNotEmpty) 'source': effectiveSources,
+            if (mergedWebseeds.isNotEmpty) 'webseed': mergedWebseeds,
+          })}';
+    } else {
+      finalUrl =
+          '$_baseUrl/torrent/play?${_buildQueryString({
+            'magnet': [url],
+            if (effectiveSources.isNotEmpty) 'source': effectiveSources,
+            if (mergedWebseeds.isNotEmpty) 'webseed': mergedWebseeds,
+          })}';
+    }
 
-      final masterPlaylist = (await http.get(Uri.parse(finalUrl))).body;
-      final videoList = <Video>[];
-      const separator = "#EXTINF:";
-      for (var e in masterPlaylist.substringAfter(separator).split(separator)) {
-        final fileName = e.substringAfter("-1,").substringBefore("\n");
-        if (fileName.isMediaVideo()) {
-          var videoUrl = e.substringAfter("\n").substringBefore("\n");
-          videoList.add(Video(videoUrl, fileName, videoUrl));
-          if (infohash == null || infohash.isEmpty) {
-            final h = Uri.tryParse(videoUrl)?.queryParameters['infohash'];
-            if (h != null && h.isNotEmpty) {
-              infohash = _normalizeInfoHash(h);
-            }
+    final playlist = await http
+        .get(Uri.parse(finalUrl))
+        .timeout(const Duration(seconds: 45));
+    if (playlist.statusCode != HttpStatus.ok) {
+      throw HttpException(
+        'Torrent playlist failed (HTTP ${playlist.statusCode})',
+      );
+    }
+    final masterPlaylist = utf8
+        .decode(playlist.bodyBytes)
+        .replaceAll('\r\n', '\n');
+    final videoList = <Video>[];
+    const separator = "#EXTINF:";
+    for (var e in masterPlaylist.substringAfter(separator).split(separator)) {
+      final fileName = e.substringAfter("-1,").substringBefore("\n");
+      if (fileName.isMediaVideo()) {
+        var videoUrl = e.substringAfter("\n").substringBefore("\n");
+        videoList.add(Video(videoUrl, fileName, videoUrl));
+        if (infohash == null || infohash.isEmpty) {
+          final h = Uri.tryParse(videoUrl)?.queryParameters['infohash'];
+          if (h != null && h.isNotEmpty) {
+            infohash = _normalizeInfoHash(h);
           }
         }
       }
-
-      if (infohash == null || infohash.isEmpty) {
-        final match = RegExp(
-          r'urn:btih:([a-zA-Z0-9]+)',
-          caseSensitive: false,
-        ).firstMatch(url);
-        if (match != null) {
-          infohash = _normalizeInfoHash(match.group(1)!);
-        }
-      }
-
-      return (videoList, infohash);
-    } catch (e) {
-      rethrow;
     }
+
+    if (infohash == null || infohash.isEmpty) {
+      final match = RegExp(
+        r'urn:btih:([a-zA-Z0-9]+)',
+        caseSensitive: false,
+      ).firstMatch(url);
+      if (match != null) {
+        infohash = _normalizeInfoHash(match.group(1)!);
+      }
+    }
+
+    return (videoList, infohash);
   }
 }
 
@@ -282,8 +340,4 @@ String get _baseUrl {
   final port = settings.btServerPort ?? 0;
   final address = settings.btServerAddress ?? "127.0.0.1";
   return "http://$address:$port";
-}
-
-void _setBtServerPort(int newPort) {
-  settingsRepository.update((s) => s.btServerPort = newPort);
 }

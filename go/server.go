@@ -179,9 +179,6 @@ func Start(config *Config) (int, error) {
 		return 0, err
 	}
 
-	// Optimized DNS configuration
-	configureDNS()
-
 	// HTTP server configuration with optimized timeouts
 	mux := setupRoutes()
 	c := configureCORS()
@@ -483,33 +480,6 @@ func getTorrentFile(files []*torrent.File, filename string, exactName bool) *tor
 	return nil
 }
 
-// configureDNS optimizes DNS resolution
-func configureDNS() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	addrs, err := net.DefaultResolver.LookupHost(ctx, "www.google.com")
-	if len(addrs) == 0 || err != nil {
-		log.Printf("[WARN] DNS check failed, using Cloudflare DNS: %v", err)
-
-		net.DefaultResolver = &net.Resolver{
-			PreferGo: true,
-			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-				d := net.Dialer{Timeout: 5 * time.Second}
-				return d.DialContext(ctx, "udp", "1.1.1.1:53")
-			},
-		}
-
-		// Test with Cloudflare DNS
-		ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel2()
-		addrs, err = net.DefaultResolver.LookupHost(ctx2, "www.google.com")
-		log.Printf("[INFO] Cloudflare DNS test: %v, error: %v", len(addrs) > 0, err)
-	} else {
-		log.Printf("[INFO] DNS check OK: %d addresses", len(addrs))
-	}
-}
-
 // getCachedTorrentMetadata retrieves metadata from cache
 func getCachedTorrentMetadata(infoHash string) (*TorrentMetadata, bool) {
 	if cached, ok := torrentCache.Load(infoHash); ok {
@@ -600,21 +570,23 @@ func makeJSONResponse(w http.ResponseWriter, v interface{}) {
 	}
 }
 
-// getInfoWithTimeout waits for torrent information with timeout
-func getInfoWithTimeout(t *torrent.Torrent, timeout time.Duration) error {
-	if t == nil {
-		return nil
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+// Files() requires metadata. Don't cache an empty file list for five
+// minutes when a magnet is slow, or keep waiting after the player closes.
+func waitForTorrentFiles(ctx context.Context, w http.ResponseWriter, t *torrent.Torrent, timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-
 	select {
 	case <-t.GotInfo():
-		return nil
+		if _, found := getCachedTorrentMetadata(t.InfoHash().String()); !found {
+			cacheTorrentMetadata(t)
+		}
+		return true
+	case <-t.Closed():
+		httpJSONError(w, "Torrent closed", http.StatusGone)
 	case <-ctx.Done():
-		return ctx.Err()
+		httpJSONError(w, "Torrent metadata unavailable", http.StatusGatewayTimeout)
 	}
+	return false
 }
 
 func initMagnet(w http.ResponseWriter, magnet string, alldn, alltr, sources, webseeds []string) *torrent.Torrent {
@@ -636,13 +608,7 @@ func initMagnet(w http.ResponseWriter, magnet string, alldn, alltr, sources, web
 		return nil
 	}
 
-	// Wait for information with timeout
-	if err := getInfoWithTimeout(t, 30*time.Second); err != nil {
-		log.Printf("[WARN] Timeout waiting for torrent info: %s", err)
-	}
-
-	// Cache metadata
-	cacheTorrentMetadata(t)
+	// HTTP metadata sources may be the only way to resolve this magnet.
 	applyTorrentFallbacks(t, sources, webseeds)
 
 	return t
@@ -708,21 +674,13 @@ func collectTorrentFallbacks(values url.Values) ([]string, []string) {
 }
 
 func getTorrent(w http.ResponseWriter, infoHash string) *torrent.Torrent {
-	if len(infoHash) != 40 {
+	var hash metainfo.Hash
+	if err := hash.FromHexString(infoHash); err != nil {
 		httpJSONError(w, "InfoHash not valid", http.StatusBadRequest)
 		return nil
 	}
 
-	// Check cache first
-	if _, found := getCachedTorrentMetadata(infoHash); found {
-		if t, ok := torrentCli.Torrent(metainfo.NewHashFromHex(infoHash)); ok {
-			return t
-		}
-		// Remove from cache if torrent no longer exists
-		torrentCache.Delete(infoHash)
-	}
-
-	t, ok := torrentCli.Torrent(metainfo.NewHashFromHex(infoHash))
+	t, ok := torrentCli.Torrent(hash)
 	if !ok {
 		httpJSONError(w, "Torrent not found", http.StatusNotFound)
 		return nil
@@ -731,17 +689,6 @@ func getTorrent(w http.ResponseWriter, infoHash string) *torrent.Torrent {
 	if t == nil {
 		httpJSONError(w, "Torrent is nil", http.StatusInternalServerError)
 		return nil
-	}
-
-	// Wait for information with timeout
-	if err := getInfoWithTimeout(t, 10*time.Second); err != nil {
-		log.Printf("[WARN] Timeout waiting for torrent info: %s", err)
-		// Don't return nil here, torrent may still be usable
-	}
-
-	// Cache metadata only if we have the info
-	if t.Info() != nil {
-		cacheTorrentMetadata(t)
 	}
 
 	return t
@@ -855,7 +802,7 @@ func addMagnet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	t := initMagnet(w, amBody.Magnet, []string{}, []string{}, amBody.Sources, amBody.Webseeds)
-	if t == nil {
+	if t == nil || !waitForTorrentFiles(r.Context(), w, t, 30*time.Second) {
 		return
 	}
 
@@ -916,7 +863,7 @@ func streamTorrent(w http.ResponseWriter, r *http.Request) {
 	fileName := fileNameParams[0]
 
 	t := getTorrent(w, infoHash)
-	if t == nil {
+	if t == nil || !waitForTorrentFiles(r.Context(), w, t, 10*time.Second) {
 		return
 	}
 
@@ -1159,6 +1106,7 @@ func removeTorrent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	infoHash = t.InfoHash().String()
 	name := t.Name()
 	if workerPool == nil || !workerPool.Submit(func() {
 		t.Drop()
@@ -1274,14 +1222,10 @@ func AddTorrent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Wait for information with timeout
-	if err := getInfoWithTimeout(torrent, 30*time.Second); err != nil {
-		log.Printf("[WARN] Timeout waiting for torrent info: %s", err)
-	}
-
-	// Cache metadata
-	cacheTorrentMetadata(torrent)
 	applyTorrentFallbacks(torrent, r.MultipartForm.Value["source"], r.MultipartForm.Value["webseed"])
+	if !waitForTorrentFiles(r.Context(), w, torrent, 30*time.Second) {
+		return
+	}
 
 	w.Header().Set("Content-Type", "text/plain")
 	w.Write([]byte(torrent.InfoHash().HexString()))
@@ -1300,6 +1244,10 @@ func playTorrent(w http.ResponseWriter, r *http.Request) {
 	sources, webseeds := collectTorrentFallbacks(r.URL.Query())
 	files, fOk := r.URL.Query()["file"]
 
+	if magOk && ihOk {
+		httpJSONError(w, "Provide either a magnet link or an info hash", http.StatusBadRequest)
+		return
+	}
 	if !magOk && !ihOk {
 		httpJSONError(w, "Magnet link or InfoHash is not provided", http.StatusNotFound)
 		return
@@ -1315,12 +1263,13 @@ func playTorrent(w http.ResponseWriter, r *http.Request) {
 		applyTorrentFallbacks(t, sources, webseeds)
 	}
 
-	if t == nil {
+	if t == nil || !waitForTorrentFiles(r.Context(), w, t, 30*time.Second) {
 		return
 	}
 
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+t.InfoHash().String()+".m3u\"")
-	playList := "#EXTM3U\n"
+	var playList strings.Builder
+	playList.WriteString("#EXTM3U\n")
 
 	httpScheme := "http"
 	if r.Header.Get("X-Forwarded-Proto") != "" {
@@ -1329,7 +1278,7 @@ func playTorrent(w http.ResponseWriter, r *http.Request) {
 
 	if !fOk {
 		for _, tFile := range t.Files() {
-			playList += appendFilePlaylist(httpScheme, r.Host, t.InfoHash().String(), tFile.DisplayPath())
+			playList.WriteString(appendFilePlaylist(httpScheme, r.Host, t.InfoHash().String(), tFile.DisplayPath()))
 		}
 	}
 
@@ -1338,10 +1287,10 @@ func playTorrent(w http.ResponseWriter, r *http.Request) {
 		if tFile == nil {
 			continue
 		}
-		playList += appendFilePlaylist(httpScheme, r.Host, t.InfoHash().String(), tFile.DisplayPath())
+		playList.WriteString(appendFilePlaylist(httpScheme, r.Host, t.InfoHash().String(), tFile.DisplayPath()))
 	}
 
-	w.Write([]byte(playList))
+	io.WriteString(w, playList.String())
 }
 
 type errorRes struct {

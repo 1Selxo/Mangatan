@@ -43,8 +43,9 @@ class _PlayerAdvancedScreenState extends ConsumerState<PlayerAdvancedScreen> {
                   if (value && !(await _checkMpvConfig(context))) {
                     return;
                   }
-                  if (mounted)
+                  if (mounted) {
                     ref.read(useMpvConfigStateProvider.notifier).set(value);
+                  }
                 },
               ),
               ShioriSettingRow(

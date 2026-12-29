@@ -1161,8 +1161,9 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
                     );
                   },
                   onFailure: (error) {
-                    if (revision == _documentRevision)
+                    if (revision == _documentRevision) {
                       _useNativeFallback(error);
+                    }
                   },
                 )
               else

@@ -498,10 +498,6 @@ class TraktTv extends _$TraktTv
   String get trackerName => "Trakt.tv";
 
   @override
-  Future<void> saveRefreshedOAuth(OAuth oAuth) async =>
-      _saveOAuth(await _getUserName(oAuth.accessToken!), oAuth);
-
-  @override
   Future<OAuth?> refreshOAuth(OAuth oldOAuth) async {
     String primaryClientId = oldOAuth.clientId ?? _clientId;
 
@@ -518,6 +514,11 @@ class TraktTv extends _$TraktTv
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode(params),
       );
+      if (response.statusCode == 429 || response.statusCode >= 500) {
+        throw StateError(
+          'Tracker temporarily unavailable (${response.statusCode})',
+        );
+      }
       if (response.statusCode != 200) return null;
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       return buildExpiringOAuth(body, cid);
@@ -610,7 +611,7 @@ class TraktTv extends _$TraktTv
   @override
   Future<bool> checkRefresh() async {
     try {
-      await getAccessToken(bypass: true);
+      await getAccessToken();
       AppLogger.log("Refreshed Trakt.tv token!");
       return true;
     } catch (e) {
@@ -620,10 +621,6 @@ class TraktTv extends _$TraktTv
       );
       AppLogger.log(e.toString(), logLevel: LogLevel.error);
       return false;
-    } finally {
-      widgetRef
-          .read(tracksProvider(syncId: syncId).notifier)
-          .setRefreshing(false);
     }
   }
 }

@@ -1,8 +1,8 @@
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/track.dart';
 import 'package:mangayomi/models/track_search.dart';
-import 'package:mangayomi/providers/track_providers.dart';
 import 'package:mangayomi/repositories/settings_repository.dart';
+import 'package:mangayomi/repositories/track_repository.dart';
 import 'package:mangayomi/services/trackers/anilist.dart';
 import 'package:mangayomi/services/trackers/base_tracker.dart';
 import 'package:mangayomi/services/trackers/kitsu.dart';
@@ -41,7 +41,14 @@ class TrackState extends _$TrackState {
     required ItemType? itemType,
     required dynamic widgetRef,
   }) {
-    return track!;
+    // The add-tracker menu starts before there is any persisted match.
+    return track ??
+        Track(
+          itemType: itemType ?? ItemType.manga,
+          status: itemType == ItemType.anime
+              ? TrackStatus.planToWatch
+              : TrackStatus.planToRead,
+        );
   }
 
   BaseTracker getNotifier(int syncId) {
@@ -92,16 +99,14 @@ class TrackState extends _$TrackState {
     };
   }
 
-  void writeBack(Track t) {
-    widgetRef
-        .read(tracksProvider(syncId: t.syncId!).notifier)
-        .updateTrackManga(t, itemType!);
-  }
+  // A network request can outlive the widget that started it.
+  Future<void> writeBack(Track t) =>
+      trackRepository.save(t..itemType = itemType!);
 
   Future updateManga() async {
     final syncId = track!.syncId!;
     Track updateTrack = await getNotifier(syncId).update(track!, _isManga);
-    writeBack(updateTrack);
+    await writeBack(updateTrack);
   }
 
   int getScoreMaxValue() {
@@ -179,14 +184,14 @@ class TrackState extends _$TrackState {
     } else if (syncId == TrackerProviders.trakt.syncId) {
       findManga = await tracker.findLibItem(newTrack, _isManga);
     }
-    writeBack(findManga!);
+    if (findManga != null) await writeBack(findManga);
   }
 
   /// Starts tracking [manga] on the local tracker: there is nothing to
   /// search for, the entry is the series itself.
   Future<void> trackLocally(Manga manga) async {
     final track = newLocalTrack(manga, await manga.chapters.count());
-    writeBack(await getNotifier(track.syncId!).update(track, _isManga));
+    await writeBack(await getNotifier(track.syncId!).update(track, _isManga));
   }
 
   List<TrackStatus> getStatusList() {

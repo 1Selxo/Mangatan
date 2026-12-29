@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:collection/collection.dart';
 import 'package:isar_community/isar.dart';
 import 'package:mangayomi/repositories/changed_part_repository.dart';
 import 'package:mangayomi/repositories/db.dart';
@@ -14,9 +15,10 @@ class TrackRepository {
       isar.trackPreferences.getSync(id);
 
   List<Track> getBySyncIdAndMangaId(int? syncId, int? mangaId) => isar.tracks
+      .where()
+      .mangaIdEqualToAnyItemType(mangaId)
       .filter()
       .syncIdEqualTo(syncId)
-      .mangaIdEqualTo(mangaId)
       .findAllSync();
 
   Stream<List<TrackPreference>> watchAllNotRefreshing() => isar.trackPreferences
@@ -157,6 +159,17 @@ class TrackRepository {
     () => isar.writeTxnSync(() => isar.trackPreferences.putSync(preference)),
   );
 
+  // A refresh flag is a field edit. Writing a stale preference here can
+  // roll back a token renewal or bring back an account after logout.
+  Future<void> setRefreshing(int syncId, bool refreshing) =>
+      dbWriteQueue.run(() {
+        isar.writeTxnSync(() {
+          final current = isar.trackPreferences.getSync(syncId);
+          if (current == null || current.refreshing == refreshing) return;
+          isar.trackPreferences.putSync(current..refreshing = refreshing);
+        });
+      });
+
   Future<void> putAllPreferences(List<TrackPreference> preferences) =>
       dbWriteQueue.run(
         () => isar.writeTxn(() => isar.trackPreferences.putAll(preferences)),
@@ -166,27 +179,71 @@ class TrackRepository {
     () => isar.writeTxnSync(() => isar.trackPreferences.deleteSync(syncId)),
   );
 
-  // Stamps updatedAt for callers that just want to persist a mutated Track
-  // they already hold, without setting the timestamp themselves.
-  Future<void> save(Track track) => dbWriteQueue.run(() {
-    isar.writeTxnSync(() {
-      track.updatedAt = DateTime.now().millisecondsSinceEpoch;
-      isar.tracks.putSync(track);
-    });
-  });
+  /// A tracker holds one entry per title. A new match can replace the
+  /// remote media ID, but keeps this entry's local and sync identities.
+  /// Resolve the current row inside the write to serialize rapid matches.
+  Future<void> save(Track track, {bool refreshOnly = false}) =>
+      dbWriteQueue.run(() {
+        isar.writeTxnSync(() {
+          final parent = track.mangaId;
+          final tracker = track.syncId;
+          if (parent == null ||
+              tracker == null ||
+              isar.mangas.getSync(parent)?.itemType != track.itemType) {
+            return;
+          }
+          final id = track.id;
+          final bound = id != null && id != Isar.autoIncrement;
+          final existing = bound
+              ? isar.tracks.getSync(id)
+              : findBySyncIdAndMangaId(tracker, parent);
+          // A delayed answer for an edited or removed match must not restore it
+          // or overwrite a different match made while the request was running.
+          if (bound && (existing == null || !_sameMatch(existing, track))) {
+            return;
+          }
+          if (refreshOnly &&
+              (existing == null ||
+                  existing.updatedAt != track.updatedAt ||
+                  const MapEquality<String, dynamic>().equals(
+                    existing.toJson(),
+                    track.toJson(),
+                  ))) {
+            return;
+          }
+          if (existing != null) {
+            track
+              ..id = existing.id
+              ..clientId = existing.clientId ?? track.clientId;
+          }
+          track.updatedAt = DateTime.now().millisecondsSinceEpoch;
+          isar.tracks.putSync(track);
+        });
+      });
 
-  Future<void> delete(Track track) => dbWriteQueue.run(() {
-    isar.writeTxnSync(() {
-      isar.tracks.deleteSync(track.id!);
-      changedPartRepository.recordIfSyncOn(
-        ActionType.removeTrack,
-        track.id,
-        "{}",
-        false,
-        clientId: track.clientId,
-      );
-    });
-  });
+  bool _sameMatch(Track current, Track expected) =>
+      current.mangaId == expected.mangaId &&
+      current.syncId == expected.syncId &&
+      current.mediaId == expected.mediaId &&
+      (expected.clientId == null || current.clientId == expected.clientId);
+
+  Future<void> delete(Track track, {Object deletionData = '{}'}) =>
+      dbWriteQueue.run(() {
+        isar.writeTxnSync(() {
+          final id = track.id;
+          if (id == null) return;
+          final current = isar.tracks.getSync(id);
+          if (current == null || !_sameMatch(current, track)) return;
+          isar.tracks.deleteSync(id);
+          changedPartRepository.recordIfSyncOn(
+            ActionType.removeTrack,
+            id,
+            deletionData,
+            false,
+            clientId: current.clientId,
+          );
+        });
+      });
 
   // Async primitives below are for callers already inside a write
   // transaction opened by transaction()/writeTransaction() — they don't

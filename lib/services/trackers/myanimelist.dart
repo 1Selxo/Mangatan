@@ -77,10 +77,6 @@ class MyAnimeList extends _$MyAnimeList
   String get trackerName => "MyAnimeList";
 
   @override
-  Future<void> saveRefreshedOAuth(OAuth oAuth) async =>
-      _saveOAuth(await _getUserName(oAuth.accessToken!), oAuth);
-
-  @override
   Future<OAuth?> refreshOAuth(OAuth oldOAuth) async {
     String primaryClientId = oldOAuth.clientId ?? _clientId;
 
@@ -93,6 +89,11 @@ class MyAnimeList extends _$MyAnimeList
           'refresh_token': oldOAuth.refreshToken,
         },
       );
+      if (response.statusCode == 429 || response.statusCode >= 500) {
+        throw StateError(
+          'Tracker temporarily unavailable (${response.statusCode})',
+        );
+      }
       if (response.statusCode != 200) return null;
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       return buildExpiringOAuth(body, cid);
@@ -462,17 +463,13 @@ class MyAnimeList extends _$MyAnimeList
   @override
   Future<bool> checkRefresh() async {
     try {
-      await getAccessToken(bypass: true);
+      await getAccessToken();
       AppLogger.log("Refreshed MAL token!");
       return true;
     } catch (e) {
       AppLogger.log("Failed to refresh MAL token:", logLevel: LogLevel.error);
       AppLogger.log(e.toString(), logLevel: LogLevel.error);
       return false;
-    } finally {
-      widgetRef
-          .read(tracksProvider(syncId: syncId).notifier)
-          .setRefreshing(false);
     }
   }
 }

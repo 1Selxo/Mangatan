@@ -1,17 +1,30 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:isar_community/isar.dart';
-import 'package:mangayomi/main.dart';
+import 'package:mangayomi/models/changed.dart';
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/download.dart';
 import 'package:mangayomi/models/manga.dart';
+import 'package:mangayomi/models/oauth.dart';
 import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/models/source.dart';
+import 'package:mangayomi/models/sync_preference.dart';
 import 'package:mangayomi/models/track.dart';
+import 'package:mangayomi/models/track_preference.dart';
+import 'package:mangayomi/providers/track_providers.dart';
+import 'package:mangayomi/repositories/db.dart';
+import 'package:mangayomi/repositories/db_write_queue.dart';
 import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/repositories/track_repository.dart';
+import 'package:mangayomi/services/sync/chimahon_tracking_adapter.dart';
 import 'package:mangayomi/services/trackers/local_tracker.dart';
+
+import '../../test_utils/isar_library.dart';
 
 Manga _manga(String name, {Status status = Status.ongoing}) => Manga(
   source: 'test',
@@ -142,17 +155,13 @@ void main() {
     late Directory directory;
 
     setUpAll(() async {
-      TestWidgetsFlutterBinding.ensureInitialized();
-      final overrides = HttpOverrides.current;
-      HttpOverrides.global = null;
-      try {
-        await Isar.initializeIsarCore(download: true);
-      } finally {
-        HttpOverrides.global = overrides;
-      }
+      await Isar.initializeIsarCore(
+        libraries: {Abi.current(): await isarTestLibraryPath()},
+      );
     });
 
     setUp(() async {
+      dbWriteQueue.reset();
       directory = Directory.systemTemp.createTempSync('local_tracker');
       isar = await Isar.open(
         [
@@ -162,6 +171,9 @@ void main() {
           SourceSchema,
           DownloadSchema,
           TrackSchema,
+          TrackPreferenceSchema,
+          SyncPreferenceSchema,
+          ChangedPartSchema,
         ],
         directory: directory.path,
         name: 'local_tracker_${directory.path.hashCode}',
@@ -172,6 +184,136 @@ void main() {
       await isar.close(deleteFromDisk: true);
       if (directory.existsSync()) directory.deleteSync(recursive: true);
     });
+
+    test(
+      'simultaneous local matches retain one row and one sync identity',
+      () async {
+        final manga = _manga('Local');
+        isar.writeTxnSync(() => isar.mangas.putSync(manga));
+        final a = newLocalTrack(manga, 0)..clientId = 701;
+        final b = newLocalTrack(manga, 0)..lastChapterRead = 2;
+        await Future.wait([trackRepository.save(a), trackRepository.save(b)]);
+        final row = isar.tracks.where().findAllSync().single;
+        expect(row.id, a.id);
+        expect(row.clientId, 701);
+        expect(row.mediaId, manga.id);
+        expect(row.lastChapterRead, 2);
+      },
+    );
+
+    test(
+      'late updates cannot replace a newer match or revive a removed tracker',
+      () async {
+        final manga = _manga('Match');
+        isar.writeTxnSync(() {
+          isar.mangas.putSync(manga);
+          isar.syncPreferences.putSync(SyncPreference(syncId: 1, syncOn: true));
+        });
+        Track match(int mediaId) => Track(
+          mangaId: manga.id,
+          mediaId: mediaId,
+          syncId: 1,
+          status: TrackStatus.reading,
+        );
+        final initial = match(manga.id!)..clientId = 702;
+        await trackRepository.save(initial);
+        final selected = match(1001);
+        await trackRepository.save(selected);
+        expect(selected.id, initial.id);
+        expect(selected.clientId, 702);
+        await trackRepository.save(initial);
+        await trackRepository.delete(initial);
+        final saved = isar.tracks.where().findAllSync().single;
+        expect(saved.mediaId, 1001);
+        final stale = Track.fromJson(saved.toJson())
+          ..updatedAt = 0
+          ..score = 9;
+        await trackRepository.save(stale, refreshOnly: true);
+        expect(isar.tracks.getSync(selected.id!)!.score, isNull);
+
+        final container = ProviderContainer();
+        addTearDown(container.dispose);
+        final notifier = container.read(tracksProvider(syncId: 1).notifier);
+        await notifier.deleteTrackManga(selected);
+        await trackRepository.save(stale);
+        expect(isar.tracks.countSync(), 0);
+        final removal = isar.changedParts.where().findAllSync().single;
+        expect(removal.clientId, 702);
+        expect(removal.actionType, ActionType.removeTrack);
+        final marker = ChimahonTrackingDeletionMarker.tryDecode(removal.data)!;
+        expect(marker.mangaId, manga.id);
+        expect(marker.syncId, 1);
+      },
+    );
+
+    test(
+      'concurrent token renewals share one result and retain the account',
+      () async {
+        final container = ProviderContainer();
+        addTearDown(container.dispose);
+        final provider = tracksProvider(syncId: 1);
+        container.listen(provider, (_, _) {});
+        final notifier = container.read(provider.notifier);
+        notifier.login(
+          TrackPreference(
+            syncId: 1,
+            username: 'User',
+            displayName: 'Name',
+            oAuth: 'before',
+            prefs: 'keep',
+          ),
+        );
+        final response = Completer<OAuth?>();
+        var attempts = 0;
+        Future<OAuth?> fetch() {
+          attempts++;
+          return response.future;
+        }
+
+        final a = notifier.refreshSession(fetch);
+        final b = notifier.refreshSession(fetch);
+        expect(attempts, 1);
+        response.complete(OAuth(accessToken: 'after', expiresIn: 200));
+        expect((await a)?.accessToken, 'after');
+        expect((await b)?.accessToken, 'after');
+        notifier.setRefreshing(false);
+        await dbWriteQueue.run(() {});
+        final stored = isar.trackPreferences.getSync(1)!;
+        expect(jsonDecode(stored.oAuth!)['access_token'], 'after');
+        expect(stored.displayName, 'Name');
+        expect(stored.prefs, 'keep');
+        expect(stored.refreshing, isFalse);
+        expect(container.read(provider)?.oAuth, stored.oAuth);
+      },
+    );
+
+    test(
+      'failed renewal can retry and a late reply cannot undo logout',
+      () async {
+        final container = ProviderContainer();
+        addTearDown(container.dispose);
+        final provider = tracksProvider(syncId: 1);
+        container.listen(provider, (_, _) {});
+        final notifier = container.read(provider.notifier);
+        notifier.login(TrackPreference(syncId: 1, oAuth: 'stored'));
+        await expectLater(
+          notifier.refreshSession(() async => throw StateError('offline')),
+          throwsStateError,
+        );
+        await dbWriteQueue.run(() {});
+        expect(isar.trackPreferences.getSync(1)?.oAuth, 'stored');
+        expect(isar.trackPreferences.getSync(1)?.refreshing, isFalse);
+        final response = Completer<OAuth?>();
+        final pending = notifier.refreshSession(() => response.future);
+        notifier.logout();
+        response.complete(OAuth(accessToken: 'late'));
+        await expectLater(pending, throwsStateError);
+        notifier.setRefreshing(false);
+        await dbWriteQueue.run(() {});
+        expect(isar.trackPreferences.getSync(1), isNull);
+        expect(container.read(provider), isNull);
+      },
+    );
 
     test('cleaning the database keeps what the local tracker holds', () {
       final kept = _manga('Kept')..favorite = false;

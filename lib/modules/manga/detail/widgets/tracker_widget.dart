@@ -55,12 +55,15 @@ class _TrackerWidgetState extends ConsumerState<TrackerWidget> {
   Future<void> _init() async {
     // Yield to microtask queue so initState completes before async work
     await Future(() {});
+    if (!mounted) return;
     try {
-      final findManga = await _notifier().findManga();
-      if (mounted && findManga != null) {
-        ref
+      final requested = _track;
+      final findManga = await _notifier(Track.fromJson(requested.toJson()))
+          .findManga();
+      if (mounted && identical(requested, _track) && findManga != null) {
+        await ref
             .read(tracksProvider(syncId: widget.syncId).notifier)
-            .updateTrackManga(findManga, widget.itemType);
+            .updateTrackManga(findManga, widget.itemType, refreshOnly: true);
       }
     } catch (e, stack) {
       recordError(e, stack: stack, source: 'tracker card');
@@ -82,9 +85,11 @@ class _TrackerWidgetState extends ConsumerState<TrackerWidget> {
   /// answer says so, rather than the card quietly showing what it did not
   /// keep.
   Future<void> _save(void Function(Track track) change) async {
-    change(_track);
+    if (!mounted) return;
+    final edited = Track.fromJson(_track.toJson());
+    change(edited);
     try {
-      await _notifier(_track).updateManga();
+      await _notifier(edited).updateManga();
     } catch (e, stack) {
       toastError(e, stack: stack, source: 'tracker update');
     }
@@ -374,7 +379,7 @@ class _TrackerWidgetState extends ConsumerState<TrackerWidget> {
       itemType: widget.itemType,
       track: _track,
     );
-    if (trackSearch == null) return;
+    if (trackSearch == null || !mounted) return;
     try {
       await ref
           .read(
@@ -402,8 +407,8 @@ class _TrackerWidgetState extends ConsumerState<TrackerWidget> {
       confirmLabel: l10n.remove,
       destructive: true,
     );
-    if (!confirmed) return;
-    ref
+    if (!confirmed || !mounted) return;
+    await ref
         .read(tracksProvider(syncId: widget.syncId).notifier)
         .deleteTrackManga(_track);
   }

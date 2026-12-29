@@ -203,7 +203,7 @@ Future<void> _lookup(String word, String meaning) async {
     mediaType: MiningMediaType.novel,
     sourceLanguage: 'ja',
   );
-  final query = '${word}の本';
+  final query = '$wordの本';
   final prefetch = DictionaryLookupPopup.prefetch(
     query,
     miningContext: context,

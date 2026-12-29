@@ -31,7 +31,6 @@ import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/models/source.dart';
-import 'package:mangayomi/models/track_search.dart';
 import 'package:mangayomi/modules/manga/detail/manga_detail_main.dart';
 import 'package:mangayomi/modules/manga/detail/providers/update_manga_detail_providers.dart';
 import 'package:mangayomi/modules/manga/home/manga_home_screen.dart';
@@ -81,7 +80,6 @@ Future<void> main() async {
   final hiveDirectory = Directory('${root.path}/hive')..createSync();
   Hive.init(hiveDirectory.path);
   MiningPreferences.configureStorageDirectory(hiveDirectory.path);
-  Hive.registerAdapter(TrackSearchAdapter());
 
   final random = Random(7);
   final apk = base64Encode(

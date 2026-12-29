@@ -165,7 +165,8 @@ jobs:
           unzip -v
 
       - name: setup flutter
-        uses: subosito/flutter-action@v2.23.0
+        # Git for Windows no longer includes unzip. This release falls back to tar.exe.
+        uses: subosito/flutter-action@v2.24.0
         with:
           flutter-version: "3.50.0"
 

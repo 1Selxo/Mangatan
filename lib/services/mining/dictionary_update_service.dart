@@ -123,71 +123,85 @@ class DictionaryUpdateService {
         '${update.dictionary.displayName} has no update download URL.',
       );
     }
-    final root = await _storage.rootDirectory;
-    final stagingRoot = Directory(
-      p.join(
-        root.path,
-        '.dictionary-update-${DateTime.now().microsecondsSinceEpoch}',
-      ),
-    );
-    final importRoot = Directory(p.join(stagingRoot.path, 'import'));
-    final archive = File(p.join(stagingRoot.path, 'dictionary.zip'));
-    final backup = Directory(p.join(stagingRoot.path, 'backup'));
-    final target = Directory(p.join(root.path, update.dictionary.name));
-    await importRoot.create(recursive: true);
-    try {
+    return _install((stagingRoot) async {
+      final archive = File(p.join(stagingRoot.path, 'dictionary.zip'));
       await _download(Uri.parse(downloadUrl), archive);
+      return archive.path;
+    }, replacing: update.dictionary.name);
+  }
+
+  /// Importing directly over an installed dictionary can truncate the mapped
+  /// files and remove the previous version if the new archive fails to parse.
+  Future<InstalledDictionary> installArchive(
+    String zipPath, {
+    bool lowRam = false,
+  }) => _install((_) async => zipPath, lowRam: lowRam);
+
+  Future<InstalledDictionary> _install(
+    Future<String> Function(Directory) archivePath, {
+    String? replacing,
+    bool lowRam = false,
+  }) async {
+    final root = await _storage.rootDirectory;
+    final stagingRoot = await root.createTemp('.dictionary-update-');
+    final backup = Directory(p.join(stagingRoot.path, 'backup'));
+    var preserveBackup = false;
+    try {
+      final importRoot = await Directory(p.join(stagingRoot.path, 'import'))
+          .create();
       final imported = await _backend.importDictionary(
-        zipPath: archive.path,
+        zipPath: await archivePath(stagingRoot),
         outputDir: importRoot.path,
+        lowRam: lowRam,
       );
       if (!imported.success) {
         throw StateError(imported.errors.join('\n'));
       }
-      final importedDirectory = Directory(
-        p.join(importRoot.path, imported.title),
-      );
-      if (!await importedDirectory.exists()) {
-        throw StateError('The updated dictionary did not produce data files.');
+      final incoming = Directory(p.join(importRoot.path, imported.title));
+      if (!await File(p.join(incoming.path, 'index.json')).exists()) {
+        throw StateError('The dictionary did not produce an index.');
       }
-      if (await target.exists()) await target.rename(backup.path);
-      try {
-        await importedDirectory.rename(target.path);
-        await _storage.recordImport(
-          name: update.dictionary.name,
-          termCount: imported.termCount,
-          frequencyCount: imported.freqCount,
-          pitchCount: imported.pitchCount,
-          kanjiCount: imported.kanjiCount,
-          root: root,
-        );
-        await _backend.reloadFromStorage();
-        return (await _storage.installed(root: root)).firstWhere(
-          (dictionary) => dictionary.name == update.dictionary.name,
-        );
-      } catch (_) {
-        if (await target.exists()) await target.delete(recursive: true);
-        if (await backup.exists()) await backup.rename(target.path);
-        await _storage.recordImport(
-          name: update.dictionary.name,
-          termCount: update.dictionary.hasTerms ? BigInt.one : BigInt.zero,
-          frequencyCount: update.dictionary.hasFrequencies
-              ? BigInt.one
-              : BigInt.zero,
-          pitchCount: update.dictionary.hasPitch ? BigInt.one : BigInt.zero,
-          kanjiCount: update.dictionary.hasKanji ? BigInt.one : BigInt.zero,
-          root: root,
-        );
-        // The failure may have come after the backend loaded the new files.
-        // Point it back at the restored dictionary; the update error is the
-        // one worth reporting.
+
+      // Keep downloads and archive processing outside the query queue. Only
+      // the swap and manifest commit need exclusive access to the live files.
+      final name = replacing ?? imported.title;
+      final target = Directory(p.join(root.path, name));
+      return await _backend.changeDictionaryFiles(() async {
+        if (await target.exists()) {
+          if (!await File(p.join(target.path, 'index.json')).exists()) {
+            throw StateError(
+              'The folder “$name” already exists without an index.',
+            );
+          }
+          await target.rename(backup.path);
+          preserveBackup = true;
+        }
         try {
-          await _backend.reloadFromStorage();
-        } catch (_) {}
-        rethrow;
-      }
+          await incoming.rename(target.path);
+          final installed = await _storage.recordImport(
+            name: name,
+            termCount: imported.termCount,
+            frequencyCount: imported.freqCount,
+            pitchCount: imported.pitchCount,
+            kanjiCount: imported.kanjiCount,
+            root: root,
+          );
+          preserveBackup = false;
+          return installed;
+        } catch (_) {
+          // The manifest is written by atomic rename. On failure, move the
+          // previous files back without rewriting its name or priority.
+          if (await target.exists()) await target.rename(incoming.path);
+          if (preserveBackup) {
+            await backup.rename(target.path);
+            preserveBackup = false;
+          }
+          rethrow;
+        }
+      });
     } finally {
-      if (await stagingRoot.exists()) {
+      // If restoring the original files failed, keep the only remaining copy.
+      if (!preserveBackup && await stagingRoot.exists()) {
         await stagingRoot.delete(recursive: true);
       }
     }

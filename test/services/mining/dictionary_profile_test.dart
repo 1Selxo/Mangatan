@@ -42,6 +42,31 @@ void main() {
     expect(profile.isDictionaryEnabled('Frequency'), isTrue);
   });
 
+  test(
+    'disabling the last active dictionary cannot turn all the others on',
+    () {
+      const profile = DictionaryProfile(id: 'default', name: 'Default');
+      const names = ['日本語', 'English'];
+      final japanese = profile.withDictionaryEnabled(
+        'English',
+        false,
+        installed: names,
+      );
+      expect(japanese.enabledDictionaries, {'日本語'});
+      expect(
+        japanese.withDictionaryEnabled('日本語', false, installed: names),
+        same(japanese),
+      );
+      final both = japanese.withDictionaryEnabled(
+        'English',
+        true,
+        installed: names,
+      );
+      expect(both.enabledDictionaries, isEmpty);
+      expect(both.effectiveEnabledDictionaries(names), names.toSet());
+    },
+  );
+
   test('preserves every Chimahon cropMode wire value', () {
     for (final mode in AnkiScreenshotMode.values) {
       final profile = DictionaryProfile.fromJson({

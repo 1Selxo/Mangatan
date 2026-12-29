@@ -70,7 +70,10 @@ class DictionaryStorage {
     Set<String> enabled = const {},
   }) async {
     final directory = root ?? await rootDirectory;
-    final installed = await _installedFromRoot(directory);
+    // HoshiDicts reads each enabled index itself. Loading every index here
+    // would decode embedded CSS on the UI isolate and let a damaged, disabled
+    // dictionary prevent lookups in an unrelated one.
+    final installed = await _installedFromRoot(directory, readIndexes: false);
     final active = resolveEnabledDictionaryNames(
       enabled,
       installed.map((dictionary) => dictionary.name),
@@ -126,7 +129,7 @@ class DictionaryStorage {
     return _applyProfileOrder(dictionaries, order);
   }
 
-  Future<void> recordImport({
+  Future<InstalledDictionary> recordImport({
     required String name,
     required BigInt termCount,
     required BigInt frequencyCount,
@@ -158,7 +161,14 @@ class DictionaryStorage {
         'displayName': displayName,
     };
     _writeOrder(manifest, names, preferredOrder);
+    final installed = _dictionaryFromMetadata(
+      name,
+      manifest[name],
+      Directory(p.join(directory.path, name)),
+      readIndex: true,
+    );
     await _writeManifest(directory, manifest);
+    return installed;
   }
 
   Future<void> delete(String name, {Directory? root}) async {
@@ -212,7 +222,10 @@ class DictionaryStorage {
     await _writeManifest(directory, manifest);
   }
 
-  Future<List<InstalledDictionary>> _installedFromRoot(Directory root) async {
+  Future<List<InstalledDictionary>> _installedFromRoot(
+    Directory root, {
+    bool readIndexes = true,
+  }) async {
     if (!await root.exists()) return const [];
     final manifest = await _readManifest(root);
     final directories = await root
@@ -244,6 +257,7 @@ class DictionaryStorage {
           p.basename(directory.path),
           manifest[p.basename(directory.path)],
           directory,
+          readIndex: readIndexes,
         ),
     ];
   }
@@ -266,14 +280,15 @@ class DictionaryStorage {
   InstalledDictionary _dictionaryFromMetadata(
     String name,
     Map<String, dynamic>? metadata,
-    Directory directory,
-  ) {
+    Directory directory, {
+    required bool readIndex,
+  }) {
     // Imports made before the manifest was introduced are overwhelmingly term
     // dictionaries. This fallback also repairs existing JMdict installations.
     final hasKanjiMarker = File(
       p.join(directory.path, yomitanKanjiDataFileName),
     ).existsSync();
-    final index = _readDictionaryIndex(directory);
+    final index = readIndex ? _readDictionaryIndex(directory) : null;
     return InstalledDictionary(
       name: name,
       sourceTitle: index?['title']?.toString(),
@@ -301,6 +316,10 @@ class DictionaryStorage {
       final decoded = jsonDecode(file.readAsStringSync());
       return decoded is Map<String, dynamic> ? decoded : null;
     } on FormatException {
+      return null;
+    } on FileSystemException {
+      // Invalid UTF-8 and a file replaced during a background update can
+      // both surface as a FileSystemException from readAsStringSync.
       return null;
     }
   }
@@ -372,7 +391,7 @@ class DictionaryStorage {
     final file = File(p.join(root.path, _manifestName));
     if (!await file.exists()) return {};
     try {
-      final decoded = jsonDecode(await file.readAsString());
+      final decoded = jsonDecode(utf8.decode(await file.readAsBytes()));
       if (decoded is! Map<String, dynamic>) return {};
       return decoded.map(
         (key, value) => MapEntry(

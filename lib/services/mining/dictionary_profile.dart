@@ -114,6 +114,25 @@ class DictionaryProfile {
   Set<String> effectiveEnabledDictionaries(Iterable<String> installed) =>
       resolveEnabledDictionaryNames(enabledDictionaries, installed);
 
+  /// Toggling off the last dictionary would store an empty set, which means
+  /// all dictionaries. Keep the last selection instead.
+  DictionaryProfile withDictionaryEnabled(
+    String name,
+    bool enabled, {
+    required Iterable<String> installed,
+  }) {
+    final names = installed.toSet();
+    if (!names.contains(name)) return this;
+    final active = effectiveEnabledDictionaries(names);
+    if (active.contains(name) == enabled || (!enabled && active.length == 1)) {
+      return this;
+    }
+    enabled ? active.add(name) : active.remove(name);
+    return copyWith(
+      enabledDictionaries: active.length == names.length ? {} : active,
+    );
+  }
+
   /// Applies Chimahon's profile update when a dictionary is imported.
   ///
   /// [installedBefore] lists the dictionaries installed before this import.

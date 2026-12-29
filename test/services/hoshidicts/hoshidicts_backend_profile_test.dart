@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 import 'package:mangayomi/services/hoshidicts/hoshidicts_backend.dart';
+import 'package:mangayomi/services/hoshidicts/yomitan_kanji_dictionary.dart';
 import 'package:mangayomi/services/mining/dictionary_profile.dart';
 import 'package:mangayomi/src/rust/api/hoshidicts.dart';
 import 'package:mangayomi/src/rust/api/hoshidicts/native.dart';
@@ -35,13 +37,13 @@ void main() {
     RustLib.initMock(api: rustApi);
   });
 
-  setUp(() {
+  setUp(() async {
     rustApi.reset();
-    HoshidictsLookupBackend.instance.clearSession();
+    await HoshidictsLookupBackend.instance.clearSession();
   });
 
   tearDownAll(() async {
-    HoshidictsLookupBackend.instance.clearSession();
+    await HoshidictsLookupBackend.instance.clearSession();
     RustLib.dispose();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(pathProviderChannel, null);
@@ -101,6 +103,60 @@ void main() {
       ['Beta'],
     ]);
   });
+
+  test('the native lookup stops at embedded NUL separators', () async {
+    final backend = HoshidictsLookupBackend.instance;
+    final first = await backend.lookup('小学校\u0000靴箱', profile: alphaProfile);
+    final cached = await backend.lookup('小学校', profile: alphaProfile);
+
+    expect(cached, same(first));
+    expect(await backend.lookup('\u0000', profile: alphaProfile), isEmpty);
+    expect(rustApi.lookupCalls, 1);
+  });
+
+  test(
+    'file changes release mappings and queue fresh lookups until commit',
+    () async {
+      final backend = HoshidictsLookupBackend.instance;
+      final old = await backend.lookup('先生', profile: alphaProfile);
+      final previous = rustApi.session;
+      final started = Completer<void>();
+      final finish = Completer<void>();
+      final mutation = backend.changeDictionaryFiles(() async {
+        started.complete();
+        await finish.future;
+      });
+      await started.future;
+      expect(previous.isDisposed, isTrue);
+      final next = backend.lookup('先生', profile: alphaProfile);
+      await Future<void>.delayed(Duration.zero);
+      expect(rustApi.lookupCalls, 1);
+      finish.complete();
+      await mutation;
+      expect(await next, isNot(same(old)));
+      expect(rustApi.session, isNot(same(previous)));
+      expect(rustApi.lookupCalls, 2);
+    },
+  );
+
+  test(
+    'term lookup does not open kanji data until a kanji is requested',
+    () async {
+      final backend = HoshidictsLookupBackend.instance;
+      final kanji = Directory(p.join(supportDirectory.path, '漢字'));
+      await kanji.create();
+      final bank = File(p.join(kanji.path, yomitanKanjiDataFileName));
+      await bank.writeAsBytes([0xff]);
+      await backend.rebuildQuery(termPaths: ['日本語'], kanjiPaths: [kanji.path]);
+      final terms = await backend.lookup('小学校の靴箱で上靴に履き替えていると');
+      expect(terms.single.matched, '日本語');
+
+      await bank.writeAsString('{"title":"漢字","entries":[{"character":"小"}]}');
+      expect((await backend.lookupKanji('小')).single.matched, '小');
+      await backend.rebuildQuery(termPaths: ['英語']);
+      expect(await backend.lookupKanji('小'), isEmpty);
+    },
+  );
 
   test('isolates lookup caches when only dictionary order changes', () async {
     final backend = HoshidictsLookupBackend.instance;
@@ -208,7 +264,7 @@ class _FakeHoshiLookupSession implements HoshiLookupSession {
 }
 
 class _FakeRustApi implements RustLibApi {
-  final _session = _FakeHoshiLookupSession();
+  late _FakeHoshiLookupSession session;
   List<String> _configuredDictionaries = const [];
   final List<List<String>> rebuildHistory = [];
   int lookupCalls = 0;
@@ -223,7 +279,8 @@ class _FakeRustApi implements RustLibApi {
 
   @override
   Future<HoshiLookupSession> crateApiHoshidictsNativeCreateLookupSession() {
-    return Future.value(_session);
+    session = _FakeHoshiLookupSession();
+    return Future.value(session);
   }
 
   @override

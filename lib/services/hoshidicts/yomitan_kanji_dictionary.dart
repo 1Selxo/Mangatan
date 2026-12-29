@@ -395,6 +395,9 @@ class YomitanKanjiStore {
       } on FormatException {
         // One damaged dictionary must not disable the others.
         continue;
+      } on FileSystemException {
+        // readAsString can also fail on invalid UTF-8 or a replaced file.
+        continue;
       }
       if (decoded is! Map<String, dynamic> ||
           decoded['title'] is! String ||

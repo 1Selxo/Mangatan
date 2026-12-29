@@ -20,7 +20,8 @@ class HoshidictsLookupBackend {
   static const _directProfileKey = '<direct-rebuild>';
 
   final YomitanLanguageParser _yomitanParser = YomitanLanguageParser();
-  final YomitanKanjiStore _kanjiStore = YomitanKanjiStore();
+  YomitanKanjiStore? _kanjiStore;
+  List<String> _kanjiPaths = const [];
 
   hoshidicts.HoshiLookupSession? _session;
   Future<hoshidicts.HoshiLookupSession>? _initializing;
@@ -139,7 +140,10 @@ class HoshidictsLookupBackend {
     String? language,
     DictionaryProfile? profile,
   }) async {
-    final query = text.trim();
+    // Reader selections can contain a NUL separator. The C string bridge
+    // rejects it even when it falls beyond the actual scan window.
+    final separator = text.indexOf('\u0000');
+    final query = (separator < 0 ? text : text.substring(0, separator)).trim();
     if (query.isEmpty || maxResults <= 0 || scanLength <= 0) {
       return const [];
     }
@@ -190,7 +194,13 @@ class HoshidictsLookupBackend {
         profile ?? await MiningPreferences.getActiveDictionaryProfile();
     return _enqueueQuery(() async {
       await _ensureSession(resolvedProfile, preserveDirectConfiguration);
-      return List<HoshiLookupResult>.unmodifiable(_kanjiStore.lookup(query));
+      if (_kanjiPaths.isEmpty) return const <HoshiLookupResult>[];
+      final store = _kanjiStore ?? YomitanKanjiStore();
+      if (_kanjiStore == null) {
+        await store.configure(_kanjiPaths);
+        _kanjiStore = store;
+      }
+      return List<HoshiLookupResult>.unmodifiable(store.lookup(query));
     });
   }
 
@@ -245,13 +255,24 @@ class HoshidictsLookupBackend {
     );
   }
 
-  void clearSession() {
-    _session = null;
-    _initializing = null;
-    _configured = false;
-    _configuredProfileKey = null;
+  /// Serialize a file replacement with reads. Windows keeps the dictionary
+  /// files mapped until the Rust session is released. Let pending reads finish
+  /// before disposing it, then reopen lazily against the committed files.
+  Future<T> changeDictionaryFiles<T>(Future<T> Function() change) {
     _invalidateQueryCaches();
+    return _enqueueQuery(() async {
+      _session?.dispose();
+      _session = null;
+      _kanjiStore = null;
+      _kanjiPaths = const [];
+      _initializing = null;
+      _configured = false;
+      _configuredProfileKey = null;
+      return change();
+    });
   }
+
+  Future<void> clearSession() => changeDictionaryFiles(() async {});
 
   void invalidateLookups() => _invalidateQueryCaches();
 
@@ -325,7 +346,10 @@ class HoshidictsLookupBackend {
       freqPaths: freqPaths,
       pitchPaths: pitchPaths,
     );
-    await _kanjiStore.configure(kanjiPaths);
+    // Only a kanji request needs the separate, potentially large JSON banks.
+    // Their load must not delay or fail a term, style, or media request.
+    _kanjiPaths = List.unmodifiable(kanjiPaths);
+    _kanjiStore = null;
     _configured = true;
     return session;
   }

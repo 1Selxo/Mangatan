@@ -324,32 +324,14 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
     if (paths.isEmpty || !mounted || _importing) return;
     setState(() => _importing = true);
     try {
-      final root = await DictionaryStorage.instance.rootDirectory;
       final importedNames = <String>[];
       final failedImports = <String>[];
       final batchImport = paths.length > 1;
       for (final path in paths) {
         try {
-          final imported = await HoshidictsLookupBackend.instance
-              .importDictionary(
-                zipPath: path,
-                outputDir: root.path,
-                lowRam: batchImport,
-              );
-          if (!imported.success) {
-            failedImports.add(
-              '${p.basename(path)}: ${imported.errors.join('; ')}',
-            );
-            continue;
-          }
-          await DictionaryStorage.instance.recordImport(
-            name: imported.title,
-            termCount: imported.termCount,
-            frequencyCount: imported.freqCount,
-            pitchCount: imported.pitchCount,
-            kanjiCount: imported.kanjiCount,
-          );
-          importedNames.add(imported.title);
+          final imported = await DictionaryUpdateService.instance
+              .installArchive(path, lowRam: batchImport);
+          importedNames.add(imported.name);
         } catch (error) {
           failedImports.add('${p.basename(path)}: $error');
         }
@@ -409,12 +391,17 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
       ),
     );
     if (confirmed != true) return;
-    await DictionaryStorage.instance.delete(dictionary.name);
-    await _updateActiveProfile(
-      _activeProfile.withoutDictionary(dictionary.name),
-    );
-    await HoshidictsLookupBackend.instance.reloadFromStorage();
-    await _load();
+    try {
+      await HoshidictsLookupBackend.instance.changeDictionaryFiles(
+        () => DictionaryStorage.instance.delete(dictionary.name),
+      );
+      await _updateActiveProfile(
+        _activeProfile.withoutDictionary(dictionary.name),
+      );
+      await _load();
+    } catch (error) {
+      if (mounted) botToast('Could not remove dictionary: $error', second: 5);
+    }
   }
 
   Future<void> _renameDictionary(InstalledDictionary dictionary) async {
@@ -604,7 +591,7 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
   Future<void> _activateProfile(DictionaryProfile profile) async {
     if (profile.id == _activeProfile.id) return;
     await MiningPreferences.setActiveDictionaryProfile(profile.id);
-    HoshidictsLookupBackend.instance.clearSession();
+    await HoshidictsLookupBackend.instance.clearSession();
     await _load();
   }
 
@@ -620,7 +607,7 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
       name: name.trim(),
     );
     await MiningPreferences.addDictionaryProfile(profile);
-    HoshidictsLookupBackend.instance.clearSession();
+    await HoshidictsLookupBackend.instance.clearSession();
     await _load();
   }
 
@@ -655,22 +642,21 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
     );
     if (confirmed != true) return;
     await MiningPreferences.deleteDictionaryProfile(_activeProfile.id);
-    HoshidictsLookupBackend.instance.clearSession();
+    await HoshidictsLookupBackend.instance.clearSession();
     await _load();
   }
 
-  Set<String> get _effectiveEnabledDictionaries => _activeProfile
-      .effectiveEnabledDictionaries(_dictionaries.map((item) => item.name));
-
   Future<void> _toggleDictionary(String name, bool enabled) async {
-    // Start from what is actually active here, so stale names synced from
-    // another device or an older revision are replaced by local names.
-    var enabledNames = {..._effectiveEnabledDictionaries};
-    enabled ? enabledNames.add(name) : enabledNames.remove(name);
-    if (enabledNames.length == _dictionaries.length) enabledNames = {};
-    await _updateActiveProfile(
-      _activeProfile.copyWith(enabledDictionaries: enabledNames),
+    final updated = _activeProfile.withDictionaryEnabled(
+      name,
+      enabled,
+      installed: _dictionaries.map((item) => item.name),
     );
+    if (identical(updated, _activeProfile)) {
+      if (!enabled) botToast('Keep at least one dictionary enabled.');
+      return;
+    }
+    await _updateActiveProfile(updated);
     await HoshidictsLookupBackend.instance.reloadFromStorage();
   }
 
@@ -1215,6 +1201,9 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Resolve synced dictionary names once for the list, only on this tab.
+    late final enabledDictionaries = _activeProfile
+        .effectiveEnabledDictionaries(_dictionaries.map((item) => item.name));
     final collapseMode =
         const {
           'expand_all',
@@ -1464,7 +1453,7 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
                           index: index,
                           canMoveUp: index > 0,
                           canMoveDown: index < _dictionaries.length - 1,
-                          enabled: _effectiveEnabledDictionaries.contains(
+                          enabled: enabledDictionaries.contains(
                             dictionary.name,
                           ),
                           displayMode: collapseMode == 'custom'

@@ -54,6 +54,27 @@ void main() {
     expect(paths.frequencyPaths, [dictionary.path]);
   });
 
+  test(
+    'invalid UTF-8 in optional metadata cannot disable term paths',
+    () async {
+      final root = await Directory.systemTemp.createTemp('dictionary-storage-');
+      addTearDown(() => root.delete(recursive: true));
+      final valid = await _createDictionary(root, '日本語');
+      final broken = await _createDictionary(root, 'Unreadable');
+      await File(p.join(broken.path, 'index.json')).writeAsBytes([0xff]);
+      await File(p.join(root.path, '.mangayomi-dictionaries.json'))
+          .writeAsBytes([0xff]);
+
+      final paths = await DictionaryStorage.instance.paths(
+        root: root,
+        enabled: const {'日本語'},
+      );
+      expect(paths.termPaths, [valid.path]);
+      final installed = await DictionaryStorage.instance.installed(root: root);
+      expect(installed.map((item) => item.name), contains('日本語'));
+    },
+  );
+
   test('routes Kanji-only dictionaries outside the term query', () async {
     final root = await Directory.systemTemp.createTemp('dictionary-storage-');
     addTearDown(() => root.delete(recursive: true));

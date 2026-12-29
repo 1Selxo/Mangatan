@@ -167,8 +167,10 @@ void main() {
       ],
     });
 
+    final invalidUtf8 = await writeStore('invalid-utf8', {});
+    await File('$invalidUtf8/$yomitanKanjiDataFileName').writeAsBytes([0xff]);
     final store = YomitanKanjiStore();
-    await store.configure([damaged, valid]);
+    await store.configure([damaged, invalidUtf8, valid]);
 
     expect(store.lookup('日'), hasLength(1));
   });

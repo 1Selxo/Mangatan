@@ -26,6 +26,31 @@ class DictionaryPopupHandle {
   final Future<void> dismissed;
 }
 
+/// Owns the lookups of one reader document. A chapter or layout change can
+/// replace its browser while the Flutter route and BuildContext stay mounted.
+class DictionaryPopupSession {
+  bool _closed = false;
+  DictionaryPopupHandle? _visible;
+
+  void _track(DictionaryPopupHandle handle) {
+    _visible = handle;
+    unawaited(
+      handle.dismissed.then((_) {
+        if (identical(_visible, handle)) _visible = null;
+      }),
+    );
+  }
+
+  void close() {
+    _closed = true;
+    final handle = _visible;
+    _visible = null;
+    // didUpdateWidget and dispose can run during a build. This handle only
+    // dismisses its own presentation, even if another reader opens meanwhile.
+    if (handle != null) scheduleMicrotask(handle.dismiss);
+  }
+}
+
 Widget _dictionaryPopupRenderer({
   Key? key,
   required String text,
@@ -92,7 +117,8 @@ Widget _dictionaryPopupRenderer({
 /// and presentation from combining one profile's results with another
 /// profile's styles, media, or Anki settings.
 class DictionaryLookupPrefetch {
-  const DictionaryLookupPrefetch._({
+  @visibleForTesting
+  const DictionaryLookupPrefetch({
     required this.text,
     required this.profile,
     required this.results,
@@ -209,10 +235,11 @@ class _DictionaryPopupHostController {
     required String text,
     required Future<List<HoshiLookupResult>> initialResults,
     required DictionaryProfile profile,
+    DictionaryPopupSession? session,
   }) async {
     await _ensure(context);
     await _refreshPreferences();
-    if (!context.mounted) return;
+    if (!context.mounted || session?._closed == true) return;
     key.currentState?.prepare(
       text: text,
       initialResults: initialResults,
@@ -269,12 +296,16 @@ class _DictionaryPopupHostController {
     required String text,
     required FutureOr<MiningContext> miningContext,
     DictionaryLookupPrefetch? prefetch,
+    DictionaryPopupSession? session,
     required DictionaryPopupPlacement placement,
     bool dismissOnOutsideTap = true,
     ValueChanged<int>? onMatchChanged,
     ValueChanged<bool>? onHoverChanged,
   }) async {
+    if (session?._closed == true) return null;
     final generation = _presentationGate.begin();
+    bool current() =>
+        _presentationGate.isCurrent(generation) && session?._closed != true;
     final compatiblePrefetch = prefetch?.text == text.trim() ? prefetch : null;
     // A compatible prefetch already carries the lookup's profile, so the
     // popup need not wait for the mining context: a subtitle's holds a video
@@ -283,7 +314,7 @@ class _DictionaryPopupHostController {
     final MiningContext? resolvedMiningContext = compatiblePrefetch == null
         ? await Future<MiningContext>.value(miningContext)
         : null;
-    if (!_presentationGate.isCurrent(generation) || !context.mounted) {
+    if (!current() || !context.mounted) {
       return null;
     }
     final profile = compatiblePrefetch == null
@@ -291,7 +322,7 @@ class _DictionaryPopupHostController {
             resolvedMiningContext,
           )
         : await compatiblePrefetch.profile;
-    if (!_presentationGate.isCurrent(generation) || !context.mounted) {
+    if (!current() || !context.mounted) {
       return null;
     }
     final results =
@@ -313,7 +344,7 @@ class _DictionaryPopupHostController {
               .catchError((Object _) => null);
     await _ensure(context);
     await _refreshPreferences();
-    if (!_presentationGate.isCurrent(generation) || !context.mounted) {
+    if (!current() || !context.mounted) {
       return null;
     }
     final existingState = key.currentState;
@@ -338,7 +369,7 @@ class _DictionaryPopupHostController {
     Timer? staleHide;
     if (replacing) {
       staleHide = Timer(dictionaryPopupStaleReplacementLimit, () {
-        if (_presentationGate.isCurrent(generation)) hideAndPrepare();
+        if (current() && context.mounted) hideAndPrepare();
       });
     } else {
       hideAndPrepare();
@@ -357,7 +388,7 @@ class _DictionaryPopupHostController {
     }
     final decision = await decisionFuture;
     staleHide?.cancel();
-    if (!_presentationGate.isCurrent(generation)) return null;
+    if (!current() || !context.mounted) return null;
     if (decision != DictionaryPopupPresentationDecision.present) {
       // Nothing replaces the popup kept on screen: close it now, as hiding
       // it up front used to.
@@ -367,7 +398,7 @@ class _DictionaryPopupHostController {
 
     DictionaryPopupHandle? present() {
       if (!context.mounted) return null;
-      return key.currentState?.present(
+      final handle = key.currentState?.present(
         screen: MediaQuery.sizeOf(context),
         anchor: anchor,
         text: text,
@@ -379,6 +410,8 @@ class _DictionaryPopupHostController {
         onMatchChanged: onMatchChanged,
         onHoverChanged: onHoverChanged,
       );
+      if (handle != null) session?._track(handle);
+      return handle;
     }
 
     // A prefetched result can already be rendered by the hidden host, so reveal
@@ -386,7 +419,7 @@ class _DictionaryPopupHostController {
     final currentHandle = present();
     if (currentHandle != null) return currentHandle;
     await WidgetsBinding.instance.endOfFrame;
-    if (!_presentationGate.isCurrent(generation)) return null;
+    if (!current()) return null;
     return present();
   }
 }
@@ -501,7 +534,7 @@ class _DictionaryPopupOverlayHost extends StatefulWidget {
 
 class _DictionaryPopupOverlayHostState
     extends State<_DictionaryPopupOverlayHost> {
-  static final _warmRequest = _DictionaryPopupRequest(
+  final _warmRequest = _DictionaryPopupRequest(
     text: '',
     miningContext: Future<MiningContext?>.value(null),
     initialResults: Future<List<HoshiLookupResult>>.value(const []),
@@ -510,7 +543,7 @@ class _DictionaryPopupOverlayHostState
     onHoverChanged: null,
   );
 
-  _DictionaryPopupRequest _request = _warmRequest;
+  late _DictionaryPopupRequest _request = _warmRequest;
   late DictionaryPopupPreferences _preferences = widget.preferences;
   Completer<void>? _dismissed;
   bool _visible = false;
@@ -745,6 +778,7 @@ class _DictionaryPopupOverlayHostState
   }
 
   void dismiss({int? expectedGeneration}) {
+    if (!mounted) return;
     if (!dictionaryPopupCanDismissGeneration(
       expectedGeneration: expectedGeneration,
       currentGeneration: _presentationGeneration,
@@ -757,9 +791,17 @@ class _DictionaryPopupOverlayHostState
       _completeDismissal();
       return;
     }
-    // Keep the last request mounted so the WebView, rendered definitions, and
-    // lookup state survive dismissal and can be reused across reader bubbles.
+    // Keep the exact lookup and rendered definitions warm without retaining
+    // a dismissed reader, its selection callbacks or captured media.
     setState(() {
+      _request = _DictionaryPopupRequest(
+        text: _request.text,
+        profile: _request.profile,
+        initialResults: _request.initialResults,
+        miningContext: _warmRequest.miningContext,
+        onMatchChanged: null,
+        onHoverChanged: null,
+      );
       _visible = false;
       _reportedHovered = false;
       _children.closeAfter(-1);
@@ -1036,6 +1078,7 @@ class DictionaryLookupPopup extends StatelessWidget {
     required String text,
     required FutureOr<MiningContext> miningContext,
     DictionaryLookupPrefetch? prefetch,
+    DictionaryPopupSession? session,
     DictionaryPopupPlacement placement = DictionaryPopupPlacement.aboveOrBelow,
     bool dismissOnOutsideTap = true,
     ValueChanged<int>? onMatchChanged,
@@ -1050,6 +1093,7 @@ class DictionaryLookupPopup extends StatelessWidget {
       text: lookupText,
       miningContext: miningContext,
       prefetch: prefetch,
+      session: session,
       placement: placement,
       dismissOnOutsideTap: dismissOnOutsideTap,
       onMatchChanged: onMatchChanged,
@@ -1067,15 +1111,17 @@ class DictionaryLookupPopup extends StatelessWidget {
     required BuildContext context,
     required String text,
     required DictionaryLookupPrefetch prefetch,
+    DictionaryPopupSession? session,
   }) async {
     if (prefetch.text != text.trim()) return;
     final profile = await prefetch.profile;
-    if (!context.mounted) return;
+    if (!context.mounted || session?._closed == true) return;
     return _dictionaryPopupHost.prepare(
       context: context,
       text: text,
       initialResults: prefetch.results,
       profile: profile,
+      session: session,
     );
   }
 
@@ -1126,7 +1172,7 @@ class DictionaryLookupPopup extends StatelessWidget {
     // A speculative hover may never be presented.
     if (query.isEmpty) profileFuture.ignore();
     results.ignore();
-    return DictionaryLookupPrefetch._(
+    return DictionaryLookupPrefetch(
       text: query,
       profile: profileFuture,
       results: results,
@@ -1387,6 +1433,8 @@ class _DictionaryLookupResultsViewState
     HoshiLookupResult result,
     DictionaryProfile dictionaryProfile,
   ) async {
+    // The warm popup may be dismissed or reused before card creation ends.
+    final miningContext = widget.miningContext;
     setState(() => _exporting = true);
     try {
       final profile = dictionaryProfile.anki;
@@ -1403,7 +1451,7 @@ class _DictionaryLookupResultsViewState
       if (integrationMode == AnkiIntegrationMode.ankiMobile) {
         final draft = await cardBuilder.build(
           result: result,
-          context: widget.miningContext,
+          context: miningContext,
           profile: profile,
           screenshotMode:
               dictionaryProfile.screenshotMode ==
@@ -1420,7 +1468,7 @@ class _DictionaryLookupResultsViewState
       } else {
         final pending = await cardBuilder.buildPending(
           result: result,
-          context: widget.miningContext,
+          context: miningContext,
           profile: profile,
           screenshotMode: dictionaryProfile.screenshotMode,
         );
@@ -1447,7 +1495,7 @@ class _DictionaryLookupResultsViewState
         botToast('Added to Anki (#${export.noteId})$warning', second: 5);
       }
       await AnkiStatsRecorder.recordCard(
-        context: widget.miningContext,
+        context: miningContext,
         profile: dictionaryProfile,
       );
     } on AnkiDuplicateException {

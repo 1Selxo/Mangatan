@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -110,6 +111,31 @@ class _Session extends Fake implements HoshiLookupSession {
   void dispose() {}
 }
 
+class _ReaderPage extends StatefulWidget {
+  const _ReaderPage(this.session);
+  final DictionaryPopupSession session;
+
+  @override
+  State<_ReaderPage> createState() => _ReaderPageState();
+}
+
+class _ReaderPageState extends State<_ReaderPage> {
+  @override
+  void didUpdateWidget(_ReaderPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.session != oldWidget.session) oldWidget.session.close();
+  }
+
+  @override
+  void dispose() {
+    widget.session.close();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.expand();
+}
+
 class _RetryApi extends Fake implements RustLibApi {
   final lookups = <String>[];
   List<HoshiLookupResult> results = const [_school];
@@ -185,6 +211,171 @@ Future<_RetryApi> _prepareBackend() async {
 }
 
 void main() {
+  testWidgets(
+    'WebKitGTK drops selection and dismissal from a replaced definition',
+    (tester) async {
+      final preferences = await _prepare(tester);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const factory = MethodChannel('mangatan/novel');
+      const popup = MethodChannel('mangatan/novel/12');
+      final native = _Controller();
+      var dismissed = 0;
+      var selections = 0;
+      messenger.setMockMethodCallHandler(factory, (_) async => 12);
+      messenger.setMockMethodCallHandler(popup, (call) async {
+        if (call.method == 'load') {
+          expect(
+            call.arguments,
+            contains(
+              'gtkPopup.postMessage([name, payload, window.__mangayomiHoshiRenderToken',
+            ),
+          );
+        }
+        if (call.method == 'eval') {
+          return jsonEncode(
+            await native.evaluateJavascript(source: call.arguments as String),
+          );
+        }
+        return null;
+      });
+      Future<dynamic> send(String name, Object? payload, int token) async {
+        final message = MethodCall(
+          'message',
+          jsonEncode([name, payload, token]),
+        );
+        final reply = await messenger.handlePlatformMessage(
+          popup.name,
+          popup.codec.encodeMethodCall(message),
+          null,
+        );
+        return jsonDecode(popup.codec.decodeEnvelope(reply!) as String);
+      }
+
+      Future<void> show(String word) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: HoshiDictionaryPopup(
+              text: word,
+              initialResults: Future.value([_hit(word)]),
+              profile: const DictionaryProfile(id: 'ja', name: 'Japanese'),
+              preferences: preferences,
+              onMatchChanged: (_) {},
+              onDismiss: () => dismissed++,
+              onTextSelected: (_) {
+                selections++;
+                return 0;
+              },
+              nativeFallback: (_, _) => const Text('fallback'),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+      }
+
+      await show('学校');
+      await send('popupReady', null, 0);
+      final previous = native.token;
+      await show('靴箱');
+      final current = native.token;
+      expect(current, isNot(previous));
+      await send('textSelected', {'text': '学校'}, previous);
+      await send('dismissPopup', null, previous);
+      expect(selections, 0);
+      expect(dismissed, 0);
+      await send('textSelected', {'text': '靴箱'}, current);
+      await send('dismissPopup', null, current);
+      expect(selections, 1);
+      expect(dismissed, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets(
+    'a document change closes visible and pending lookups but keeps the browser warm',
+    (tester) async {
+      await _prepare(tester);
+      final page = ValueNotifier<DictionaryPopupSession?>(
+        DictionaryPopupSession(),
+      );
+      addTearDown(page.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ValueListenableBuilder<DictionaryPopupSession?>(
+            valueListenable: page,
+            builder: (_, session, _) =>
+                session == null ? const SizedBox() : _ReaderPage(session),
+          ),
+        ),
+      );
+
+      Future<DictionaryPopupHandle?> show(
+        String text, {
+        Future<List<HoshiLookupResult>>? results,
+      }) => DictionaryLookupPopup.show(
+        context: tester.element(find.byType(_ReaderPage)),
+        text: text,
+        anchor: const Rect.fromLTWH(100, 100, 32, 20),
+        miningContext: MiningContext(sentence: text),
+        session: page.value,
+        prefetch: DictionaryLookupPrefetch(
+          text: text,
+          profile: Future.value(
+            const DictionaryProfile(id: 'ja', name: 'Japanese'),
+          ),
+          results: results ?? Future.value([_hit(text)]),
+        ),
+      );
+
+      final first = show('学校');
+      await tester.pumpAndSettle();
+      final handle = await first;
+      expect(handle, isNotNull);
+      final browser = tester.state(find.byType(InAppWebView));
+      await _attach(tester, _Controller());
+      final second = show('靴箱');
+      await tester.pumpAndSettle();
+      expect(await second, isNotNull);
+      handle!.dismiss();
+      expect(DictionaryLookupPopup.isActive, isTrue);
+      HoshiDictionaryPopup popup() => tester.widget<HoshiDictionaryPopup>(
+        find.byType(HoshiDictionaryPopup, skipOffstage: false),
+      );
+      final visible = popup();
+      expect((await visible.miningContext)?.sentence, '靴箱');
+
+      final pending = Completer<List<HoshiLookupResult>>();
+      final third = show('古い本', results: pending.future);
+      await tester.pump();
+      page.value = DictionaryPopupSession();
+      await tester.pump();
+      await tester.pump();
+      expect(DictionaryLookupPopup.isActive, isFalse);
+      expect(await popup().miningContext, isNull);
+      expect(popup().initialResults, same(visible.initialResults));
+      pending.complete([_hit('古い本')]);
+      await tester.pumpAndSettle();
+      expect(await third, isNull);
+      expect(DictionaryLookupPopup.isActive, isFalse);
+
+      final nextBook = show('新しい本');
+      await tester.pumpAndSettle();
+      expect(await nextBook, isNotNull);
+      expect(DictionaryLookupPopup.isActive, isTrue);
+      expect(tester.state(find.byType(InAppWebView)), same(browser));
+      expect((await popup().miningContext)?.sentence, '新しい本');
+      page.value = null;
+      await tester.pumpAndSettle();
+      expect(DictionaryLookupPopup.isActive, isFalse);
+      expect(await popup().miningContext, isNull);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.android,
+    }),
+  );
+
   test(
     'nested matches count Han characters and distinguish errors from misses',
     () async {
@@ -369,7 +560,7 @@ void main() {
 
   for (final stage in ['creation', 'navigation', 'script execution']) {
     testWidgets(
-      'WebView2 stalled during $stage keeps the lookup and ignores late replies',
+      'a stalled WebView during $stage keeps the lookup and ignores late replies',
       (tester) async {
         final preferences = await _prepare(tester);
         final result = Future.value(const [_school]);
@@ -407,7 +598,12 @@ void main() {
         await tester.pump();
         expect(find.text('native view'), findsOneWidget);
         expect(find.byType(InAppWebView), findsNothing);
-        expect(find.byType(InAppWebView, skipOffstage: false), findsOneWidget);
+        expect(
+          find.byType(InAppWebView, skipOffstage: false),
+          defaultTargetPlatform == TargetPlatform.windows
+              ? findsOneWidget
+              : findsNothing,
+        );
         final renders = native.scripts.length;
         if (stage == 'creation') params.onWebViewCreated!(native);
         params.onLoadStop!(native, null);
@@ -417,9 +613,63 @@ void main() {
         expect(find.text('native view'), findsOneWidget);
         expect(native.scripts, hasLength(renders));
       },
-      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+      variant: TargetPlatformVariant({
+        TargetPlatform.windows,
+        TargetPlatform.android,
+      }),
     );
   }
+
+  testWidgets(
+    'Android renderer exit preserves the hit and frees the next lookup',
+    (tester) async {
+      final preferences = await _prepare(tester);
+      final pending = Completer<bool>();
+      final old = _Controller()..renderResult = pending.future;
+      Future<void> show(String word) async {
+        final result = Future.value([_hit(word)]);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: HoshiDictionaryPopup(
+              text: word,
+              initialResults: result,
+              profile: const DictionaryProfile(id: 'ja', name: 'Japanese'),
+              preferences: preferences,
+              onMatchChanged: (_) {},
+              onDismiss: () {},
+              nativeFallback: (_, current) {
+                expect(current, same(result));
+                return Text('fallback $word');
+              },
+            ),
+          ),
+        );
+        await tester.pump();
+      }
+
+      await show('学校');
+      await _attach(tester, old);
+      final callbacks = tester
+          .widget<InAppWebView>(find.byType(InAppWebView))
+          .platform
+          .params;
+      final exit = RenderProcessGoneDetail(didCrash: false);
+      callbacks.onRenderProcessGone!(old, exit);
+      await tester.pump();
+      expect(find.text('fallback 学校'), findsOneWidget);
+      expect(find.byType(InAppWebView, skipOffstage: false), findsNothing);
+      await show('靴箱');
+      final current = _Controller();
+      await _attach(tester, current);
+      expect(current.scripts.last, contains('靴箱'));
+      pending.complete(false);
+      callbacks.onRenderProcessGone!(old, exit);
+      await tester.pump();
+      expect(find.byType(InAppWebView), findsOneWidget);
+      expect(find.textContaining('fallback'), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
 
   testWidgets(
     'refreshing the same word ignores stale errors and uses the new results',

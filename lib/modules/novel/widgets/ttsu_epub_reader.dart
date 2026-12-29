@@ -82,18 +82,57 @@ enum EpubReadingLayout {
 /// for reader operations instead of manipulating WebView state directly.
 class HoshiNovelReaderController {
   ReaderBrowser? _webView;
+  Offset? _pendingPointer;
+  Object? _pointerDrain;
 
   /// Whether the page has the keyboard. Keys then reach the page directly
   /// and it turns its own pages; until it is clicked into, they reach the
   /// app instead, which has to turn them for it.
   final pageHasKeyboardFocus = ValueNotifier<bool>(false);
 
-  void attach(ReaderBrowser controller) => _webView = controller;
+  void attach(ReaderBrowser controller) {
+    if (identical(_webView, controller)) return;
+    _pendingPointer = null;
+    _pointerDrain = null;
+    _webView = controller;
+  }
 
   void detach(ReaderBrowser controller) {
     if (identical(_webView, controller)) {
       _webView = null;
+      _pendingPointer = null;
+      _pointerDrain = null;
       pageHasKeyboardFocus.value = false;
+    }
+  }
+
+  /// Coalesce quick mouse moves. A slow or lost reply from a previous page
+  /// must neither block the new browser nor consume its pending position.
+  void forwardPointer(Offset position) {
+    final browser = _webView;
+    if (browser == null) return;
+    _pendingPointer = position;
+    if (_pointerDrain != null) return;
+    final drain = _pointerDrain = Object();
+    unawaited(_drainPointer(browser, drain));
+  }
+
+  void clearPendingPointer() => _pendingPointer = null;
+
+  Future<void> _drainPointer(ReaderBrowser browser, Object drain) async {
+    try {
+      while (_pointerDrain == drain && _pendingPointer != null) {
+        final position = _pendingPointer!;
+        _pendingPointer = null;
+        await browser.evaluateJavascript(
+          source:
+              'window.mangatanReader?.pointerAt?.(${position.dx}, ${position.dy});',
+        );
+      }
+    } catch (_) {
+      // A reload can replace the page mid-call. The next move retries.
+    } finally {
+      if (_pointerDrain == drain) _pointerDrain = null;
     }
   }
 
@@ -385,6 +424,7 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
   ({int paragraph, int offset})? _passageAfterReload;
   EpubReaderProgressSnapshot? _previewRestoreAfterReload;
   int _dictionaryGeneration = 0;
+  DictionaryPopupSession _dictionarySession = DictionaryPopupSession();
   // Keeps cold opens covered until the generated document has applied its
   // exact bookmark or requested spine and reported the settled location.
   bool _initialLocationPending = true;
@@ -394,8 +434,6 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
   bool _lookupOnHover = false;
   Timer? _hoverDismissTimer;
   bool _hoveringPopup = false;
-  Offset? _pendingPointer;
-  bool _pointerForwarding = false;
 
   String? get _chapterHref {
     if (isEpubNavigationChapter(widget.chapter)) return null;
@@ -651,8 +689,9 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
     if (previous != null) widget.controller.detach(previous);
     _cancelHoverDismiss();
     _hoveringPopup = false;
-    _pendingPointer = null;
     // A chapter or settings change replaces the DOM and its lookup tokens.
+    _dictionarySession.close();
+    _dictionarySession = DictionaryPopupSession();
     _dictionaryGeneration++;
     _prefetchedLookup = null;
   }
@@ -748,6 +787,7 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
               context: context,
               text: text,
               prefetch: prefetch,
+              session: _dictionarySession,
             ),
           ], eagerError: true).then<void>(
             (_) {},
@@ -830,50 +870,18 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
     );
   }
 
-  /// Forwards Flutter's mouse position to the page, keeping at most one
-  /// evaluation in flight so fast movement collapses to the latest point.
-  void _forwardPointer(Offset position) {
-    _pendingPointer = position;
-    if (_pointerForwarding) return;
-    unawaited(_drainPointer());
-  }
-
-  Future<void> _drainPointer() async {
-    _pointerForwarding = true;
-    try {
-      while (mounted && _pendingPointer != null) {
-        final position = _pendingPointer!;
-        _pendingPointer = null;
-        final webView = _webView;
-        if (webView == null || !_isReady) break;
-        await webView.evaluateJavascript(
-          source:
-              'window.mangatanReader?.pointerAt?.(${position.dx}, ${position.dy});',
-        );
-      }
-    } catch (_) {
-      // A reload can replace the page mid-call; the next move retries.
-    } finally {
-      _pointerForwarding = false;
-    }
-  }
-
   void _handlePointerExit() {
-    _pendingPointer = null;
+    widget.controller.clearPendingPointer();
     if (!_lookupOnHover) return;
-    unawaited(
-      _webView?.evaluateJavascript(
-        source: 'window.mangatanReader?.pointerLeft?.();',
-      ),
-    );
+    unawaited(_evaluateLookupScript('window.mangatanReader?.pointerLeft?.();'));
   }
 
   void _handlePopupHover(bool hovered, {bool recheck = true}) {
     _hoveringPopup = hovered;
     if (hovered) _cancelHoverDismiss();
     unawaited(
-      _webView?.evaluateJavascript(
-        source: 'window.mangatanReader?.setPopupHovered?.($hovered, $recheck);',
+      _evaluateLookupScript(
+        'window.mangatanReader?.setPopupHovered?.($hovered, $recheck);',
       ),
     );
   }
@@ -896,11 +904,7 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
       if (!mounted || _hoveringPopup) return;
       _dictionaryGeneration++;
       DictionaryLookupPopup.dismissActive();
-      unawaited(
-        _webView?.evaluateJavascript(
-          source: 'window.mangatanReader?.clearLookup();',
-        ),
-      );
+      unawaited(_evaluateLookupScript('window.mangatanReader?.clearLookup();'));
     });
   }
 
@@ -945,11 +949,18 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
         anchor: anchor,
         text: text,
         prefetch: prefetchedLookup,
+        session: _dictionarySession,
         placement: widget.layout.isVerticalWriting
             ? DictionaryPopupPlacement.leftOrRight
             : DictionaryPopupPlacement.aboveOrBelow,
         dismissOnOutsideTap: !hover,
-        onHoverChanged: hover ? _handlePopupHover : null,
+        onHoverChanged: hover
+            ? (hovered) {
+                if (mounted && generation == _dictionaryGeneration) {
+                  _handlePopupHover(hovered);
+                }
+              }
+            : null,
         miningContext: _dictionaryMiningContext(
           sentence?.isNotEmpty == true ? sentence! : text,
         ),
@@ -1121,7 +1132,11 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
           child: MouseRegion(
             opaque: false,
             onHover: isDesktop
-                ? (event) => _forwardPointer(event.localPosition)
+                ? (event) {
+                    if (_isReady && _document == documentIdentity) {
+                      widget.controller.forwardPointer(event.localPosition);
+                    }
+                  }
                 : null,
             onExit: isDesktop ? (_) => _handlePointerExit() : null,
             child: SizedBox.expand(
@@ -1207,6 +1222,14 @@ class _HoshiNovelReaderState extends State<HoshiNovelReader> {
                           _fail(
                             _generation,
                             'WebView HTTP error ${response.statusCode ?? ''}: ${response.reasonPhrase ?? ''}',
+                          );
+                        }
+                      },
+                      onRenderProcessGone: (_, _) {
+                        if (documentIdentity == _document) {
+                          _fail(
+                            _generation,
+                            'The novel WebView renderer exited.',
                           );
                         }
                       },

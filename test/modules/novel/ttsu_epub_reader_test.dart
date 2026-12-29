@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' show Offset;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:html/parser.dart' as html_parser;
@@ -12,6 +14,47 @@ import 'package:mangayomi/services/get_html_content.dart';
 import 'package:mangayomi/src/rust/api/epub.dart';
 
 void main() {
+  test(
+    'a replaced page cannot block or steal pending hover positions',
+    () async {
+      final controller = HoshiNovelReaderController();
+      final oldReply = Completer<void>();
+      final newReply = Completer<void>();
+      final positions = <String>[];
+      ReaderBrowser browser(Completer<void> reply) =>
+          ReaderBrowser((source) async {
+            positions.add(source);
+            await reply.future;
+            return true;
+          }, (_, _) {});
+      final old = browser(oldReply);
+      final current = browser(newReply);
+      controller.attach(old);
+      controller.forwardPointer(const Offset(1, 1));
+      controller.forwardPointer(const Offset(2, 2));
+      controller.detach(old);
+      controller.attach(current);
+      controller.forwardPointer(const Offset(3, 3));
+      controller.forwardPointer(const Offset(4, 4));
+      expect(positions, [contains('(1.0, 1.0)'), contains('(3.0, 3.0)')]);
+      oldReply.complete();
+      await pumpEventQueue();
+      controller.forwardPointer(const Offset(5, 5));
+      expect(positions, hasLength(2));
+      newReply.complete();
+      await pumpEventQueue();
+      expect(positions.last, contains('(5.0, 5.0)'));
+      controller.forwardPointer(const Offset(6, 6));
+      controller.forwardPointer(const Offset(7, 7));
+      controller.clearPendingPointer();
+      await pumpEventQueue();
+      controller.detach(current);
+      controller.forwardPointer(const Offset(8, 8));
+      expect(positions, hasLength(4));
+      expect(positions.last, contains('(6.0, 6.0)'));
+    },
+  );
+
   testWidgets('reader timeout covers missing platform callbacks', (
     tester,
   ) async {

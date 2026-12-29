@@ -2,7 +2,6 @@ import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/services/epub_chapter_metadata.dart';
-import 'package:mangayomi/utils/chapter_recognition.dart';
 import 'package:isar_community/isar.dart';
 import 'package:mangayomi/main.dart';
 import 'package:mangayomi/repositories/download_repository.dart';
@@ -356,6 +355,9 @@ extension MangaExtensions on Manga {
   /// chapter/episode number at all — surfaced to the user since it means
   /// automatic sort/dedup can't place them reliably.
   int unrecognizedChapterNumberCount() {
+    // EPUBs use the spine for ordering. TOC headings may omit numbers
+    // altogether or intentionally skip numbers (for example, part headings).
+    if (isLocalEpubManga(this)) return 0;
     final list = getFilteredChapters();
     final sortKeys = _chapterSortKeys(name ?? '', list);
     return list.where((c) => sortKeys[c.id] == null).length;
@@ -367,8 +369,10 @@ extension MangaExtensions on Manga {
   ///
   /// Over every chapter, not the filtered list: a chapter hidden by a filter
   /// still exists, and was counted as missing.
-  List<ChapterNumberRange> missingChapterRanges() =>
-      missingNumberRanges(recognizedChapterNumbers(name ?? '', chapters));
+  List<ChapterNumberRange> missingChapterRanges() {
+    if (isLocalEpubManga(this)) return const [];
+    return missingNumberRanges(recognizedChapterNumbers(name ?? '', chapters));
+  }
 
   /// How many chapter numbers [missingChapterRanges] covers.
   int missingChapterCount() => missingChapterRanges().numberCount;

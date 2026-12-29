@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mangayomi/models/chapter.dart';
+import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/utils/chapter_recognition.dart';
 import 'package:mangayomi/utils/extensions/manga_extensions.dart';
@@ -18,6 +19,33 @@ Chapter chapter({
 );
 
 void main() {
+  test('an EPUB table of contents does not require numbered headings', () {
+    final book = Manga(
+      itemType: ItemType.novel,
+      isLocalArchive: true,
+      name: 'River School',
+      link: '/Books/River School.epub',
+      lang: 'ja',
+      source: 'Local',
+      sourceId: 1,
+      author: null,
+      artist: null,
+      genre: null,
+      imageUrl: null,
+      status: Status.unknown,
+      description: null,
+    );
+    book.chapters.addAll([
+      chapter(name: '学校', uploadDate: '0')..id = 1,
+      chapter(name: 'Chapter 1', uploadDate: '0', number: 1)..id = 2,
+      chapter(name: 'Chapter 3', uploadDate: '0', number: 3)..id = 3,
+    ]);
+
+    expect(book.unrecognizedChapterNumberCount(), 0);
+    expect(book.missingChapterRanges(), isEmpty);
+    expect(book.missingChapterCount(), 0);
+  });
+
   test('sorts chapters by every book-page sort mode', () {
     final chapters = [
       chapter(

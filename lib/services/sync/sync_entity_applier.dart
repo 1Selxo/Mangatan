@@ -25,8 +25,24 @@ import 'package:mangayomi/repositories/track_repository.dart';
 import 'package:mangayomi/repositories/update_repository.dart';
 import 'package:mangayomi/services/sync/sync_wire_types.dart';
 
+/// One instance per sync session. Each entity has its own cursor, so a
+/// history on page one can depend on a chapter on a later page.
 class SyncEntityApplier {
-  const SyncEntityApplier();
+  final _pending = <String, Map<int, Map<String, dynamic>>>{};
+  bool _hasMore = false;
+
+  // Retain only rows that could not yet be linked, once per client ID.
+  // On the final page we process them again in dependency order.
+  void _defer(String entity, Map<String, dynamic> row) {
+    if (!_hasMore) return;
+    final rows = _pending[entity] ??= {};
+    final id = row['clientId'] as int;
+    final previous = rows[id];
+    if (previous == null ||
+        (previous['updatedAt'] as int) < (row['updatedAt'] as int)) {
+      rows[id] = row;
+    }
+  }
 
   // Isar requires every write - even a single put() - to run inside an
   // explicit transaction; it does not open one on its own the way some other
@@ -43,9 +59,22 @@ class SyncEntityApplier {
   /// Returns true if incoming settings were actually written (i.e. they
   /// were newer than the local copy), so the caller can invalidate whatever
   /// depends on them.
-  Future<bool> apply(Map<String, dynamic> response) async {
+  Future<bool> apply(
+    Map<String, dynamic> response, {
+    bool moreUploads = false,
+  }) async {
     var settingsChanged = false;
     await mangaRepository.writeTransaction(() {
+      _hasMore = moreUploads || response['hasMore'] == true;
+      void applyRows(String entity, void Function(Map<String, dynamic>) write) {
+        if (!_hasMore) {
+          _pending.remove(entity)?.values.forEach(write);
+        }
+        for (final row in (response[entity] as List? ?? [])) {
+          write(row as Map<String, dynamic>);
+        }
+      }
+
       final remaps = _MangaChapterRemaps(
         manga: (response['mangaClientIdRemap'] as Map?)?.map(
           (k, v) => MapEntry(int.parse(k as String), v as int),
@@ -57,24 +86,12 @@ class SyncEntityApplier {
       if (remaps.manga != null) _applyMangaRemap(remaps.manga!);
       if (remaps.chapter != null) _applyChapterRemap(remaps.chapter!);
 
-      for (final row in (response['categories'] as List? ?? [])) {
-        _applyCategory(row as Map<String, dynamic>);
-      }
-      for (final row in (response['manga'] as List? ?? [])) {
-        _applyManga(row as Map<String, dynamic>);
-      }
-      for (final row in (response['chapters'] as List? ?? [])) {
-        _applyChapter(row as Map<String, dynamic>);
-      }
-      for (final row in (response['tracks'] as List? ?? [])) {
-        _applyTrack(row as Map<String, dynamic>);
-      }
-      for (final row in (response['histories'] as List? ?? [])) {
-        _applyHistory(row as Map<String, dynamic>);
-      }
-      for (final row in (response['updates'] as List? ?? [])) {
-        _applyUpdate(row as Map<String, dynamic>);
-      }
+      applyRows('categories', _applyCategory);
+      applyRows('manga', _applyManga);
+      applyRows('chapters', _applyChapter);
+      applyRows('tracks', _applyTrack);
+      applyRows('histories', _applyHistory);
+      applyRows('updates', _applyUpdate);
       if (response['settings'] != null) {
         settingsChanged = _applySettings(
           response['settings'] as Map<String, dynamic>,
@@ -134,17 +151,29 @@ class SyncEntityApplier {
     // Not known by clientId yet: this device may have added the same title
     // on its own before ever syncing. Fall back to a natural-key match so it
     // adopts that row instead of creating a duplicate.
-    existing ??= mangaRepository.findByLinkAndItemType(
-      (wire['link'] as String?) ?? '',
+    existing ??= mangaRepository.findBySyncIdentity(
+      wire['link'] as String?,
+      wire['source'] as String?,
       itemTypeFromWire(wire['itemType'] as String),
     );
-    if (existing != null && (existing.updatedAt ?? 0) >= incoming) return;
+    if (existing != null && (existing.updatedAt ?? 0) >= incoming) {
+      // Keep newer local edits, but adopt the canonical ID now. Children
+      // arriving in this very page already reference it.
+      if (existing.clientId != clientId) {
+        mangaRepository.putSync(existing..clientId = clientId);
+      }
+      return;
+    }
 
     final categoryClientIds = (wire['categoryClientIds'] as List?)?.cast<int>();
     final localCategoryIds = categoryClientIds
         ?.map((id) => categoryRepository.getByClientId(id)?.id)
         .nonNulls
         .toList();
+
+    if (_hasMore && localCategoryIds?.length != categoryClientIds?.length) {
+      return _defer('manga', wire);
+    }
 
     final manga =
         existing ??
@@ -175,11 +204,12 @@ class SyncEntityApplier {
       ..status = statusFromWire(wire['status'] as String?)
       ..genre = (wire['genre'] as List?)?.cast<String>()
       ..lang = wire['lang'] as String?
-      ..lastUpdate = wire['lastUpdate'] as int?
-      ..favorite = wire['favorite'] as bool?
-      ..dateAdded = wire['dateAdded'] as int?
-      ..lastRead = wire['lastRead'] as int?
-      ..isLocalArchive = wire['isLocalArchive'] as bool?
+      ..lastUpdate = (wire['lastUpdate'] as num?)?.toInt()
+      ..favorite = wire['favorite'] as bool? ?? manga.favorite ?? false
+      ..dateAdded = (wire['dateAdded'] as num?)?.toInt()
+      ..lastRead = (wire['lastRead'] as num?)?.toInt()
+      ..isLocalArchive =
+          wire['isLocalArchive'] as bool? ?? manga.isLocalArchive ?? false
       ..customCoverFromTracker = wire['customCoverFromTracker'] as String?
       ..smartUpdateDays = wire['smartUpdateDays'] as int?
       ..updatedAt = incoming;
@@ -193,14 +223,19 @@ class SyncEntityApplier {
     final mangaLocal = mangaRepository.getByClientId(
       wire['mangaClientId'] as int,
     );
-    if (mangaLocal == null) return; // orphaned reference, nothing to attach to
+    if (mangaLocal == null) return _defer('chapters', wire);
 
     var existing = chapterRepository.getByClientId(clientId);
     existing ??= chapterRepository.findByUrlAndMangaId(
-      (wire['url'] as String?) ?? '',
+      wire['url'] as String?,
       mangaLocal.id!,
     );
-    if (existing != null && (existing.updatedAt ?? 0) >= incoming) return;
+    if (existing != null && (existing.updatedAt ?? 0) >= incoming) {
+      if (existing.clientId != clientId) {
+        chapterRepository.putSync(existing..clientId = clientId);
+      }
+      return;
+    }
 
     final chapter =
         existing ??
@@ -211,14 +246,15 @@ class SyncEntityApplier {
       ..name = wire['name'] as String?
       ..url = wire['url'] as String?
       ..scanlator = wire['scanlator'] as String?
-      ..dateUpload = (wire['dateUpload'] as int?)?.toString() ?? ''
-      ..isFiller = wire['isFiller'] as bool?
+      ..dateUpload = (wire['dateUpload'] as num?)?.toInt().toString() ?? ''
+      ..isFiller = wire['isFiller'] as bool? ?? chapter.isFiller ?? false
       ..thumbnailUrl = wire['thumbnailUrl'] as String?
       ..description = wire['description'] as String?
       ..downloadSize = (wire['downloadSize'] as int?)?.toString()
       ..duration = (wire['duration'] as int?)?.toString()
-      ..isRead = wire['isRead'] as bool?
-      ..isBookmarked = wire['isBookmarked'] as bool?
+      ..isRead = wire['isRead'] as bool? ?? chapter.isRead ?? false
+      ..isBookmarked =
+          wire['isBookmarked'] as bool? ?? chapter.isBookmarked ?? false
       ..lastPageRead = wire['lastPageRead'] as String?
       ..manga.value = mangaLocal
       ..updatedAt = incoming;
@@ -232,13 +268,16 @@ class SyncEntityApplier {
     final mangaLocal = mangaRepository.getByClientId(
       wire['mangaClientId'] as int,
     );
-    if (mangaLocal == null) return;
+    if (mangaLocal == null) return _defer('tracks', wire);
 
     var existing = trackRepository.getByClientId(clientId);
-    existing ??= trackRepository.findBySyncIdAndMangaId(
-      wire['syncId'] as int?,
-      mangaLocal.id,
-    );
+    final syncId = wire['syncId'] as int?;
+    if (syncId != null) {
+      existing ??= trackRepository.findBySyncIdAndMangaId(
+        syncId,
+        mangaLocal.id,
+      );
+    }
     if (existing != null && (existing.updatedAt ?? 0) >= incoming) return;
 
     final track =
@@ -247,16 +286,16 @@ class SyncEntityApplier {
     track
       ..clientId = clientId
       ..mangaId = mangaLocal.id
-      ..syncId = wire['syncId'] as int?
+      ..syncId = syncId
       ..mediaId = wire['mediaId'] as int?
       ..libraryId = wire['libraryId'] as int?
       ..title = wire['title'] as String?
-      ..lastChapterRead = wire['lastChapterRead'] as int?
+      ..lastChapterRead = (wire['lastChapterRead'] as num?)?.toInt()
       ..totalChapter = wire['totalChapter'] as int?
-      ..score = wire['score'] as int?
+      ..score = (wire['score'] as num?)?.toInt()
       ..status = trackStatusFromWire(wire['status'] as String?)
-      ..startedReadingDate = wire['startedReadingDate'] as int?
-      ..finishedReadingDate = wire['finishedReadingDate'] as int?
+      ..startedReadingDate = (wire['startedReadingDate'] as num?)?.toInt()
+      ..finishedReadingDate = (wire['finishedReadingDate'] as num?)?.toInt()
       ..trackingUrl = wire['trackingUrl'] as String?
       ..itemType = itemTypeFromWire(wire['itemType'] as String)
       ..updatedAt = incoming;
@@ -272,7 +311,10 @@ class SyncEntityApplier {
     final chapterLocal = chapterRepository.getByClientId(
       wire['chapterClientId'] as int,
     );
-    if (mangaLocal == null || chapterLocal == null) return;
+    if (mangaLocal == null || chapterLocal == null) {
+      return _defer('histories', wire);
+    }
+    if (chapterLocal.mangaId != mangaLocal.id) return;
 
     var existing = historyRepository.getByClientId(clientId);
     existing ??= historyRepository.findByChapterId(chapterLocal.id);
@@ -291,7 +333,7 @@ class SyncEntityApplier {
       ..mangaId = mangaLocal.id
       ..chapterId = chapterLocal.id
       ..itemType = itemTypeFromWire(wire['itemType'] as String)
-      ..date = (wire['date'] as int?)?.toString() ?? ''
+      ..date = (wire['date'] as num?)?.toInt().toString() ?? ''
       ..readingTimeSeconds = wire['readingTimeSeconds'] as int?
       ..chapter.value = chapterLocal
       ..updatedAt = incoming;
@@ -305,37 +347,41 @@ class SyncEntityApplier {
     final mangaLocal = mangaRepository.getByClientId(
       wire['mangaClientId'] as int,
     );
-    if (mangaLocal == null) return;
+    if (mangaLocal == null) return _defer('updates', wire);
 
     var existing = updateRepository.getByClientId(clientId);
-    existing ??= updateRepository.findByMangaIdAndChapterName(
-      mangaLocal.id,
-      wire['chapterName'] as String?,
-    );
+    final chapterName = wire['chapterName'] as String?;
+    if (chapterName != null && chapterName.isNotEmpty) {
+      existing ??= updateRepository.findByMangaIdAndChapterName(
+        mangaLocal.id,
+        chapterName,
+      );
+    }
     if (existing != null && (existing.updatedAt ?? 0) >= incoming) return;
 
     final update =
         existing ??
-        Update(
-          mangaId: mangaLocal.id,
-          chapterName: wire['chapterName'] as String?,
-          date: null,
-        );
+        Update(mangaId: mangaLocal.id, chapterName: chapterName, date: null);
     update
       ..clientId = clientId
       ..mangaId = mangaLocal.id
-      ..chapterName = wire['chapterName'] as String?
-      ..date = (wire['date'] as int?)?.toString() ?? ''
+      ..chapterName = chapterName
+      ..date = (wire['date'] as num?)?.toInt().toString() ?? ''
       ..updatedAt = incoming;
-    final chapterLocal = chapterRepository.findByUrlAndMangaId(
-      '',
-      mangaLocal.id!,
-    );
-    if (chapterLocal == null) {
-      updateRepository.putSync(update);
-    } else {
-      updateRepository.putSync(update..chapter.value = chapterLocal);
+    final chapter = chapterName == null || chapterName.isEmpty
+        ? null
+        : chapterRepository.findByMangaIdAndName(mangaLocal.id, chapterName);
+    if (_hasMore && chapter == null && chapterName?.isNotEmpty == true) {
+      return _defer('updates', wire);
+    }
+    updateRepository.putSync(update);
+    if (chapter != null) {
+      update.chapter.value = chapter;
       update.chapter.saveSync();
+    } else if (existing != null) {
+      // An unloaded IsarLink starts with a null in-memory value. Assigning
+      // null alone does not mark it changed or clear the persisted link.
+      update.chapter.resetSync();
     }
   }
 
@@ -359,6 +405,11 @@ class SyncEntityApplier {
   // row locally too, straight through the collection - no need to record
   // this back into ChangedPart, it's not this device's outgoing change.
   void _applyTombstones(Map<String, dynamic> tombstones) {
+    for (final entry in _pending.entries) {
+      for (final id in (tombstones[entry.key] as List? ?? [])) {
+        entry.value.remove(id);
+      }
+    }
     for (final clientId in (tombstones['categories'] as List? ?? [])) {
       final row = categoryRepository.getByClientId(clientId as int);
       if (row != null) categoryRepository.deleteSync(row.id!);

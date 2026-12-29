@@ -17,17 +17,14 @@ class UpdateRepository {
       .updatedAtGreaterThan(since, include: true)
       .findAllSync();
 
-  Update? getByClientId(int clientId) => isar.updates
-      .filter()
-      .clientIdEqualTo(clientId)
-      .or()
-      .idEqualTo(clientId)
-      .findFirstSync();
+  Update? getByClientId(int clientId) =>
+      isar.updates.where().clientIdEqualTo(clientId).findFirstSync();
 
   Update? findByMangaIdAndChapterName(int? mangaId, String? chapterName) => isar
       .updates
-      .filter()
+      .where()
       .mangaIdEqualTo(mangaId)
+      .filter()
       .chapterNameEqualTo(chapterName)
       .findFirstSync();
 

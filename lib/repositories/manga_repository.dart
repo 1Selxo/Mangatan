@@ -91,19 +91,24 @@ class MangaRepository {
       .updatedAtGreaterThan(since, include: true)
       .findAllSync();
 
-  Manga? getByClientId(int clientId) => isar.mangas
-      .filter()
-      .clientIdEqualTo(clientId)
-      .or()
-      .idEqualTo(clientId)
-      .findFirstSync();
+  Manga? getByClientId(int clientId) =>
+      isar.mangas.where().clientIdEqualTo(clientId).findFirstSync();
 
-  Manga? findByLinkAndItemType(String link, ItemType itemType) => isar.mangas
-      .filter()
-      .linkEqualTo(link)
-      .and()
-      .itemTypeEqualTo(itemType)
-      .findFirstSync();
+  /// The sync host scopes links by source and item type. It treats null and
+  /// empty sources as equivalent and never identifies a title by a blank link.
+  Manga? findBySyncIdentity(String? link, String? source, ItemType itemType) =>
+      link == null || link.isEmpty
+      ? null
+      : isar.mangas
+            .where()
+            .anyOf(
+              source == null || source.isEmpty ? <String?>[null, ''] : [source],
+              (q, value) => q.sourceEqualTo(value),
+            )
+            .filter()
+            .itemTypeEqualTo(itemType)
+            .linkEqualTo(link)
+            .findFirstSync();
 
   // Async twin, for callers already inside an async writeTxn/writeTransactionAsync
   // — Isar rejects a sync findAllSync() call from inside an async transaction.

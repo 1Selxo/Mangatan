@@ -183,7 +183,10 @@ class ChangedRows {
       forcedUpdatedAt: forcedUpdatedAt,
     );
     return ChangedRows.fromRows(
-      categories: categoryRepository.getAll().map(_categoryToWire).toList(),
+      categories: categoryRepository
+          .getAll()
+          .map((c) => _categoryToWire(c, forcedUpdatedAt: forcedUpdatedAt))
+          .toList(),
       manga: mangaRepository
           .getAll()
           .map((m) => _mangaToWire(m, forcedUpdatedAt: forcedUpdatedAt))
@@ -304,14 +307,14 @@ Map<String, dynamic>? _noteUnsent(
   return null;
 }
 
-Map<String, dynamic> _categoryToWire(Category c) => {
+Map<String, dynamic> _categoryToWire(Category c, {int? forcedUpdatedAt}) => {
   'clientId': c.clientId,
   'name': c.name,
   'forItemType': wireItemTypes[c.forItemType.index],
   'pos': c.pos,
   'hide': c.hide ?? false,
   'shouldUpdate': c.shouldUpdate ?? true,
-  'updatedAt': c.updatedAt ?? 0,
+  'updatedAt': forcedUpdatedAt ?? c.updatedAt ?? 0,
 };
 
 // Returns null when the row can't be represented on the wire (no clientId
@@ -400,10 +403,13 @@ Map<String, dynamic>? _historyToWire(History h, {int? forcedUpdatedAt}) {
   final mangaClientId = h.mangaId == null
       ? null
       : mangaRepository.findById(h.mangaId!)?.clientId;
-  final chapterClientId = h.chapterId == null
+  // A history stores a local primary key. It can coincide with the sync
+  // identity of an unrelated chapter on this or another device.
+  final chapter = h.chapterId == null
       ? null
-      : chapterRepository.getByClientId(h.chapterId!)?.clientId ??
-            _chapterClientIdByLocalId(h.chapterId!);
+      : chapterRepository.findByIdSync(h.chapterId!);
+  if (chapter == null || chapter.mangaId != h.mangaId) return null;
+  final chapterClientId = chapter.clientId;
   if (h.clientId == null || mangaClientId == null || chapterClientId == null) {
     return null;
   }
@@ -431,12 +437,6 @@ Map<String, dynamic>? _updateToWire(Update u, {int? forcedUpdatedAt}) {
     'updatedAt': forcedUpdatedAt ?? u.updatedAt ?? 0,
   };
 }
-
-// getByClientId also falls back to matching on the local id (see the
-// repositories), so a plain local-id lookup is the same query by another
-// name - kept as its own function just for a clearer call site above.
-int? _chapterClientIdByLocalId(int localId) =>
-    chapterRepository.getByClientId(localId)?.clientId;
 
 Map<String, dynamic> _settingsToWire(
   Settings settings, {

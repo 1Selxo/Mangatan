@@ -121,7 +121,6 @@ class SyncServer extends _$SyncServer {
   static void resetForTest() => _syncsInProgress.clear();
 
   final http = MClient.init(reqcopyWith: {'useDartHttpClient': true});
-  final _entityApplier = const SyncEntityApplier();
   late final _apiClient = SyncApiClient(http);
 
   @override
@@ -1036,6 +1035,7 @@ class SyncServer extends _$SyncServer {
     ChangedRows? changed,
   }) async {
     final chunks = changed?.chunked(_maxRowsPerEntity) ?? const [];
+    final applier = SyncEntityApplier();
     final progress = ref.read(syncProgressProvider(syncId: syncId).notifier);
     progress.addTotal(chunks.length);
 
@@ -1059,7 +1059,11 @@ class SyncServer extends _$SyncServer {
       if (hasChunk) progress.addDone(1);
       _trackDownloadProgress(progress, response);
 
-      await _applyPulledEntities(response);
+      final settingsChanged = await applier.apply(
+        response,
+        moreUploads: chunkIndex < chunks.length,
+      );
+      if (settingsChanged) _invalidateSettingsDerivedProviders();
       sessionToken = response['sessionToken'] as String?;
       cursors = _apiClient.decodeCursors(response['cursors']);
       final hasMore = response['hasMore'] == true;
@@ -1157,11 +1161,6 @@ class SyncServer extends _$SyncServer {
   // Applying a response's pulled entities to local storage, then
   // invalidating whatever app state depends on settings if they changed.
   // ------------------------------------------------------------------
-
-  Future<void> _applyPulledEntities(Map<String, dynamic> response) async {
-    final settingsChanged = await _entityApplier.apply(response);
-    if (settingsChanged) _invalidateSettingsDerivedProviders();
-  }
 
   void _invalidateSettingsDerivedProviders() {
     if (!ref.mounted) return;

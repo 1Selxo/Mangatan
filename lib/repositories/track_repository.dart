@@ -122,17 +122,14 @@ class TrackRepository {
       .updatedAtGreaterThan(since, include: true)
       .findAllSync();
 
-  Track? getByClientId(int clientId) => isar.tracks
-      .filter()
-      .clientIdEqualTo(clientId)
-      .or()
-      .idEqualTo(clientId)
-      .findFirstSync();
+  Track? getByClientId(int clientId) =>
+      isar.tracks.where().clientIdEqualTo(clientId).findFirstSync();
 
   Track? findBySyncIdAndMangaId(int? syncId, int? mangaId) => isar.tracks
+      .where()
+      .mangaIdEqualToAnyItemType(mangaId)
       .filter()
       .syncIdEqualTo(syncId)
-      .mangaIdEqualTo(mangaId)
       .findFirstSync();
 
   // Async twin, for callers already inside an async writeTxn/writeTransactionAsync

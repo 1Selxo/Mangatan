@@ -17,8 +17,9 @@ class ChapterRepository {
   Chapter? findByIdSync(int id) => isar.chapters.getSync(id);
 
   Chapter? findByMangaIdAndName(int? mangaId, String? name) => isar.chapters
+      .where()
+      .mangaIdEqualToAnyIsRead(mangaId)
       .filter()
-      .mangaIdEqualTo(mangaId)
       .nameEqualTo(name)
       .findFirstSync();
 
@@ -36,19 +37,18 @@ class ChapterRepository {
       .updatedAtGreaterThan(since, include: true)
       .findAllSync();
 
-  Chapter? getByClientId(int clientId) => isar.chapters
-      .filter()
-      .clientIdEqualTo(clientId)
-      .or()
-      .idEqualTo(clientId)
-      .findFirstSync();
+  Chapter? getByClientId(int clientId) =>
+      isar.chapters.where().clientIdEqualTo(clientId).findFirstSync();
 
-  Chapter? findByUrlAndMangaId(String url, int mangaId) => isar.chapters
-      .filter()
-      .urlEqualTo(url)
-      .and()
-      .mangaIdEqualTo(mangaId)
-      .findFirstSync();
+  Chapter? findByUrlAndMangaId(String? url, int mangaId) =>
+      url == null || url.isEmpty
+      ? null
+      : isar.chapters
+            .where()
+            .mangaIdEqualToAnyIsRead(mangaId)
+            .filter()
+            .urlEqualTo(url)
+            .findFirstSync();
 
   // Async twin, for callers already inside an async writeTxn/writeTransactionAsync
   // — Isar rejects a sync findAllSync() call from inside an async transaction.

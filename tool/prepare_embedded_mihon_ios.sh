@@ -12,9 +12,9 @@ trap 'find "$work_dir" -depth -delete' EXIT
 # Keep the current Mihon/TachiyomiX bytecode and media-proxy repairs while
 # avoiding jdk.zipfs, which is intentionally absent from the small embedded
 # iOS JRE.
-server_commit="b5da3d0d048860eee08009c414097313feae318a"
-server_jar_url="https://github.com/1Selxo/M-Extension-Server/releases/download/ios-runtime-v21/MExtensionServer-ios.jar"
-server_jar_sha256="d53c422cf8f3192a8419d8d6a5ae6b37e079301457d47d470ad3d4de0ad021bb"
+server_commit="08227860b48afb63143b38fbce258fdd91953d16"
+server_jar_url="https://github.com/1Selxo/M-Extension-Server/releases/download/ios-runtime-v22/MExtensionServer-ios.jar"
+server_jar_sha256="a86871c2bf2ddd3acbfa1734513fed681bbe228a1967ec2970229d2b03b12e12"
 openjdk_framework_url="https://github.com/1Selxo/Mangatan/releases/download/embedded-openjdk-ios13-v16/OpenJDK.xcframework.zip"
 openjdk_framework_sha256="f21681caae40e508647e7f18c9082f27fa9aa67ee7f1376725eae528fa2d38cb"
 openjdk_bundle_url="https://github.com/1Selxo/Mangatan/releases/download/embedded-openjdk-ios13-v16/java_bundle-device.zip"

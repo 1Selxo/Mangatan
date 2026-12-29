@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 1.3.7+229 - 2026-12-29
+
+- Recovered dictionary lookups when optional kanji data is damaged and
+  corrected punctuation and long vowel marks in vertical Japanese text.
+- Improved Windows extension startup and paired the app with
+  M-Extension-Server v1.0.10.3 and embedded iOS runtime v22.
+- Fixed local library imports, resume shortcuts, playback and failed torrent
+  retries. Preserved chapter links during backup merges and sync.
+
+See the [full release notes](docs/releases/v1.3.7.md).
+
 ## 1.3.6+228 - 2026-12-26
 
 - Start the installed desktop extension server while checking for updates.

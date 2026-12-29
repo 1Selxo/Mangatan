@@ -70,6 +70,43 @@ void main() {
   }, skip: Abi.current() != Abi.linuxX64);
 
   test(
+    'quitting leaves an external proxy intact until switching to local files',
+    () async {
+      final container = ProviderContainer(
+        overrides: [
+          androidProxyServerStateProvider.overrideWith(_LoopbackServer.new),
+        ],
+      );
+      addTearDown(container.dispose);
+      const external = 'http://bridge.example.test:8080';
+      container.read(androidProxyServerStateProvider.notifier).set(external);
+      final bridge = container.read(Provider(MExtensionServerPlatform.fromRef));
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const plugin = MethodChannel('m_extension_server');
+      messenger.setMockMethodCallHandler(plugin, (_) async => 'OK');
+      addTearDown(() => messenger.setMockMethodCallHandler(plugin, null));
+      final requests = <String>[];
+      await http.runWithClient(
+        () async {
+          await bridge.startServer();
+          expect(bridge.baseUrl, external);
+          await bridge.stopServer();
+          expect(bridge.baseUrl, external);
+          await bridge.stopServer(switchToLocal: true);
+          expect(bridge.hasBridgeAddress, isFalse);
+          expect(requests, ['/']);
+        },
+        () => MockClient((request) async {
+          requests.add(request.url.path);
+          return http.Response('unavailable', 503);
+        }),
+      );
+    },
+    skip: Abi.current() != Abi.linuxX64,
+  );
+
+  test(
     'a slow update does not hold up startup or race an explicit update',
     () async {
       final temp = await Directory.systemTemp.createTemp('bridge-start-');

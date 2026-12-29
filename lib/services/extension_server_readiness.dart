@@ -56,3 +56,22 @@ class ExtensionServerReadiness {
     }
   }
 }
+
+/// A previous session may have left a listener that still accepts TCP but
+/// never finishes its HTTP responses. Give all shutdown checks one budget.
+Future<void> waitForExtensionServerShutdown({
+  required Future<bool> Function() isRunning,
+  Duration deadline = const Duration(seconds: 2),
+  Duration interval = const Duration(milliseconds: 100),
+}) async {
+  final watch = Stopwatch()..start();
+  while (watch.elapsed < deadline) {
+    final remaining = deadline - watch.elapsed;
+    if (remaining <= Duration.zero ||
+        !await isRunning().timeout(remaining, onTimeout: () => false)) {
+      return;
+    }
+    if (watch.elapsed + interval >= deadline) return;
+    await Future<void>.delayed(interval);
+  }
+}

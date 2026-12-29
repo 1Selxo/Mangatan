@@ -229,7 +229,7 @@ class MExtensionServerPlatform {
 
     // Reserve the whole stop-and-install operation. A source opening while
     // the old JVM shuts down must join the explicit update, not race it.
-    final stopping = replacing ? stopServer() : null;
+    final stopping = replacing ? stopServer(switchToLocal: true) : null;
     final generation = _lifecycleGeneration;
     final requestedPort = preferredPort ?? _preferredRestartPort;
     _preferredRestartPort = null;
@@ -708,7 +708,9 @@ class MExtensionServerPlatform {
     return false;
   }
 
-  Future<void> stopServer() async {
+  /// Closing the app must leave a user-supplied proxy address in Settings.
+  /// Clear it only for an explicit switch back to a local installation.
+  Future<void> stopServer({bool switchToLocal = false}) async {
     _lifecycleGeneration++;
     _installerClient?.close();
     _preferredRestartPort = null;
@@ -732,9 +734,7 @@ class MExtensionServerPlatform {
         baseUrl == _desktopServerStartedThisSession &&
         _isLoopbackServer(baseUrl)) {
       try {
-        await http
-            .get(Uri.parse('$baseUrl/stop'))
-            .timeout(const Duration(seconds: 2));
+        await _probe(baseUrl, '/stop', const Duration(seconds: 2));
       } catch (_) {}
     }
     try {
@@ -744,7 +744,9 @@ class MExtensionServerPlatform {
       await MExtensionServer().stopServer();
     } catch (_) {}
     _desktopServerStartedThisSession = null;
-    _setBaseUrl(_unavailableBaseUrl);
+    if (!isDesktop || switchToLocal || _isLoopbackServer(_baseUrl)) {
+      _setBaseUrl(_unavailableBaseUrl);
+    }
   }
 
   Future<void> _stopEmbeddedIosBridge() async {
@@ -1048,9 +1050,7 @@ class MExtensionServerPlatform {
 
   Future<void> _stopDesktopServer(String baseUrl) async {
     try {
-      await http
-          .get(Uri.parse('$baseUrl/stop'))
-          .timeout(const Duration(seconds: 2));
+      await _probe(baseUrl, '/stop', const Duration(seconds: 2));
     } catch (_) {}
     try {
       await MExtensionServer().stopServer();
@@ -1058,10 +1058,9 @@ class MExtensionServerPlatform {
     if (Platform.isWindows) {
       await _stopWindowsProcess();
     }
-    for (var attempt = 0; attempt < 20; attempt++) {
-      if (!await _checkHealth(baseUrl)) return;
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    }
+    await waitForExtensionServerShutdown(
+      isRunning: () => _checkHealth(baseUrl),
+    );
   }
 
   void _log(String message, {LogLevel level = LogLevel.info}) {

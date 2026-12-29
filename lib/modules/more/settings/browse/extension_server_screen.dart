@@ -469,8 +469,9 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
       final running = await server.check();
       if (mounted) setState(() => _runtimeRunning = running);
     } catch (error) {
-      if (mounted)
+      if (mounted) {
         botToast('${l10nLocalizations(context)!.server_error} $error');
+      }
     } finally {
       if (mounted) setState(() => _runtimeBusy = false);
     }
@@ -775,7 +776,7 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
   }
 
   Future<void> _restartServerAndRefresh() async {
-    await MExtensionServerPlatform(ref).stopServer();
+    await MExtensionServerPlatform(ref).stopServer(switchToLocal: true);
     await _startServerAndRefresh();
   }
 

@@ -8,6 +8,29 @@ void main() {
       'INFO controller - mextensionserver server started on port 4123';
   const deadline = Duration(seconds: 1);
 
+  test('a half-closed old JVM cannot extend the shutdown deadline', () async {
+    final blocked = Completer<bool>();
+    var calls = 0;
+    await waitForExtensionServerShutdown(
+      isRunning: () {
+        calls++;
+        return blocked.future;
+      },
+      deadline: const Duration(milliseconds: 30),
+    ).timeout(deadline);
+    expect(calls, 1);
+    blocked.complete(true);
+  });
+
+  test('a stopped listener ends polling immediately', () async {
+    var calls = 0;
+    await waitForExtensionServerShutdown(
+      isRunning: () async => ++calls < 2,
+      interval: Duration.zero,
+    );
+    expect(calls, 2);
+  });
+
   test(
     'a listening message wakes a stuck pre-bind connection and rechecks HTTP',
     () async {

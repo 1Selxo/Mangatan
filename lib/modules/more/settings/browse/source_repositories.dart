@@ -53,6 +53,14 @@ final repoSourceCountsProvider =
       });
     });
 
+bool _isWebAddress(String? value) {
+  final uri = Uri.tryParse(value?.trim() ?? '');
+  return uri != null &&
+      uri.hasAuthority &&
+      (uri.scheme == 'https' || uri.scheme == 'http') &&
+      uri.host.isNotEmpty;
+}
+
 class SourceRepositories extends ConsumerStatefulWidget {
   final ItemType itemType;
   const SourceRepositories({required this.itemType, super.key});
@@ -62,13 +70,11 @@ class SourceRepositories extends ConsumerStatefulWidget {
 }
 
 class _SourceRepositoriesState extends ConsumerState<SourceRepositories> {
-  List<Repo> _entries = [];
-  String urlInput = "";
   bool isRefreshing = false;
 
-  Future<void> _launchInBrowser(Uri url) async {
-    if (!await ExternalBrowser.open(url.toString())) {
-      throw 'Could not launch $url';
+  Future<void> _launchInBrowser(String url) async {
+    if (!await ExternalBrowser.open(url.trim()) && mounted) {
+      botToast(context.l10n.update_browser_failed);
     }
   }
 
@@ -89,45 +95,24 @@ class _SourceRepositoriesState extends ConsumerState<SourceRepositories> {
   }
 
   Future<void> _refresh() async {
+    if (isRefreshing) return;
     setState(() => isRefreshing = true);
-    final sources = fetchItemSourcesListProvider(
-      id: null,
-      reFresh: true,
-      itemType: widget.itemType,
-    );
-    ref.invalidate(sources);
-    await ref.read(sources.future);
-    if (mounted) setState(() => isRefreshing = false);
-  }
-
-  /// Why [input] cannot be added, or null when it can. Index files and base
-  /// URLs are both accepted: [getRepoInfos] probes the usual index names.
-  String? _repoUrlError(String input, AppLocalizations l10n) {
-    final text = input.trim();
-    if (text.isEmpty) return l10n.url_cannot_be_empty;
-    final uri = Uri.tryParse(text);
-    if (uri == null ||
-        !uri.isAbsolute ||
-        (uri.scheme != 'http' && uri.scheme != 'https')) {
-      return l10n.invalid_url_format;
+    try {
+      await ref.refresh(
+        fetchItemSourcesListProvider(
+          reFresh: true,
+          itemType: widget.itemType,
+        ).future,
+      );
+    } catch (error, stack) {
+      if (mounted) {
+        toastError(error, stack: stack, source: 'repository refresh');
+      } else {
+        recordError(error, stack: stack, source: 'repository refresh');
+      }
+    } finally {
+      if (mounted) setState(() => isRefreshing = false);
     }
-    final alreadyExists = _entries.any(
-      (repo) => _sameRepoUrl(repo.jsonUrl, text),
-    );
-    return alreadyExists ? l10n.repo_already_exists : null;
-  }
-
-  /// Repository URLs match ignoring case, surrounding spaces and one trailing
-  /// slash.
-  static bool _sameRepoUrl(String? a, String? b) {
-    String? normalize(String? url) {
-      final clean = url?.trim().toLowerCase();
-      if (clean == null || clean.isEmpty) return null;
-      return clean.endsWith('/') ? clean.substring(0, clean.length - 1) : clean;
-    }
-
-    final first = normalize(a);
-    return first != null && first == normalize(b);
   }
 
   @override
@@ -136,7 +121,6 @@ class _SourceRepositoriesState extends ConsumerState<SourceRepositories> {
     final repositories = ref.watch(
       extensionsRepoStateProvider(widget.itemType),
     );
-    _entries = repositories;
     final sourceCounts =
         ref.watch(repoSourceCountsProvider(widget.itemType)).asData?.value ??
         const {};
@@ -209,12 +193,11 @@ class _SourceRepositoriesState extends ConsumerState<SourceRepositories> {
                         tooltip: MaterialLocalizations.of(context)
                             .moreButtonTooltip,
                         items: [
-                          if (repo.website != null)
+                          if (_isWebAddress(repo.website))
                             ShioriMenuItem(
                               label: l10n.open_in_browser,
                               icon: Symbols.open_in_new_rounded,
-                              onSelected: () =>
-                                  _launchInBrowser(Uri.parse(repo.website!)),
+                              onSelected: () => _launchInBrowser(repo.website!),
                             ),
                           if (repo.jsonUrl != null)
                             ShioriMenuItem(
@@ -279,7 +262,7 @@ class _SourceRepositoriesState extends ConsumerState<SourceRepositories> {
       confirmLabel: l10n.remove,
       destructive: true,
     );
-    if (!confirmed) return;
+    if (!confirmed || !mounted) return;
     final repos = ref
         .read(extensionsRepoStateProvider(widget.itemType))
         .where((r) => r != removedRepo)
@@ -290,152 +273,164 @@ class _SourceRepositoriesState extends ConsumerState<SourceRepositories> {
     await _removeOrphanSources(removedRepo);
   }
 
-  Future<void> _showAddRepoDialog(BuildContext context) async {
-    bool isLoading = false;
-    final controller = TextEditingController();
-    final presets = _repositoryPresets[widget.itemType]!;
-    await showDialog(
+  Future<void> _showAddRepoDialog(BuildContext context) {
+    final itemType = widget.itemType;
+    return showDialog<void>(
       context: context,
-      builder: (context) {
-        return SizedBox(
-          child: StatefulBuilder(
-            builder: (context, setState) {
-              final l10n = context.l10n;
-              return ShioriDialog(
-                title: l10n.add_extensions_repo,
-                content: TextFormField(
-                  controller: controller,
-                  // On Android TV, don't autofocus: it instantly pops the
-                  // full-screen leanback keyboard over the dialog before the
-                  // user can even see the Cancel/Add buttons. Let them navigate
-                  // to the field and open the keyboard with select instead.
-                  // Phones keep autofocus for the usual ready-to-type flow.
-                  autofocus: !isTv,
-                  keyboardType: TextInputType.url,
-                  onChanged: (value) => setState(() {}),
-                  validator: (value) => _repoUrlError(value ?? '', l10n),
-                  autovalidateMode: AutovalidateMode.onUserInteraction,
-                  decoration: InputDecoration(
-                    suffixIcon: PopupMenuButton<String>(
-                      tooltip: l10n.add_extensions_repo,
-                      icon: const Icon(Symbols.arrow_drop_down_rounded),
-                      itemBuilder: (_) => [
-                        for (final entry in presets.entries)
-                          PopupMenuItem(
-                            value: entry.value,
-                            enabled: !_entries.any(
-                              (r) => _sameRepoUrl(r.jsonUrl, entry.value),
-                            ),
-                            child: Text(entry.key),
-                          ),
-                      ],
-                      onSelected: (url) =>
-                          setState(() => controller.text = url),
-                    ),
-                    labelText: l10n.url,
-                    hintText: l10n.url_must_end_with_dot_json_or_dot_pb,
-                  ),
-                ),
-                actions: [
-                  ShioriButton.quiet(
-                    label: l10n.cancel,
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                  StatefulBuilder(
-                    builder: (context, setState) {
-                      final text = controller.text.trim();
-                      final clean = text.toLowerCase();
-                      final isValid = _repoUrlError(text, l10n) == null;
-                      if (isLoading) {
-                        return const Padding(
-                          padding: EdgeInsets.all(ShioriSpace.s8),
-                          child: ShioriLoading.inline(),
-                        );
-                      }
-                      return ShioriButton(
-                        label: l10n.add,
-                        onPressed: !isValid
-                            ? null
-                            : () async {
-                                setState(() => isLoading = true);
-                                try {
-                                  final repoNotifier = ref.read(
-                                    extensionsRepoStateProvider(widget.itemType)
-                                        .notifier,
-                                  );
-                                  final currentRepos = ref.read(
-                                    extensionsRepoStateProvider(
-                                      widget.itemType,
-                                    ),
-                                  );
-                                  final repo = await ref.read(
-                                    getRepoInfosProvider(jsonUrl: text).future,
-                                  );
-                                  if (repo == null) {
-                                    if (context.mounted) {
-                                      setState(() => isLoading = false);
-                                    }
-                                    botToast(l10n.unsupported_repo);
-                                    return;
-                                  }
-                                  final repoUrl = repo.jsonUrl
-                                      ?.trim()
-                                      .toLowerCase();
-                                  final isDuplicate = currentRepos.any((r) {
-                                    final rUrl = r.jsonUrl
-                                        ?.trim()
-                                        .toLowerCase();
-                                    return (rUrl != null &&
-                                            (rUrl == repoUrl ||
-                                                rUrl == clean ||
-                                                rUrl == '$clean/' ||
-                                                '$rUrl/' == clean ||
-                                                (repoUrl != null &&
-                                                    (rUrl == '$repoUrl/' ||
-                                                        '$rUrl/' ==
-                                                            repoUrl)))) ||
-                                        r == repo;
-                                  });
-                                  if (isDuplicate) {
-                                    setState(() => isLoading = false);
-                                    botToast(l10n.repo_already_exists);
-                                    return;
-                                  }
-                                  final preset = presets.entries
-                                      .where((e) => _sameRepoUrl(e.value, text))
-                                      .firstOrNull;
-                                  if (preset != null) repo.name = preset.key;
-                                  await repoNotifier.set([
-                                    ...currentRepos,
-                                    repo,
-                                  ]);
-                                  botToast(l10n.repo_added);
-                                } catch (e, s) {
-                                  if (context.mounted) {
-                                    setState(() => isLoading = false);
-                                  }
-                                  toastError(
-                                    e,
-                                    stack: s,
-                                    source: 'sourceRepositories',
-                                  );
-                                  return;
-                                }
-
-                                if (context.mounted) {
-                                  Navigator.pop(context);
-                                }
-                              },
-                      );
-                    },
-                  ),
-                ],
-              );
-            },
-          ),
-        );
-      },
+      builder: (_) => _AddRepositoryDialog(itemType: itemType),
     );
-    controller.dispose();
+  }
+}
+
+class _AddRepositoryDialog extends ConsumerStatefulWidget {
+  const _AddRepositoryDialog({required this.itemType});
+
+  final ItemType itemType;
+
+  @override
+  ConsumerState<_AddRepositoryDialog> createState() =>
+      _AddRepositoryDialogState();
+}
+
+class _AddRepositoryDialogState extends ConsumerState<_AddRepositoryDialog> {
+  final _controller = TextEditingController();
+  bool _loading = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  /// Why [input] cannot be added, or null when it can. Index files and base
+  /// URLs are both accepted: [getRepoInfos] probes the usual index names.
+  String? _repoUrlError(
+    String input,
+    AppLocalizations l10n,
+    List<Repo> entries,
+  ) {
+    final text = input.trim();
+    if (text.isEmpty) return l10n.url_cannot_be_empty;
+    if (!_isWebAddress(text)) {
+      return l10n.invalid_url_format;
+    }
+    final alreadyExists = entries.any(
+      (repo) => _sameRepoUrl(repo.jsonUrl, text),
+    );
+    return alreadyExists ? l10n.repo_already_exists : null;
+  }
+
+  /// Repository URLs match ignoring case, surrounding spaces and one trailing
+  /// slash.
+  static bool _sameRepoUrl(String? a, String? b) {
+    String? normalize(String? url) {
+      final clean = url?.trim().toLowerCase();
+      if (clean == null || clean.isEmpty) return null;
+      return clean.endsWith('/') ? clean.substring(0, clean.length - 1) : clean;
+    }
+
+    final first = normalize(a);
+    return first != null && first == normalize(b);
+  }
+
+  // A dismissed dialog can remain mounted throughout its exit animation.
+  bool get _active => mounted && ModalRoute.of(context)?.isCurrent == true;
+
+  Future<void> _add(String text) async {
+    if (_loading) return;
+    setState(() => _loading = true);
+    final l10n = context.l10n;
+    try {
+      final repo = await ref.read(getRepoInfosProvider(jsonUrl: text).future);
+      if (!_active) return;
+      if (repo == null) {
+        botToast(l10n.unsupported_repo);
+        return;
+      }
+      // Another subscription or visibility change can complete while the
+      // index is being fetched. Merge into the latest list.
+      final provider = extensionsRepoStateProvider(widget.itemType);
+      final current = ref.read(provider);
+      if (current.any(
+        (r) =>
+            r == repo ||
+            _sameRepoUrl(r.jsonUrl, text) ||
+            _sameRepoUrl(r.jsonUrl, repo.jsonUrl),
+      )) {
+        botToast(l10n.repo_already_exists);
+        return;
+      }
+      final preset = _repositoryPresets[widget.itemType]!.entries
+          .where((e) => _sameRepoUrl(e.value, text))
+          .firstOrNull;
+      if (preset != null) repo.name = preset.key;
+      await ref.read(provider.notifier).set([...current, repo]);
+      if (!mounted || !_active) return;
+      botToast(l10n.repo_added);
+      Navigator.of(context).pop();
+    } catch (error, stack) {
+      if (_active) {
+        toastError(error, stack: stack, source: 'sourceRepositories');
+      }
+    } finally {
+      if (_active) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final entries = ref.watch(extensionsRepoStateProvider(widget.itemType));
+    final text = _controller.text.trim();
+    final valid = _repoUrlError(text, l10n, entries) == null;
+    final presets = _repositoryPresets[widget.itemType]!;
+    return ShioriDialog(
+      title: l10n.add_extensions_repo,
+      content: TextFormField(
+        controller: _controller,
+        enabled: !_loading,
+        // Leave the buttons reachable on TV without opening the keyboard.
+        autofocus: !isTv,
+        keyboardType: TextInputType.url,
+        onChanged: (_) => setState(() {}),
+        validator: (value) => _repoUrlError(value ?? '', l10n, entries),
+        autovalidateMode: AutovalidateMode.onUserInteraction,
+        decoration: InputDecoration(
+          suffixIcon: PopupMenuButton<String>(
+            tooltip: l10n.add_extensions_repo,
+            icon: const Icon(Symbols.arrow_drop_down_rounded),
+            itemBuilder: (_) => [
+              for (final entry in presets.entries)
+                PopupMenuItem(
+                  value: entry.value,
+                  enabled: !entries.any(
+                    (r) => _sameRepoUrl(r.jsonUrl, entry.value),
+                  ),
+                  child: Text(entry.key),
+                ),
+            ],
+            onSelected: (url) => setState(() => _controller.text = url),
+          ),
+          labelText: l10n.url,
+          hintText: l10n.url_must_end_with_dot_json_or_dot_pb,
+        ),
+      ),
+      actions: [
+        ShioriButton.quiet(
+          label: l10n.cancel,
+          onPressed: () => Navigator.pop(context),
+        ),
+        if (_loading)
+          const Padding(
+            padding: EdgeInsets.all(ShioriSpace.s8),
+            child: ShioriLoading.inline(),
+          )
+        else
+          ShioriButton(
+            label: l10n.add,
+            onPressed: valid ? () => _add(text) : null,
+          ),
+      ],
+    );
   }
 }

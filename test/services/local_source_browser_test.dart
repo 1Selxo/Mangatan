@@ -2,6 +2,21 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mangayomi/services/local_source_browser.dart';
 
 void main() {
+  test('equal titles retain stable identities across search pages', () {
+    LocalSourceEntry result(int page) =>
+        buildLocalSourcePage(
+              ['同名', '', 'Other', null, ' 同名 '],
+              ids: [45, 23, 3, 7, 11],
+              query: '同',
+              page: page,
+              pageSize: 1,
+            ).list.single
+            as LocalSourceEntry;
+    expect(result(1).mangaId, 11);
+    expect(result(2).mangaId, 45);
+    expect(result(1).name, '同名');
+  });
+
   test('keeps a number-prefixed Japanese title in local browse results', () {
     final entries = <String>[
       for (var i = 0; i < 55; i++) '作品${i.toString().padLeft(3, '0')}',

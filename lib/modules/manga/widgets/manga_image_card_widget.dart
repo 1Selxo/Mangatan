@@ -14,6 +14,8 @@ import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/repositories/settings_repository.dart';
 import 'package:mangayomi/utils/cached_network.dart';
 import 'package:mangayomi/services/kakuyomu_cover.dart';
+import 'package:mangayomi/services/local_source_browser.dart';
+import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/router/router.dart';
 import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 import 'package:mangayomi/utils/constant.dart';
@@ -32,7 +34,12 @@ import 'package:mangayomi/repositories/db_write_queue.dart';
   Duration? maxAge,
 }) {
   final bytes = saved?.customCoverImage;
-  if (bytes != null) return (MemoryImage(bytes as Uint8List), false);
+  if (bytes != null && bytes.isNotEmpty) {
+    return (
+      MemoryImage(bytes is Uint8List ? bytes : Uint8List.fromList(bytes)),
+      false,
+    );
+  }
 
   String? cover =
       [saved?.customCoverFromTracker, saved?.imageUrl, result?.imageUrl]
@@ -155,7 +162,7 @@ class MangaImageCardWidget extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final hasData = libraryManga != null;
+    final favorite = libraryManga?.favorite == true;
     final (image, preview) = _browseCover(
       ref,
       source,
@@ -181,10 +188,8 @@ class MangaImageCardWidget extends ConsumerWidget {
       onLongPress: () => _toMangaRdD(ref, context, true),
       onSecondaryTap: () => _toMangaRdD(ref, context, true),
       children: [
-        Container(
-          color: hasData && libraryManga!.favorite! ? inLibraryVeil : null,
-        ),
-        if (hasData && libraryManga!.favorite!)
+        Container(color: favorite ? inLibraryVeil : null),
+        if (favorite)
           const PositionedDirectional(
             top: ShioriSpace.s4,
             start: ShioriSpace.s4,
@@ -229,7 +234,7 @@ class MangaImageCardListTileWidget extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final hasData = libraryManga != null;
+    final favorite = libraryManga?.favorite == true;
     final (image, preview) = _browseCover(
       ref,
       source,
@@ -300,9 +305,7 @@ class MangaImageCardListTileWidget extends ConsumerWidget {
                     Container(
                       height: 55,
                       width: 40,
-                      color: hasData && libraryManga!.favorite!
-                          ? inLibraryVeil
-                          : null,
+                      color: favorite ? inLibraryVeil : null,
                     ),
                   ],
                 ),
@@ -317,7 +320,7 @@ class MangaImageCardListTileWidget extends ConsumerWidget {
                   ),
                 ),
               ),
-              if (hasData && libraryManga!.favorite!)
+              if (favorite)
                 const Padding(
                   padding: EdgeInsets.all(ShioriSpace.s8),
                   child: InLibraryBadge(),
@@ -344,6 +347,7 @@ Future<void> pushToMangaReaderDetail({
   bool addToFavourite = false,
 }) async {
   int? mangaId;
+  Manga? local;
   if (archiveId != null) {
     mangaId = archiveId;
   } else if (mangaM?.id != null) {
@@ -351,9 +355,20 @@ Future<void> pushToMangaReaderDetail({
     // open another row with the same name, such as a different series' season
     // that is also called "Season 1" on the same source.
     mangaId = (await mangaRepository.findByIdAsync(mangaM!.id!))?.id;
-  } else if (source == "local") {
-    mangaId = (await mangaRepository.findLocalArchiveByName(getManga?.name))
-        ?.id;
+  } else if (source == "local" && lang.isEmpty && getManga != null) {
+    local = await resolveLocalSourceEntry(
+      isar,
+      getManga,
+      itemType ?? ItemType.manga,
+    );
+    if (local == null) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(context.l10n.files_missing)));
+      }
+      return;
+    }
+    mangaId = local.id;
   }
 
   if (mangaId == null) {
@@ -377,8 +392,11 @@ Future<void> pushToMangaReaderDetail({
     mangaId = await resolveBrowsedMangaId(manga, lang, sourceId);
   }
 
-  final mang = await mangaRepository.findByIdAsync(mangaId);
-  if (mang!.sourceId == null && !(mang.isLocalArchive ?? false)) {
+  final mang = local ?? await mangaRepository.findByIdAsync(mangaId);
+  if (mang == null) return;
+  if (local == null &&
+      mang.sourceId == null &&
+      !(mang.isLocalArchive ?? false)) {
     await mangaRepository.save(mang..sourceId = sourceId);
   }
   final settings = await settingsRepository.currentAsync;
@@ -417,11 +435,13 @@ Future<void> pushToMangaReaderDetail({
       }
     }
   } else {
-    final getManga = await isar.mangas.get(mangaId);
+    final id = mangaId;
     await dbWriteQueue.run(
       () => isar.writeTxn(() async {
+        final getManga = await isar.mangas.get(id);
+        if (getManga == null) return;
         await isar.mangas.put(
-          getManga!..updateFavorite(!(getManga.favorite ?? false)),
+          getManga..updateFavorite(!(getManga.favorite ?? false)),
         );
       }),
     );
@@ -441,6 +461,7 @@ Future<int> resolveBrowsedMangaId(
   // save the same title a second time.
   QueryBuilder<Manga, Manga, QAfterFilterCondition> sameEntry() => isar.mangas
       .filter()
+      .itemTypeEqualTo(manga.itemType)
       .langEqualTo(lang)
       .titleMatchesSourceIdentity(manga.sourceTitle ?? manga.name)
       .group(

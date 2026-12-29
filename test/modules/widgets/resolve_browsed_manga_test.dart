@@ -2,10 +2,13 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:isar_community/isar.dart';
+import 'package:mangayomi/eval/model/m_pages.dart';
 import 'package:mangayomi/main.dart';
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/modules/manga/widgets/manga_image_card_widget.dart';
+import 'package:mangayomi/repositories/manga_repository.dart';
+import 'package:mangayomi/services/local_source_browser.dart';
 
 void main() {
   late Directory dir;
@@ -49,6 +52,133 @@ void main() {
     status: Status.unknown,
     description: '',
     itemType: ItemType.anime,
+  );
+
+  test(
+    'local browse opens the selected EPUB even when titles collide',
+    () async {
+      Manga local(String folder, ItemType type) =>
+          browsed('local', null, name: '同名', link: '/books/$folder')
+            ..lang = ''
+            ..itemType = type
+            ..isLocalArchive = true;
+      final comic = local('comic', ItemType.manga);
+      final first = local('one', ItemType.novel);
+      final second = local('two', ItemType.novel)
+        ..favorite = true
+        ..dateAdded = 42;
+      final other = local('three', ItemType.novel)..name = '  A  ';
+      final legacy = browsed(
+        'legacy',
+        null,
+        name: '旧名',
+        link: r'D:\Mangayomi\local\book',
+      )..itemType = ItemType.novel;
+      final remote = browsed('remote', 11, name: '同名')
+        ..itemType = ItemType.novel;
+      await isar.writeTxn(
+        () => isar.mangas.putAll([comic, first, second, other, legacy, remote]),
+      );
+      final popular = await loadLocalSourcePage(
+        isar,
+        itemType: ItemType.novel,
+        page: 1,
+      );
+      expect(popular.list.map((item) => item.name), ['A', '同名', '同名', '旧名']);
+      expect(
+        popular.list.cast<LocalSourceEntry>().map((item) => item.mangaId),
+        [other.id, first.id, second.id, legacy.id],
+      );
+      final latest = await loadLocalSourcePage(
+        isar,
+        latest: true,
+        itemType: ItemType.novel,
+        page: 1,
+      );
+      expect(latest.hasNextPage, isFalse);
+      expect(latest.list.cast<LocalSourceEntry>().map((item) => item.mangaId), [
+        second.id,
+        legacy.id,
+        other.id,
+        first.id,
+      ]);
+      final matches = await loadLocalSourcePage(
+        isar,
+        itemType: ItemType.novel,
+        page: 1,
+        query: '同名',
+      );
+      expect(matches.list, hasLength(2));
+      final picked = matches.list.last;
+      final stored = await resolveLocalSourceEntry(
+        isar,
+        picked,
+        ItemType.novel,
+      );
+      expect(stored?.link, '/books/two');
+      expect(stored?.favorite, isTrue);
+      expect(
+        await resolveLocalSourceEntry(isar, picked, ItemType.manga),
+        isNull,
+      );
+      final watched = await mangaRepository
+          .watchBySourceAndLang('local', '', ItemType.novel)
+          .first;
+      expect(
+        watched.map((row) => row.id),
+        unorderedEquals([first.id, second.id, other.id, legacy.id]),
+      );
+      await isar.writeTxn(() => isar.mangas.delete(second.id!));
+      expect(
+        await resolveLocalSourceEntry(isar, picked, ItemType.novel),
+        isNull,
+      );
+      expect(await isar.mangas.count(), 5);
+    },
+  );
+
+  test(
+    'local latest pagination terminates after the last stored row',
+    () async {
+      final rows = List.generate(
+        localSourcePageSize + 1,
+        (i) =>
+            browsed('local', null, name: '同名', link: '/books/$i')
+              ..dateAdded = 1,
+      );
+      await isar.writeTxn(() => isar.mangas.putAll(rows));
+      Future<MPages> load(int page) => loadLocalSourcePage(
+        isar,
+        latest: true,
+        itemType: ItemType.anime,
+        page: page,
+      );
+      final first = await load(1);
+      final last = await load(2);
+      expect(first.hasNextPage, isTrue);
+      expect(last.hasNextPage, isFalse);
+      expect(last.list, hasLength(1));
+      expect(
+        [
+          ...first.list,
+          ...last.list,
+        ].cast<LocalSourceEntry>().map((e) => e.mangaId),
+        rows.reversed.map((e) => e.id),
+      );
+    },
+  );
+
+  test(
+    'a matching source, link and title can belong to different media',
+    () async {
+      final anime = await resolveBrowsedMangaId(browsed('Source', 7), 'all', 7);
+      final novel = await resolveBrowsedMangaId(
+        browsed('Source', 7)..itemType = ItemType.novel,
+        'all',
+        7,
+      );
+      expect(novel, isNot(anime));
+    },
   );
 
   test('a renamed source reuses the stored entry', () async {

@@ -26,12 +26,27 @@ class MangaRepository {
 
   Future<Manga?> findByIdAsync(int id) => isar.mangas.get(id);
 
-  Future<Manga?> findLocalArchiveByName(String? name) => isar.mangas
+  /// The local catalogue includes older rows imported before the local
+  /// source was consistently recorded. Use the same scope for cards and
+  /// their associated cover/favourite updates.
+  static QueryBuilder<Manga, Manga, QAfterFilterCondition> localSourceQuery(
+    Isar database,
+    ItemType itemType,
+  ) => database.mangas
       .filter()
-      .isLocalArchiveEqualTo(true)
-      .sourceEqualTo("local")
-      .nameEqualTo(name)
-      .findFirst();
+      .itemTypeEqualTo(itemType)
+      .group(
+        (q) => q
+            .sourceEqualTo('local')
+            .or()
+            .linkContains('Mangatan/local')
+            .or()
+            .linkContains('Mangatan\\local')
+            .or()
+            .linkContains('Mangayomi/local')
+            .or()
+            .linkContains('Mangayomi\\local'),
+      );
 
   /// Other favorited entries with this exact name under this item type,
   /// regardless of source. Used to warn before adding a manga that's already
@@ -281,12 +296,20 @@ class MangaRepository {
       .sourceEqualTo(source)
       .watch(fireImmediately: true);
 
-  Stream<List<Manga>> watchBySourceAndLang(String? source, String? lang) => isar
-      .mangas
-      .filter()
-      .sourceEqualTo(source)
-      .langEqualTo(lang)
-      .watch(fireImmediately: true);
+  Stream<List<Manga>> watchBySourceAndLang(
+    String? source,
+    String? lang,
+    ItemType itemType,
+  ) {
+    final rows = source == 'local' && lang == ''
+        ? localSourceQuery(isar, itemType)
+        : isar.mangas
+              .filter()
+              .itemTypeEqualTo(itemType)
+              .sourceEqualTo(source)
+              .langEqualTo(lang);
+    return rows.watch(fireImmediately: true);
+  }
 
   Stream<List<Manga>> watchFavoritesByItemTypeAndName(
     ItemType itemType,

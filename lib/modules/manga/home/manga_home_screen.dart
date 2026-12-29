@@ -22,6 +22,7 @@ import 'package:mangayomi/services/mihon_filter_list.dart';
 import 'package:mangayomi/services/get_latest_updates.dart';
 import 'package:mangayomi/services/get_popular.dart';
 import 'package:mangayomi/services/get_source_baseurl.dart';
+import 'package:mangayomi/services/local_source_browser.dart';
 import 'package:mangayomi/modules/manga/home/providers/saved_searches_provider.dart';
 import 'package:mangayomi/services/search.dart';
 import 'package:mangayomi/services/supports_latest.dart';
@@ -81,7 +82,11 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
   bool _isInitialPageScheduled = false;
   int _paginationGeneration = 0;
   late StreamSubscription<List<Manga>> _mangaStreamSub;
-  Map<String, Manga> _libraryIndex = {};
+  Map<Object, Manga> _libraryIndex = {};
+
+  Manga? _savedEntry(MManga entry) =>
+      _libraryIndex[entry is LocalSourceEntry ? entry.mangaId : entry.name];
+
   List<TypeMangaSelector> _types(BuildContext context) {
     final l10n = l10nLocalizations(context)!;
     return [
@@ -218,20 +223,21 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
     unawaited(_refreshFiltersOnOpen());
     _scrollController.addListener(_onScroll);
     _mangaStreamSub = mangaRepository
-        .watchBySourceAndLang(source.name, source.lang)
+        .watchBySourceAndLang(source.name, source.lang, source.itemType)
         .listen((mangas) {
           if (mounted) {
             setState(() {
               _libraryIndex = {};
               for (final m in mangas.where(
-                (e) => e.sourceId == null || e.sourceId == source.id,
+                (e) => isLocal || e.sourceId == null || e.sourceId == source.id,
               )) {
-                if (m.name == null) continue;
-                final existing = _libraryIndex[m.name!];
+                final key = isLocal ? m.id : m.name;
+                if (key == null) continue;
+                final existing = _libraryIndex[key];
                 // Prefer the record with the lower id (first inserted = real entry).
                 // Guards against pre-existing duplicate records in the DB.
                 if (existing == null || m.id! < existing.id!) {
-                  _libraryIndex[m.name!] = m;
+                  _libraryIndex[key] = m;
                 }
               }
             });
@@ -881,7 +887,8 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
                       gridSize: ref.watch(
                         libraryGridSizeStateProvider(itemType: source.itemType),
                       ),
-                      titleBelowCover: displayType == DisplayType.comfortableGrid,
+                      titleBelowCover:
+                          displayType == DisplayType.comfortableGrid,
                     ),
                   ))
           : _getManga!.when(
@@ -958,10 +965,9 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
                                     itemType: source.itemType,
                                     manga: _pagination.items[index],
                                     source: source,
-                                    libraryManga:
-                                        _libraryIndex[_pagination
-                                            .items[index]
-                                            .name],
+                                    libraryManga: _savedEntry(
+                                      _pagination.items[index],
+                                    ),
                                   );
                                 },
                               )
@@ -989,10 +995,9 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
                                         manga: _pagination.items[index],
                                         source: source,
                                         isComfortableGrid: isComfortableGrid,
-                                        libraryManga:
-                                            _libraryIndex[_pagination
-                                                .items[index]
-                                                .name],
+                                        libraryManga: _savedEntry(
+                                          _pagination.items[index],
+                                        ),
                                       );
                                     },
                                   );

@@ -17,8 +17,9 @@ Future<MPages?> search(
   required List<dynamic> filterList,
 }) => PerfMetrics.trace(PerfFlow.browseSource, label: 'search', () async {
   if (source.name == "local" && source.lang == "") {
-    return buildLocalSourcePage(
-      await loadLocalSourceNames(isar, itemType: source.itemType),
+    return loadLocalSourcePage(
+      isar,
+      itemType: source.itemType,
       page: page,
       query: query,
     );

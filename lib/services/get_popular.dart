@@ -15,10 +15,7 @@ Future<MPages?> getPopular(
   required int page,
 }) => PerfMetrics.trace(PerfFlow.browseSource, label: 'popular', () async {
   if (source.name == "local" && source.lang == "") {
-    return buildLocalSourcePage(
-      await loadLocalSourceNames(isar, itemType: source.itemType),
-      page: page,
-    );
+    return loadLocalSourcePage(isar, itemType: source.itemType, page: page);
   }
 
   return fetchExtensionPage(

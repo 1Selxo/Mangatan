@@ -1,5 +1,4 @@
 import 'dart:io'; // For I/O-operations
-import 'dart:typed_data';
 
 import 'package:isar_community/isar.dart'; // Isar database package for local storage
 import 'package:mangayomi/main.dart'; // Exposes the global `isar` instance
@@ -14,8 +13,6 @@ import 'package:path/path.dart' as p; // For manipulating file system paths
 import 'package:bot_toast/bot_toast.dart'; // For Exceptions
 import 'package:mangayomi/models/manga.dart'; // Has Manga model and ItemType enum
 import 'package:mangayomi/models/chapter.dart'; // Has Chapter model with archivePath
-// Provides storage directory selection
-import 'package:mangayomi/repositories/chapter_repository.dart';
 import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:flutter/foundation.dart';
 import 'package:mangayomi/repositories/settings_repository.dart';
@@ -43,19 +40,30 @@ List<EpubBookProgress> scannedNovelProgressCandidates(
     .where((progress) => progress.mangaId == parentId)
     .toList(growable: false);
 
+final _windowsDrive = RegExp(r'^[a-zA-Z]:[\\/]');
+
+bool _isWindowsPath(String path) =>
+    _windowsDrive.hasMatch(path) || path.startsWith(r'\\');
+
 /// Produces a stable identity for a local filesystem path.
 ///
 /// Windows paths are case-insensitive and may arrive with either separator.
 /// Keeping the drive/root in the key is important: a custom folder on `D:`
 /// must never alias a title with the same relative path on `C:`.
 String localLibraryPathKey(String path) {
-  final isWindowsPath =
-      RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(path) || path.startsWith(r'\\');
-  final context = p.Context(
-    style: isWindowsPath ? p.Style.windows : p.Style.posix,
-  );
-  final normalized = context.normalize(path);
-  return isWindowsPath ? normalized.toLowerCase() : normalized;
+  final windows = _isWindowsPath(path);
+  final normalized = (windows ? p.windows : p.posix).normalize(path);
+  return windows ? normalized.toLowerCase() : normalized;
+}
+
+/// A scanned title's link is its absolute directory, one level below the
+/// selected library. Two drives can contain a shelf with the same name.
+bool localTitleInFolder(String? link, String folder) {
+  if (link == null || link.isEmpty || folder.isEmpty) return false;
+  final paths = _isWindowsPath(folder) ? p.windows : p.posix;
+  final title = localLibraryPathKey(link);
+  return title != paths.dirname(title) &&
+      paths.dirname(title) == localLibraryPathKey(folder);
 }
 
 @riverpod
@@ -96,19 +104,51 @@ Future<void> scanLocalLibrary(Ref ref) async {
   try {
     // Get /local directory
     final localDir = await getLocalLibrary();
-    await _scanDirectory(ref, localDir);
     final customDirs = ref.read(localFoldersStateProvider);
-    for (final dir in customDirs) {
-      await _scanDirectory(ref, Directory(dir));
+    final roots = <String>{if (localDir != null) localDir.path, ...customDirs};
+    final seen = <String>{};
+    for (final root in roots) {
+      if (!seen.add(localLibraryPathKey(root))) continue;
+      try {
+        await scanLocalDirectory(Directory(root));
+      } on FileSystemException catch (error) {
+        // A disconnected drive should not suppress later libraries.
+        debugPrint('Cannot scan local library: ${error.message}');
+      }
     }
   } finally {
     keepAlive.close();
   }
 }
 
-Future<void> _scanDirectory(Ref ref, Directory? dir) async {
-  // Don't do anything if /local doesn't exist
-  if (dir == null || !await dir.exists()) return;
+final _activeScans = <String, Future<void>>{};
+
+/// Startup, a folder picker and a manual refresh can discover the same shelf
+/// before the first scan has assigned IDs. Share that work until it finishes.
+Future<void> scanLocalDirectory(Directory dir) {
+  final key = localLibraryPathKey(dir.absolute.path);
+  return _activeScans.putIfAbsent(
+    key,
+    () => _scanDirectory(dir).whenComplete(() {
+      _activeScans.remove(key);
+    }),
+  );
+}
+
+Future<bool> _containsPage(Directory dir) async {
+  final name = p.basename(dir.path);
+  if (name.startsWith('.') || name.toLowerCase().endsWith('_subtitles')) {
+    return false;
+  }
+  try {
+    return await dir.list().any((e) => e is File && _isImage(e.path));
+  } on FileSystemException {
+    return false;
+  }
+}
+
+Future<void> _scanDirectory(Directory dir) async {
+  if (!await dir.exists()) return;
 
   final dateNow = DateTime.now().millisecondsSinceEpoch;
 
@@ -128,51 +168,38 @@ Future<void> _scanDirectory(Ref ref, Directory? dir) async {
   // A restored or hand-edited row can lack its path; it cannot be matched to
   // a folder, and must not abort the whole scan.
   final mangaMap = {
-    for (var m in existingMangas)
-      if (m.link case final link?) localLibraryPathKey(link): m,
+    for (final manga in existingMangas)
+      if (localTitleInFolder(manga.link, dir.path))
+        localLibraryPathKey(manga.link!): manga,
   };
 
-  // Fetch all chapters for existing mangas
-  final existingMangaIds = existingMangas.map((m) => m.id);
-  final existingChapters = await chapterRepository.getAllByMangaIds(
-    existingMangaIds,
-  );
-
-  // Map where the key is manga ID and the value is a set of chapter paths.
-  final chaptersMap = <int, Set<String>>{};
-
-  // Add manga.Ids with all the corresponding relative! paths (Manga/Chapter)
-  for (var chap in existingChapters) {
-    final archivePath = chap.archivePath;
-    if (archivePath == null || chap.mangaId == null) continue;
-    final path = localLibraryPathKey(archivePath);
-    // For the given manga ID, add the path to its associated set.
-    // If there's no entry for the manga ID yet, create a new empty set.
-    chaptersMap.putIfAbsent(chap.mangaId!, () => <String>{}).add(path);
+  // A path projection avoids decoding chapter text, subtitles and progress for
+  // every chapter in every configured library on each startup.
+  final ids = mangaMap.values.map((m) => m.id).nonNulls.toList();
+  final existingPaths = <String>{};
+  if (ids.isNotEmpty) {
+    final paths = await isar.chapters
+        .where()
+        .anyOf(ids, (q, id) => q.mangaIdEqualToAnyIsRead(id))
+        .archivePathProperty()
+        .findAll();
+    existingPaths.addAll(paths.nonNulls.map(localLibraryPathKey));
   }
-
-  // Collect all chapter paths chaptersMap into a single set for easy lookup.
-  final existingPaths = chaptersMap.values.expand((s) => s).toSet();
-  List<Manga> processedMangas = <Manga>[];
-  final List<List<dynamic>> newChapters = [];
+  final mangaByFolder = <String, Manga>{};
+  final newMangas = <Manga>[];
+  final changedMangas = <Manga>{};
+  final newChapters = <({String path, bool imageFolder})>[];
+  List<EpubBookProgress>? cloudProgress;
+  const materializer = ChimahonNovelMaterializer();
   // A matching cloud placeholder must keep its exact source/link markers
   // until every EPUB in the folder has passed the full parser. Otherwise a
   // malformed file could turn remote cache into apparent local sync intent.
   final pendingCloudFolderByParentId = <int, String>{};
 
-  // If newMangas > 0, save all collected Mangas in library first to get a Manga ID
-  int newMangas = 0;
-
-  /// helper function to add chapters to newChapters list
-  void addNewChapters(List<FileSystemEntity> items, bool imageFolder) {
+  void addNewChapters(Iterable<FileSystemEntity> items, bool imageFolder) {
     for (final chapter in items) {
-      final pathKey = localLibraryPathKey(chapter.path).trim();
-      // Skip if the path is empty (invalid entry).
-      if (pathKey.isEmpty) continue;
-
-      if (!existingPaths.contains(pathKey)) {
-        newChapters.add([chapter.path, imageFolder]);
-        existingPaths.add(pathKey);
+      if (existingPaths.add(localLibraryPathKey(chapter.path))) {
+        newChapters.add((path: chapter.path, imageFolder: imageFolder));
       }
     }
   }
@@ -184,18 +211,19 @@ Future<void> _scanDirectory(Ref ref, Directory? dir) async {
     final folderPathKey = localLibraryPathKey(folder.path);
 
     // List all folders and files inside a Manga/Anime title
-    final children = await folder.list().toList();
-    // An empty folder is not a chapter (a stray "New folder", say).
+    late final List<FileSystemEntity> children;
+    try {
+      children = await folder.list().toList();
+    } on FileSystemException {
+      // Network shares and removable folders can disappear mid-scan.
+      continue;
+    }
     final subDirs = [
       for (final d in children.whereType<Directory>())
-        if (await d.list().any((e) => e is File)) d,
+        if (await _containsPage(d)) d,
     ];
     final files = children.whereType<File>().toList();
-
-    // Determine itemtype
-    final hasImagesFolders = subDirs
-        .where((e) => !e.path.endsWith("_subtitles"))
-        .isNotEmpty;
+    final hasImagesFolders = subDirs.isNotEmpty;
     final hasArchives = files.any((f) => _isArchive(f.path));
     final hasVideos = files.any((f) => _isVideo(f.path));
     final epubFiles = files.where((file) => _isEpub(file.path)).toList();
@@ -221,21 +249,33 @@ Future<void> _scanDirectory(Ref ref, Directory? dir) async {
       Manga? matchingCloudParent;
       if (itemType == ItemType.novel &&
           canAutoLinkScannedCloudNovel(epubFiles.length)) {
-        try {
-          final firstEpub = epubFiles.single;
-          final book = await parseEpubFromPath(
-            epubPath: firstEpub.path,
-            fullData: false,
-          );
-          matchingCloudParent = const ChimahonNovelMaterializer()
-              .matchingCloudParent(
-                mangas: isar.mangas.where().findAllSync(),
-                progresses: isar.epubBookProgress.where().findAllSync(),
-                title: book.name,
-                author: book.author,
-              );
-        } catch (_) {
-          // Validation during the content pass below reports malformed EPUBs.
+        cloudProgress ??= (await isar.epubBookProgress.where().findAll())
+            .where(materializer.isCloudOnlyProgress)
+            .toList();
+        // Most shelves have no cloud placeholders. Parse each book just once
+        // in the content pass in that case.
+        if (cloudProgress.isNotEmpty) {
+          try {
+            final book = await parseEpubFromPath(
+              epubPath: epubFiles.single.path,
+              fullData: false,
+            );
+            final progress = materializer.matchingCloudProgress(
+              progresses: cloudProgress,
+              title: book.name,
+              author: book.author,
+            );
+            if (progress != null &&
+                !pendingCloudFolderByParentId.containsKey(progress.mangaId)) {
+              final parent = await isar.mangas.get(progress.mangaId);
+              if (parent?.isLocalArchive == true &&
+                  parent?.itemType == ItemType.novel) {
+                matchingCloudParent = parent;
+              }
+            }
+          } catch (_) {
+            // Validation during the content pass below reports malformed EPUBs.
+          }
         }
       }
       if (matchingCloudParent != null) {
@@ -263,32 +303,30 @@ Future<void> _scanDirectory(Ref ref, Directory? dir) async {
           lastUpdate: dateNow,
           sourceId: null,
         );
-        newMangas++;
+        newMangas.add(manga);
       }
     }
 
+    var metadataChanged = false;
     // Older scans blanked the name of a series whose metadata file had no
     // "name"; a nameless series is hidden from Browse → Local.
     if ((manga.name ?? '').trim().isEmpty) {
       manga.updateSourceTitle(title);
-      manga.lastUpdate = dateNow;
+      metadataChanged = true;
     }
 
     // Detect a single image in item's root and use it as custom cover
     final imageFiles = files.where((f) => _isImage(f.path)).toList();
     if (imageFiles.length == 1) {
       try {
-        final bytes = await File(imageFiles.first.path).readAsBytes();
-        final byteList = bytes.toList();
-        if (manga.customCoverImage != byteList) {
-          manga.customCoverImage = Uint8List.fromList(byteList).getCoverImage;
-          manga.lastUpdate = dateNow;
+        final bytes = await imageFiles.single.readAsBytes();
+        if (!listEquals(manga.customCoverImage, bytes)) {
+          manga.customCoverImage = bytes.getCoverImage;
+          metadataChanged = true;
         }
       } catch (e) {
         BotToast.showText(text: "Error reading cover image: $e");
       }
-    } else if (imageFiles.isEmpty && manga.customCoverImage != null) {
-      manga.customCoverImage = null;
     }
 
     final jsonFiles = files.where((f) => _isJson(f.path)).toList()
@@ -308,15 +346,32 @@ Future<void> _scanDirectory(Ref ref, Directory? dir) async {
         );
         // Only what the file says: a missing title keeps the folder name
         // (a series without a name is hidden from Browse → Local).
-        if (details.title != null) manga.updateSourceTitle(details.title);
-        if (details.description != null) {
-          manga.description = details.description;
+        if (details.title != null && manga.sourceTitle != details.title) {
+          manga.updateSourceTitle(details.title);
+          metadataChanged = true;
         }
-        if (details.artist != null) manga.artist = details.artist;
-        if (details.author != null) manga.author = details.author;
-        manga.genre = details.genres ?? manga.genre ?? [];
-        if (details.status != null) manga.status = details.status!;
-        manga.lastUpdate = dateNow;
+        if (details.description != null &&
+            manga.description != details.description) {
+          manga.description = details.description;
+          metadataChanged = true;
+        }
+        if (details.artist != null && manga.artist != details.artist) {
+          manga.artist = details.artist;
+          metadataChanged = true;
+        }
+        if (details.author != null && manga.author != details.author) {
+          manga.author = details.author;
+          metadataChanged = true;
+        }
+        if (details.genres != null &&
+            !listEquals(manga.genre, details.genres)) {
+          manga.genre = details.genres;
+          metadataChanged = true;
+        }
+        if (details.status != null && manga.status != details.status) {
+          manga.status = details.status!;
+          metadataChanged = true;
+        }
       } catch (e) {
         final reason = e is FormatException ? e.message : '$e';
         botToast(
@@ -333,7 +388,11 @@ Future<void> _scanDirectory(Ref ref, Directory? dir) async {
       }
     }
 
-    processedMangas.add(manga);
+    if (metadataChanged && existingManga) {
+      manga.lastUpdate = dateNow;
+      changedMangas.add(manga);
+    }
+    mangaByFolder[folderPathKey] = manga;
 
     // Scan chapters/episodes
     if (hasImagesFolders) {
@@ -356,81 +415,36 @@ Future<void> _scanDirectory(Ref ref, Directory? dir) async {
     }
   }
 
-  final changedMangas = <Manga>[];
-  for (var manga in processedMangas) {
-    if (manga.lastUpdate == dateNow &&
-        !pendingCloudFolderByParentId.containsKey(manga.id)) {
-      // Filter out items that haven't been changed
-      changedMangas.add(manga);
-    }
-  }
-  try {
-    // Save all new and changed items to the library
-    await mangaRepository.putAll(changedMangas);
-  } catch (e) {
-    BotToast.showText(
-      text: "Database write error. Manga/Anime couldn't be saved: $e",
-    );
-  }
-
-  // If new Mangas have been added (no Id to save Chapters)
-  if (newMangas > 0) {
-    final pendingCloudParents = processedMangas
-        .where((manga) => pendingCloudFolderByParentId.containsKey(manga.id))
-        .toList(growable: false);
-    // Fetch all existing mangas in library that are in /local (or \local)
-    final savedMangas = await isar.mangas
-        .filter()
-        .sourceEqualTo("local")
-        .or()
-        .linkContains("Mangatan/local")
-        .or()
-        .linkContains("Mangatan\\local")
-        .or()
-        .linkContains("Mangayomi/local")
-        .or()
-        .linkContains("Mangayomi\\local")
-        .findAll();
-    // Save all retrieved Manga objects (now with id) matching the processedMangas list
-    final newAddedMangas = [
-      ...savedMangas.where(
-        (m) =>
-            m.link != null &&
-            processedMangas.any(
-              (newManga) =>
-                  localLibraryPathKey(newManga.link!) ==
-                  localLibraryPathKey(m.link!),
-            ),
-      ),
-      ...pendingCloudParents,
-    ];
-    processedMangas.clear();
-    processedMangas = newAddedMangas;
-  }
+  // Isar assigns the new IDs to these same objects on putAll. Nothing else
+  // needs to be reloaded, and no existing title should be written here.
+  if (newMangas.isNotEmpty) await mangaRepository.putAll(newMangas);
 
   final chaptersToSave = <Chapter>[];
   final epubProgressToSave = <EpubBookProgress>[];
-  int saveManga = 0; // Just to update the lastUpdate value of not new Mangas
-  final mangaByFolder = {
-    for (var m in processedMangas)
-      localLibraryPathKey(pendingCloudFolderByParentId[m.id] ?? m.link!): m,
-  };
-
-  // iterate through newChapters elements, which are: ["full_path/to/chapter1", "true"]
-  for (var pathBool in newChapters) {
-    final chapterPath = pathBool[0];
-    // pathBool[0] = first element of list (path)
-    // dirname = remove last part of path (chapter name), = "full_path/to"
-    // basename = remove everything except last (manga name) = "to"
-    final itemFolder = localLibraryPathKey(p.dirname(chapterPath));
-    final manga = mangaByFolder[itemFolder];
+  final parents = <int, Manga>{};
+  for (final chapter in newChapters) {
+    final chapterPath = chapter.path;
+    final manga = mangaByFolder[localLibraryPathKey(p.dirname(chapterPath))];
     if (manga != null) {
+      parents[manga.id!] = manga;
       if (manga.isLocalArchive != true) manga.hasLocalChapterOverlay = true;
       if (manga.itemType == ItemType.novel) {
-        final book = await parseEpubFromPath(
-          epubPath: chapterPath,
-          fullData: true,
-        );
+        late final EpubNovel book;
+        try {
+          book = await parseEpubFromPath(epubPath: chapterPath, fullData: true);
+        } catch (error) {
+          // A damaged book must not prevent all other chapters from being
+          // committed or turn a cloud placeholder into a local file.
+          botToast(
+            localizedMessage(
+              (l10n) => l10n.error_getting_local_library(
+                '${p.basename(chapterPath)}: $error',
+              ),
+            ),
+            tone: ShioriToastTone.error,
+          );
+          continue;
+        }
 
         final pendingCloudFolder = pendingCloudFolderByParentId[manga.id];
         if (pendingCloudFolder != null) {
@@ -441,12 +455,12 @@ Future<void> _scanDirectory(Ref ref, Directory? dir) async {
             ..description = manga.description == chimahonMissingEpubGuidance
                 ? ''
                 : manga.description;
-          saveManga++;
+          changedMangas.add(manga);
         }
 
         if (book.cover != null) {
           manga.customCoverImage = book.cover!.getCoverImage;
-          saveManga++;
+          changedMangas.add(manga);
         }
         chaptersToSave.addAll(
           epubShortcutChapters(
@@ -456,74 +470,57 @@ Future<void> _scanDirectory(Ref ref, Directory? dir) async {
             archivePath: chapterPath,
           ),
         );
-        final progress = const ChimahonNovelMaterializer()
-            .progressForImportedEpub(
-              progresses: scannedNovelProgressCandidates(
-                isar.epubBookProgress.where().findAllSync(),
-                manga.id!,
-              ),
-              mangaId: manga.id!,
-              archivePath: chapterPath,
-              title: book.name,
-              author: book.author,
-              lang: book.language,
-            );
+        final progress = materializer.progressForImportedEpub(
+          progresses: await isar.epubBookProgress
+              .where()
+              .mangaIdEqualToAnyArchivePath(manga.id!)
+              .findAll(),
+          mangaId: manga.id!,
+          archivePath: chapterPath,
+          title: book.name,
+          author: book.author,
+          lang: book.language,
+        );
         epubProgressToSave.add(progress);
       } else {
-        final chapterFile = File(chapterPath);
+        final stat = await FileStat.stat(chapterPath);
+        if (stat.type == FileSystemEntityType.notFound) continue;
         final chap = Chapter(
           mangaId: manga.id,
-          name:
-              pathBool[1] // If Chapter is an image folder or archive/video
+          name: chapter.imageFolder
               ? p.basename(chapterPath)
               : p.basenameWithoutExtension(chapterPath),
           dateUpload: dateNow.toString(),
           archivePath: chapterPath,
-          downloadSize: chapterFile.existsSync()
-              ? chapterFile.lengthSync().formattedFileSize()
+          downloadSize: stat.type == FileSystemEntityType.file
+              ? stat.size.formattedFileSize()
               : null,
         );
         chaptersToSave.add(chap);
       }
       if (manga.lastUpdate != dateNow) {
         manga.lastUpdate = dateNow;
-        saveManga++;
+        changedMangas.add(manga);
       }
     }
   }
-  try {
-    if (saveManga > 0) {
-      // Just to update the lastUpdate value of not new Mangas
-      await mangaRepository.putAll(processedMangas);
-    }
-  } catch (e) {
-    BotToast.showText(text: "Error saving chapter/episode to library: $e");
-  }
-  try {
-    if (chaptersToSave.isNotEmpty) {
-      await dbWriteQueue.run(
-        () => isar.writeTxn(() async {
-          // insert chapters
-          await isar.chapters.putAll(chaptersToSave);
-          if (epubProgressToSave.isNotEmpty) {
-            await isar.epubBookProgress.putAll(epubProgressToSave);
-          }
-
-          // for each one, set its link and save it
-          for (final chap in chaptersToSave) {
-            chap.manga.value = processedMangas.firstWhere(
-              (m) => m.id == chap.mangaId,
-            );
-            await chap.manga.save();
-          }
-        }),
-      );
-    }
-  } catch (e) {
-    BotToast.showText(
-      text: "Database write error. Manga/Anime couldn't be saved: $e",
-    );
-  }
+  if (chaptersToSave.isEmpty && changedMangas.isEmpty) return;
+  await dbWriteQueue.run(
+    () => isar.writeTxn(() async {
+      if (changedMangas.isNotEmpty) {
+        await isar.mangas.putAll(changedMangas.toList());
+      }
+      if (chaptersToSave.isEmpty) return;
+      await isar.chapters.putAll(chaptersToSave);
+      if (epubProgressToSave.isNotEmpty) {
+        await isar.epubBookProgress.putAll(epubProgressToSave);
+      }
+      for (final chap in chaptersToSave) {
+        chap.manga.value = parents[chap.mangaId]!;
+        await chap.manga.save();
+      }
+    }),
+  );
 }
 
 /// Returns if file is a json

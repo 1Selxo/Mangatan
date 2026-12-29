@@ -84,6 +84,37 @@ void main() {
     });
   });
 
+  group('scanned titles in the selected library', () {
+    test('counts only direct children of the absolute POSIX directory', () {
+      expect(
+        localTitleInFolder('/home/me/Books/River School', '/home/me/Books/'),
+        isTrue,
+      );
+      for (final link in [
+        '/home/me/Bookshelf/River School',
+        '/home/other/Books/River School',
+        '/home/me/books/River School',
+        '/home/me/Books/Extras/River School',
+        'Books/River School',
+        null,
+      ]) {
+        expect(localTitleInFolder(link, '/home/me/Books'), isFalse);
+      }
+    });
+
+    test(
+      'matches Windows and UNC folders across mixed separators and casing',
+      () {
+        expect(localTitleInFolder(r'C:\小説\Book', 'c:/小説/'), isTrue);
+        expect(
+          localTitleInFolder(r'\\server\Shelf\Book', r'\\SERVER\shelf'),
+          isTrue,
+        );
+        expect(localTitleInFolder(r'D:\小説\Book', 'c:/小説'), isFalse);
+      },
+    );
+  });
+
   group('localLibraryPathKey', () {
     test('keeps Windows drive roots distinct', () {
       expect(

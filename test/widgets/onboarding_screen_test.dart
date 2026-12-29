@@ -1,3 +1,4 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -92,6 +93,28 @@ void main() {
     // A first-run screen that can only be left by supplying a repository would
     // trap anyone who does not have one to hand.
     expect(find.widgetWithText(TextButton, 'Skip for now'), findsOneWidget);
+  });
+
+  testWidgets('reports an unavailable folder picker and allows a retry', (
+    tester,
+  ) async {
+    final previous = FilePickerPlatform.instance;
+    final picker = _UnavailablePicker();
+    FilePickerPlatform.instance = picker;
+    addTearDown(() => FilePickerPlatform.instance = previous);
+    await pump(tester);
+    await toRepoStep(tester);
+    final button = find.widgetWithText(OutlinedButton, 'Add a folder');
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Missing file chooser'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    // Cancelling a retry should leave the user on the same step.
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(picker.calls, 2);
+    expect(find.textContaining('Missing file chooser'), findsNothing);
+    expect(button, findsOneWidget);
   });
 
   testWidgets('cannot add an empty repository', (tester) async {
@@ -640,4 +663,21 @@ class _StubMergeNav extends MergeLibraryNavMobileState {
 
   @override
   void set(bool value) => state = value;
+}
+
+class _UnavailablePicker extends FilePickerPlatform {
+  int calls = 0;
+
+  @override
+  Future<String?> getDirectoryPath({
+    String? dialogTitle,
+    String? initialDirectory,
+    AndroidOptions androidOptions = const AndroidOptions(),
+    WindowsOptions windowsOptions = const WindowsOptions(),
+    LinuxOptions linuxOptions = const LinuxOptions(),
+    WebOptions webOptions = const WebOptions(),
+  }) async {
+    if (++calls == 1) throw StateError('Missing file chooser');
+    return null;
+  }
 }

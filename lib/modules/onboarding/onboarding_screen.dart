@@ -1,6 +1,6 @@
 import 'dart:async';
+import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
 import 'package:mangayomi/utils/constant.dart';
@@ -141,6 +141,7 @@ class _OnboardingScreenState extends ConsumerState<_OnboardingBody>
   /// The folder that was added here, so a wrong pick can be undone without
   /// going to look for it in Settings.
   String? _addedFolderPath;
+  bool _canRemoveFolder = false;
 
   /// The names of the titles that folder turned out to hold, so the user can
   /// see what they just added rather than only how many.
@@ -150,7 +151,9 @@ class _OnboardingScreenState extends ConsumerState<_OnboardingBody>
   /// decides that per title from what is inside it, so this is the answer to
   /// "did my anime land in Anime", which a bare count cannot give.
   Map<ItemType, int> _foundByType = const {};
+  bool _pickingFolder = false;
   bool _scanningFolder = false;
+  String? _folderError;
 
   /// Whether the picked folder sits inside the app's own downloads directory,
   /// which is almost always a mistake.
@@ -297,61 +300,62 @@ class _OnboardingScreenState extends ConsumerState<_OnboardingBody>
   /// them. The folder is named after itself rather than asking, since a name
   /// is one more decision and Settings can rename it later.
   Future<void> _addLocalFolder() async {
-    final path =
-        await LocalDirectoryAccess.pickDirectory() ??
-        await FilePicker.getDirectoryPath(
-          linuxOptions: const LinuxOptions(lockParentWindow: true),
-        );
-    if (path == null || !mounted) return;
-    final folders = ref.read(localFoldersStateProvider).toList();
-    // Picking the same folder twice used to add it twice, and the name
-    // de-duplication turned that into "Manga 2", "Manga 3" and so on. Trying
-    // again after a scan found nothing is the most likely thing a user does
-    // here, so it has to be the cheapest.
-    if (!folders.contains(path)) {
-      folders.add(path);
-      ref.read(localFoldersStateProvider.notifier).set(folders);
-    }
-    // The downloads directory already belongs to the app. Scanning it as a
-    // local folder builds a second, local copy of a library it is already
-    // managing, and the two then drift apart. Easy to do by accident, because
-    // it holds exactly the folder layout the scanner is looking for.
-    final base = await StorageProvider().getDirectory();
-    final inDownloads =
-        base != null && p.isWithin(p.join(base.path, 'downloads'), path);
-
+    if (_pickingFolder || _scanningFolder) return;
+    final l10n = l10nLocalizations(context)!;
     setState(() {
-      _addedFolderPath = path;
-      _folderIsInDownloads = inDownloads;
-      _scanningFolder = true;
-      _foundTitles = null;
+      _pickingFolder = true;
+      _folderError = null;
     });
-    // Awaited, because saying "scanning it now" and then never saying anything
-    // else leaves the user watching a sentence that has stopped being true.
     try {
-      await ref.read(scanLocalLibraryProvider.future);
+      final picked = await LocalDirectoryAccess.pickDirectory();
+      if (picked == null || picked.isEmpty || !mounted) return;
+      final base = await StorageProvider().getDirectory();
+      if (!mounted) return;
+      final folders = ref.read(localFoldersStateProvider);
+      final key = localLibraryPathKey(picked);
+      // Keep the original spelling for display and removal on Windows.
+      final existing = folders
+          .where((entry) => localLibraryPathKey(entry) == key)
+          .firstOrNull;
+      final path = existing ?? picked;
+      if (existing == null) {
+        ref.read(localFoldersStateProvider.notifier).set([...folders, path]);
+      }
+      final downloads = base == null ? null : p.join(base.path, 'downloads');
+      setState(() {
+        _canRemoveFolder =
+            existing == null || (_canRemoveFolder && _addedFolderPath == path);
+        _addedFolderPath = path;
+        _folderIsInDownloads =
+            downloads != null &&
+            (p.equals(downloads, path) || p.isWithin(downloads, path));
+        _scanningFolder = true;
+        _foundTitles = null;
+      });
+
+      await scanLocalDirectory(Directory(path));
+      if (!mounted) return;
+      final mine = mangaRepository
+          .getLocalArchive()
+          .where((manga) => localTitleInFolder(manga.link, path))
+          .toList();
+      _foundTitles = mine.length;
+      _foundTitleNames = mine
+          .map((manga) => manga.name ?? '')
+          .where((name) => name.isNotEmpty)
+          .toList();
+      _foundByType = {
+        for (final type in ItemType.values)
+          if (mine.any((manga) => manga.itemType == type))
+            type: mine.where((manga) => manga.itemType == type).length,
+      };
+    } catch (error) {
+      if (mounted) _folderError = l10n.error_getting_local_library(error);
     } finally {
       if (mounted) {
         setState(() {
+          _pickingFolder = false;
           _scanningFolder = false;
-          // Only what came from this folder. A global count would include
-          // every local title the library already had and tell the user
-          // nothing about the folder they just picked.
-          final prefix = '${p.basename(path)}/';
-          final mine = mangaRepository
-              .getLocalArchive()
-              .where((manga) => (manga.link ?? '').startsWith(prefix))
-              .toList();
-          _foundTitles = mine.length;
-          _foundTitleNames = mine
-              .map((manga) => manga.name ?? '')
-              .where((name) => name.isNotEmpty)
-              .toList();
-          _foundByType = {
-            for (final type in ItemType.values)
-              if (mine.any((manga) => manga.itemType == type))
-                type: mine.where((manga) => manga.itemType == type).length,
-          };
         });
       }
     }
@@ -364,7 +368,7 @@ class _OnboardingScreenState extends ConsumerState<_OnboardingBody>
   /// this the only way back is Settings, after the first run is over.
   void _removeLocalFolder() {
     final path = _addedFolderPath;
-    if (path == null) return;
+    if (path == null || !_canRemoveFolder) return;
     ref
         .read(localFoldersStateProvider.notifier)
         .set(
@@ -375,6 +379,7 @@ class _OnboardingScreenState extends ConsumerState<_OnboardingBody>
         );
     setState(() {
       _addedFolderPath = null;
+      _folderError = null;
       _folderIsInDownloads = false;
       _foundTitles = null;
       _foundTitleNames = const [];
@@ -436,6 +441,7 @@ class _OnboardingScreenState extends ConsumerState<_OnboardingBody>
     });
     try {
       final repo = await ref.read(getRepoInfosProvider(jsonUrl: url).future);
+      if (!mounted) return;
       if (repo == null) {
         setState(() => _error = l10n.onboarding_repo_failed);
         return;
@@ -454,7 +460,7 @@ class _OnboardingScreenState extends ConsumerState<_OnboardingBody>
     } catch (e) {
       // Whatever went wrong, the user's move is the same: check the address
       // or the connection. A raw exception under a text field is noise.
-      setState(() => _error = l10n.onboarding_repo_failed);
+      if (mounted) setState(() => _error = l10n.onboarding_repo_failed);
     } finally {
       if (mounted) setState(() => _adding = false);
     }
@@ -764,10 +770,14 @@ class _OnboardingScreenState extends ConsumerState<_OnboardingBody>
       ),
       const SizedBox(height: 8),
       OutlinedButton.icon(
-        onPressed: _adding ? null : _addLocalFolder,
+        onPressed: _adding || _pickingFolder ? null : _addLocalFolder,
         icon: const Icon(Icons.folder_open, size: 20),
         label: Text(l10n.onboarding_local_folder),
       ),
+      if (_folderError case final error?) ...[
+        const SizedBox(height: 12),
+        _FolderStatus(message: error, warn: true),
+      ],
       // What is already set up, for anyone who restored a backup or had
       // folders from before. Without it the step looks like they have none
       // and invites them to add one they already have.
@@ -805,7 +815,7 @@ class _OnboardingScreenState extends ConsumerState<_OnboardingBody>
             titles: _foundTitleNames,
             warn: _folderIsInDownloads,
           )
-        else
+        else if (_foundTitles == 0)
           // Zero almost always means the folder above this one. The scanner
           // reads the picked folder as a shelf of titles, so a single title's
           // own folder looks like a shelf of chapters with nothing in them.
@@ -814,7 +824,7 @@ class _OnboardingScreenState extends ConsumerState<_OnboardingBody>
             path: _addedFolderPath,
             warn: true,
           ),
-        if (!_scanningFolder) ...[
+        if (!_scanningFolder && _canRemoveFolder) ...[
           const SizedBox(height: 4),
           TextButton(
             onPressed: _removeLocalFolder,

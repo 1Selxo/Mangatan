@@ -16,6 +16,8 @@ dependencies:
   - libwebkit2gtk-4.1-0
   - libmpv2
   - libsecret-1-0
+  - xdg-desktop-portal
+  - xdg-desktop-portal-gtk | xdg-desktop-portal-backend
   - xdg-utils
 
 essential: false

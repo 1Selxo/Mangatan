@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 
 class LocalDirectoryAccess {
@@ -8,8 +9,13 @@ class LocalDirectoryAccess {
   );
 
   static Future<String?> pickDirectory() async {
-    if (!Platform.isIOS) return null;
-    return _channel.invokeMethod<String>('pickDirectory');
+    if (Platform.isIOS) {
+      // A null result means the user cancelled the security-scoped picker.
+      return _channel.invokeMethod<String>('pickDirectory');
+    }
+    return FilePicker.getDirectoryPath(
+      linuxOptions: const LinuxOptions(lockParentWindow: true),
+    );
   }
 
   static Future<List<LocalDirectoryEntry>?> listDirectory(String path) async {

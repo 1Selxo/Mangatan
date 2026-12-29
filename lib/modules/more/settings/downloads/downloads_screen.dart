@@ -1,5 +1,6 @@
+import 'dart:io';
+
 import 'package:mangayomi/services/local_folders.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shiori/shiori.dart';
@@ -21,6 +22,21 @@ class DownloadsScreen extends ConsumerStatefulWidget {
 }
 
 class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
+  Future<String?> _pickDirectory() async {
+    try {
+      return await LocalDirectoryAccess.pickDirectory();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(context.l10n.error_getting_local_library(error)),
+          ),
+        );
+      }
+      return null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final saveAsCBZArchiveState = ref.watch(saveAsCBZArchiveStateProvider);
@@ -239,12 +255,8 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
             const AutoDownloadGroup(),
             ListTile(
               onTap: () async {
-                final result =
-                    await LocalDirectoryAccess.pickDirectory() ??
-                    await FilePicker.getDirectoryPath(
-                      linuxOptions: const LinuxOptions(lockParentWindow: true),
-                    );
-                if (result != null) {
+                final result = await _pickDirectory();
+                if (result != null && mounted) {
                   ref.read(downloadLocationStateProvider.notifier).set(result);
                 }
               },
@@ -265,22 +277,17 @@ class _DownloadsScreenState extends ConsumerState<DownloadsScreen> {
             ),
             ListTile(
               onTap: () async {
-                final result =
-                    await LocalDirectoryAccess.pickDirectory() ??
-                    await FilePicker.getDirectoryPath(
-                      linuxOptions: const LinuxOptions(lockParentWindow: true),
-                    );
-                if (result != null) {
-                  final temp = localFolders.toList();
+                final result = await _pickDirectory();
+                if (result != null && mounted) {
+                  final temp = ref.read(localFoldersStateProvider).toList();
                   final resultKey = localLibraryPathKey(result);
                   if (!temp.any(
                     (folder) => localLibraryPathKey(folder) == resultKey,
                   )) {
                     temp.add(result);
+                    ref.read(localFoldersStateProvider.notifier).set(temp);
                   }
-                  ref.read(localFoldersStateProvider.notifier).set(temp);
-                  ref.invalidate(scanLocalLibraryProvider);
-                  await ref.read(scanLocalLibraryProvider.future);
+                  await scanLocalDirectory(Directory(result));
                 }
               },
               title: Text(context.l10n.add_local_folder),

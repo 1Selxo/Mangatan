@@ -156,6 +156,8 @@ Future<String?> findExtensionServerJavaExecutable(Directory root) async {
   if (await File(preferredPath).exists()) {
     return preferredPath;
   }
+  final direct = path.join(root.path, 'jre', 'bin', executableName);
+  if (await File(direct).exists()) return direct;
   await for (final entity in root.list(recursive: true, followLinks: false)) {
     if (entity is File &&
         path.basename(entity.path).toLowerCase() == executableName &&
@@ -167,6 +169,16 @@ Future<String?> findExtensionServerJavaExecutable(Directory root) async {
 }
 
 Future<String?> findExtensionServerJar(Directory root) async {
+  // The packaged JAR sits next to the JRE. Avoid walking hundreds of JVM
+  // files (and choosing a stale nested JAR) when the directory is explicit.
+  await for (final entity in root.list(followLinks: false)) {
+    final name = path.basename(entity.path);
+    if (entity is File &&
+        name.startsWith(extensionServerJarPrefix) &&
+        name.endsWith('.jar')) {
+      return entity.path;
+    }
+  }
   await for (final entity in root.list(recursive: true, followLinks: false)) {
     final fileName = path.basename(entity.path);
     if (entity is File &&

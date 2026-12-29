@@ -98,6 +98,46 @@ void main() {
     expect(downloads, 2);
   });
 
+  test(
+    'an offline repair can reuse the current version if Java is gone',
+    () async {
+      final current = (await server().prepare(
+        root,
+        asset: asset,
+        installedVersion: '',
+      ))!;
+      Future<SystemExtensionServerPaths?> claim() =>
+          ExtensionServerInstaller.takeStagedUpdate(
+            root,
+            asset: asset,
+            java: current.jrePath,
+            jar: current.jarPath,
+          );
+      Future<SystemExtensionServerPaths?> stage() => server().prepare(
+        root,
+        asset: asset,
+        installedVersion: '',
+        stageForNextLaunch: true,
+      );
+
+      await stage();
+      expect(await claim(), isNull);
+      final replacement = (await stage())!;
+      await File(current.jrePath).delete();
+      expect((await claim())?.jarPath, replacement.jarPath);
+      expect(await File(current.jarPath).exists(), isTrue);
+      expect(downloads, 3);
+    },
+  );
+
+  test('top-level JAR wins over an unrelated nested installation', () async {
+    final nested = await root.createTemp('old');
+    await File(path.join(nested.path, 'MExtensionServer-v1.0.jar')).create();
+    final jar = await File(path.join(root.path, 'MExtensionServer-v2.0.jar'))
+        .create();
+    expect(await findExtensionServerJar(root), jar.path);
+  });
+
   test('a corrupt marker cannot hide another staged update', () async {
     for (var index = 0; index < 2; index++) {
       await server().prepare(

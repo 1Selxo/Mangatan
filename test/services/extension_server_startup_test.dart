@@ -16,13 +16,58 @@ import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/models/source.dart' show SourceSchema;
 import 'package:mangayomi/modules/more/settings/browse/extension_server/extension_server_release.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
+import 'package:mangayomi/providers/browse_state_provider.dart';
 import 'package:mangayomi/services/m_extension_server.dart';
 import 'package:path/path.dart' as path;
 
 import '../test_utils/isar_library.dart';
 
+class _LoopbackServer extends AndroidProxyServerState {
+  @override
+  String build() => 'http://127.0.0.1:8080';
+
+  @override
+  void set(String value) {
+    state = value;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('does not adopt or stop another program on the default port', () async {
+    final container = ProviderContainer(
+      overrides: [
+        androidProxyServerStateProvider.overrideWith(_LoopbackServer.new),
+      ],
+    );
+    addTearDown(container.dispose);
+    final caller = Provider(MExtensionServerPlatform.fromRef);
+    final bridge = container.read(caller);
+    final requests = <String>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const plugin = MethodChannel('m_extension_server');
+    messenger.setMockMethodCallHandler(plugin, (_) async => 'OK');
+    addTearDown(() => messenger.setMockMethodCallHandler(plugin, null));
+
+    var body = 'Unrelated local application';
+    await http.runWithClient(
+      () async {
+        expect(await bridge.check(), isFalse);
+        expect(requests, ['/', '/capabilities']);
+        body = 'mextensionserver Server Running';
+        expect(await bridge.check(), isTrue);
+        body = 'Unrelated local application';
+        await bridge.stopServer();
+        expect(requests, isNot(contains('/stop')));
+      },
+      () => MockClient((request) async {
+        requests.add(request.url.path);
+        return http.Response(body, 200);
+      }),
+    );
+  }, skip: Abi.current() != Abi.linuxX64);
 
   test(
     'a slow update does not hold up startup or race an explicit update',

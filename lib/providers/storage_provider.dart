@@ -23,6 +23,7 @@ import 'package:mangayomi/models/track.dart';
 import 'package:mangayomi/models/track_preference.dart';
 import 'package:mangayomi/models/tracker_library_cache.dart';
 import 'package:mangayomi/services/perf/benchmark_data_root.dart';
+import 'package:mangayomi/services/windows_extension_server.dart';
 import 'package:mangayomi/utils/extensions/string_extensions.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -73,7 +74,7 @@ class StorageProvider {
   /// manager installations often do not ship that executable, which used to
   /// make database initialization fail before the first frame. Preserve the
   /// traditional `~/Mangatan` location when HOME is available.
-  Future<Directory> _documentsDirectory() async {
+  Future<Directory> getDocumentsDirectory() async {
     try {
       return await getApplicationDocumentsDirectory();
     } catch (_) {
@@ -104,7 +105,7 @@ class StorageProvider {
     if (Platform.isAndroid) {
       directory = Directory("/storage/emulated/0/Mangayomi/");
     } else {
-      final dir = await _documentsDirectory();
+      final dir = await getDocumentsDirectory();
       // The iOS documents directory is already app-specific, so appending an
       // additional branded directory would create unnecessary nesting.
       if (Platform.isIOS) return dir;
@@ -127,14 +128,38 @@ class StorageProvider {
     return await dir.exists() ? dir : null;
   }
 
-  Future<Directory> getExtensionServerDirectory() async {
+  Future<Directory> getExtensionServerDirectory({
+    String installedJar = '',
+  }) async {
+    final local = Platform.isWindows && !kBenchmarkHarness
+        ? windowsLocalRuntimeRoot(Platform.environment['LOCALAPPDATA'])
+        : null;
+    // A machine can have both roots after restoring a profile. Follow the
+    // active installation and never probe a redirected Documents folder for
+    // updates to an existing local runtime.
+    if (local != null && path.isWithin(local, installedJar)) {
+      return Directory(local).create(recursive: true);
+    }
     final defaultDirectory = await getDefaultDirectory();
     if (defaultDirectory == null) {
       throw StateError('The app storage directory is unavailable');
     }
-    String dbDir = path.join(defaultDirectory.path, 'extension_server');
-    await Directory(dbDir).create(recursive: true);
-    return Directory(dbDir);
+    final legacy = Directory(
+      path.join(defaultDirectory.path, 'extension_server'),
+    );
+    if (local != null && !path.isWithin(legacy.path, installedJar)) {
+      try {
+        final directory = Directory(local);
+        if (await directory.exists() ||
+            !await legacy.exists() ||
+            await legacy.list(followLinks: false).isEmpty) {
+          return await directory.create(recursive: true);
+        }
+      } on FileSystemException {
+        // A restricted profile can still use the original app directory.
+      }
+    }
+    return legacy.create(recursive: true);
   }
 
   Future<Directory?> getBtDirectory() async {
@@ -196,7 +221,7 @@ class StorageProvider {
         dPath.isEmpty ? "/storage/emulated/0/Mangayomi/" : "$dPath/",
       );
     } else {
-      final dir = await _documentsDirectory();
+      final dir = await getDocumentsDirectory();
       final p = dPath.isEmpty ? dir.path : dPath;
       // The iOS documents directory is already app-specific, so appending an
       // additional branded directory would create unnecessary nesting.
@@ -256,7 +281,7 @@ class StorageProvider {
     // untouched — Documents is the conventional location there.
     final dir = Platform.isMacOS
         ? await getApplicationSupportDirectory()
-        : await _documentsDirectory();
+        : await getDocumentsDirectory();
     String dbDir;
     if (Platform.isAndroid) return dir;
     if (Platform.isIOS) {

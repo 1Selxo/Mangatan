@@ -453,23 +453,26 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
   Future<void> _refreshRuntimeStatus() async {
     if (!Platform.isIOS) return;
     final running = await MExtensionServerPlatform(ref).check();
-    if (mounted) setState(() => _runtimeRunning = running);
+    if (mounted && !_runtimeBusy) setState(() => _runtimeRunning = running);
   }
 
   Future<void> _toggleRuntime() async {
+    if (_runtimeBusy) return;
     setState(() => _runtimeBusy = true);
-    final server = MExtensionServerPlatform(ref);
-    if (_runtimeRunning) {
-      await server.stopServer();
-    } else {
-      await server.startForegroundServer();
-    }
-    final running = await server.check();
-    if (mounted) {
-      setState(() {
-        _runtimeRunning = running;
-        _runtimeBusy = false;
-      });
+    try {
+      final server = MExtensionServerPlatform(ref);
+      if (_runtimeRunning) {
+        await server.stopServer();
+      } else {
+        await server.startForegroundServer();
+      }
+      final running = await server.check();
+      if (mounted) setState(() => _runtimeRunning = running);
+    } catch (error) {
+      if (mounted)
+        botToast('${l10nLocalizations(context)!.server_error} $error');
+    } finally {
+      if (mounted) setState(() => _runtimeBusy = false);
     }
   }
 

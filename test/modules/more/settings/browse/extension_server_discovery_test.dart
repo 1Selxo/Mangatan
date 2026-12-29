@@ -75,6 +75,30 @@ void main() {
       skip: !Platform.isLinux,
     );
 
+    test(
+      'selects the top-level desktop JAR and direct jlink runtime together',
+      () async {
+        final root = await temp.createTemp('拡張 サーバー ');
+        final javaName = Platform.isWindows ? 'java.exe' : 'java';
+        final nested = Directory(path.join(root.path, 'backup'));
+        await nested.create();
+        await File(path.join(nested.path, javaName)).create();
+        await File(path.join(nested.path, 'MExtensionServer-old.jar')).create();
+        final jar = await File(
+          path.join(root.path, 'MExtensionServer-review.jar'),
+        ).create();
+        final java = await File(path.join(root.path, 'jre', 'bin', javaName))
+            .create(recursive: true);
+        final resolved = await findExistingExtensionServer(
+          root,
+          java: '',
+          jar: '',
+        );
+        expect(resolved?.jarPath, jar.path);
+        expect(resolved?.jrePath, java.path);
+      },
+    );
+
     test('reports the packaged version rather than the fallback', () async {
       final root = await _writeManagedInstall(temp);
       final resolved = await findSystemExtensionServer(

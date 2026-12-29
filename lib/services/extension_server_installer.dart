@@ -121,13 +121,21 @@ class ExtensionServerInstaller {
           }
           final candidateJava = await findExtensionServerJavaExecutable(dir);
           final version = resolveInstalledExtensionServerVersion(candidateJar);
+          final order = compareVersions(currentVersion, version);
+          // A staged copy of the same version can repair a missing JRE or
+          // JAR offline. Never replace a complete pair with a duplicate.
+          final duplicate =
+              order == 0 &&
+              await File(java).exists() &&
+              await File(jar).exists();
           await pending.delete();
           if (candidateJava == null ||
               !path.isWithin(
                 await dir.resolveSymbolicLinks(),
                 await File(candidateJava).resolveSymbolicLinks(),
               ) ||
-              compareVersions(currentVersion, version) >= 0) {
+              order > 0 ||
+              duplicate) {
             await discard(root, candidateJar);
             continue;
           }
@@ -164,6 +172,8 @@ class ExtensionServerInstaller {
       }
     } on FileSystemException {
       // Windows may still be releasing the old Java process.
+    } on FormatException {
+      // A damaged owner marker is not proof that this directory is ours.
     }
   }
 }

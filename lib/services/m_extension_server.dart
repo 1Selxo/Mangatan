@@ -7,11 +7,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:isar_community/isar.dart';
 import 'package:m_extension_server/m_extension_server.dart';
 import 'package:mangayomi/services/perf/perf_metrics.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
 import 'package:mangayomi/services/extension_server_installer.dart';
+import 'package:mangayomi/services/extension_server_readiness.dart';
+import 'package:mangayomi/services/windows_extension_server.dart';
 import 'package:mangayomi/modules/more/settings/browse/extension_server/extension_server_release.dart';
 import 'package:mangayomi/eval/mihon/image_proxy.dart';
 import 'package:mangayomi/main.dart';
@@ -99,6 +102,7 @@ class MExtensionServerPlatform {
 
   static Future<void> _iosLifecycleTransition = Future<void>.value();
   static Process? _windowsProcess;
+  static ExtensionServerReadiness? _windowsReadiness;
   static StreamSubscription<String>? _windowsStdout;
   static StreamSubscription<String>? _windowsStderr;
   static int _lifecycleGeneration = 0;
@@ -162,18 +166,40 @@ class MExtensionServerPlatform {
 
   bool get hasBridgeAddress => _baseUrl != _unavailableBaseUrl;
 
+  Future<http.Response> _probe(
+    String baseUrl,
+    String route,
+    Duration timeout,
+  ) async {
+    // On Windows a connection to the closed port from a previous session
+    // can otherwise consume the whole request timeout before Java launches.
+    // Limit only TCP establishment on loopback. A live server still has the
+    // full response timeout, and remote bridges retain their network policy.
+    final client = Platform.isWindows && _isLoopbackServer(baseUrl)
+        ? IOClient(
+            HttpClient()..connectionTimeout = const Duration(milliseconds: 250),
+          )
+        : http.Client();
+    try {
+      return await PerfMetrics.network(
+        () => client.get(Uri.parse('$baseUrl$route')).timeout(timeout),
+      );
+    } finally {
+      // A Future timeout alone leaves the underlying socket open.
+      client.close();
+    }
+  }
+
   Future<bool> _checkHealth(String baseUrl) async {
     if (baseUrl == _unavailableBaseUrl) return false;
     try {
-      final res = await PerfMetrics.network(
-        () => http
-            .get(Uri.parse("$baseUrl/"))
-            .timeout(const Duration(seconds: 2)),
-      );
-      if (res.statusCode == 200) {
-        return true;
-      }
-      return false;
+      final res = await _probe(baseUrl, '/', const Duration(seconds: 2));
+      if (res.statusCode != 200) return false;
+      if (!isDesktop || !_isLoopbackServer(baseUrl)) return true;
+      // An unrelated web app may have taken the saved port or the default
+      // 8080. Only a recognized bridge may be adopted or asked to stop.
+      return res.body.trim() == 'mextensionserver Server Running' ||
+          await _supportsMangatanMihonBridge(baseUrl);
     } catch (_) {
       return false;
     }
@@ -485,7 +511,9 @@ class MExtensionServerPlatform {
         try {
           final directory =
               install?.root ??
-              await StorageProvider().getExtensionServerDirectory();
+              await StorageProvider().getExtensionServerDirectory(
+                installedJar: jar,
+              );
           if (install != null || canAutoUpdateServer(directory, java, jar)) {
             root = directory;
           }
@@ -558,7 +586,10 @@ class MExtensionServerPlatform {
                 candidate.jarPath,
               )) {
             _persistResolvedServerPaths(candidate.jrePath, candidate.jarPath);
-            await ExtensionServerInstaller.discard(root, jar);
+            // The new server has passed its handshake and the paths are
+            // persisted. Removing a whole old JRE on a synced Windows drive
+            // must not block source requests waiting on the shared launch.
+            unawaited(ExtensionServerInstaller.discard(root, jar));
             return;
           }
           await ExtensionServerInstaller.discard(root, candidate.jarPath);
@@ -639,18 +670,23 @@ class MExtensionServerPlatform {
           : await _allocatePort();
       final baseUrl = 'http://127.0.0.1:$port';
       try {
+        final watch = Stopwatch()..start();
         await _launchServer(port, jrePath, serverJarPath);
+        final spawnMs = watch.elapsedMilliseconds;
         final isReady =
             !isDesktop ||
             await _waitForMangatanMihonBridge(baseUrl, generation);
         if (_isCancelled(generation)) {
-          await _stopDesktopServer(baseUrl);
+          await _discardLaunch(baseUrl);
           return false;
         }
         if (isReady) {
           _desktopServerStartedThisSession = baseUrl;
           _setBaseUrl(baseUrl);
-          _log('Mihon bridge is ready at $baseUrl.');
+          _log(
+            'Mihon bridge is ready at $baseUrl '
+            '(launch=${spawnMs}ms, ready=${watch.elapsedMilliseconds}ms).',
+          );
           return true;
         }
         _log(
@@ -665,7 +701,7 @@ class MExtensionServerPlatform {
           level: LogLevel.error,
         );
       }
-      await _stopDesktopServer(baseUrl);
+      await _discardLaunch(baseUrl);
       if (_isCancelled(generation)) return false;
     }
 
@@ -693,6 +729,7 @@ class MExtensionServerPlatform {
     final baseUrl = _baseUrl;
     if (isDesktop &&
         baseUrl != _unavailableBaseUrl &&
+        baseUrl == _desktopServerStartedThisSession &&
         _isLoopbackServer(baseUrl)) {
       try {
         await http
@@ -706,6 +743,7 @@ class MExtensionServerPlatform {
       }
       await MExtensionServer().stopServer();
     } catch (_) {}
+    _desktopServerStartedThisSession = null;
     _setBaseUrl(_unavailableBaseUrl);
   }
 
@@ -864,21 +902,21 @@ class MExtensionServerPlatform {
   ) async {
     await _stopWindowsProcess();
 
-    // The upstream plugin currently launches through CreateProcessA. That
-    // corrupts non-ASCII paths (for example, a localized OneDrive Documents
-    // folder). Dart's Process API uses Windows' Unicode process APIs.
-    final process = await Process.start(
-      jrePath,
-      ['-jar', serverJarPath, '$port'],
-      workingDirectory: path.dirname(serverJarPath),
-      runInShell: false,
+    final process = await startWindowsExtensionServer(
+      java: jrePath,
+      jar: serverJarPath,
+      port: port,
     );
     _windowsProcess = process;
+    final readiness = _windowsReadiness = ExtensionServerReadiness(port);
     final generation = _lifecycleGeneration;
     _windowsStdout = process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
-        .listen((line) => _log('[Mihon bridge stdout] $line'));
+        .listen((line) {
+          readiness.onOutput(line);
+          _log('[Mihon bridge stdout] $line');
+        });
     _windowsStderr = process.stderr
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
@@ -888,6 +926,7 @@ class MExtensionServerPlatform {
         );
     unawaited(
       process.exitCode.then((exitCode) {
+        readiness.onExit();
         if (identical(_windowsProcess, process)) {
           _windowsProcess = null;
           _log(
@@ -923,6 +962,8 @@ class MExtensionServerPlatform {
 
   Future<void> _stopWindowsProcess() async {
     final process = _windowsProcess;
+    _windowsReadiness?.onExit();
+    _windowsReadiness = null;
     _windowsProcess = null;
     if (process != null) {
       process.kill();
@@ -951,9 +992,7 @@ class MExtensionServerPlatform {
   }) async {
     if (baseUrl == _unavailableBaseUrl) return false;
     try {
-      final response = await PerfMetrics.network(
-        () => http.get(Uri.parse('$baseUrl/capabilities')).timeout(timeout),
-      );
+      final response = await _probe(baseUrl, '/capabilities', timeout);
       if (response.statusCode != 200) return false;
       final capabilities = jsonDecode(response.body) as Map<String, dynamic>;
       return (capabilities['mangatanMihonBridge'] as num?)?.toInt() == 1 &&
@@ -969,9 +1008,7 @@ class MExtensionServerPlatform {
     Duration timeout = const Duration(seconds: 2),
   }) async {
     try {
-      final response = await http
-          .get(Uri.parse('$baseUrl/capabilities'))
-          .timeout(timeout);
+      final response = await _probe(baseUrl, '/capabilities', timeout);
       if (response.statusCode != 200) return false;
       final capabilities = jsonDecode(response.body) as Map<String, dynamic>;
       return capabilities['youtubeResolver'] == true;
@@ -987,21 +1024,26 @@ class MExtensionServerPlatform {
   }) async {
     // A portable JRE can be cold and antivirus/OneDrive scanning can delay the
     // first class load substantially on Windows.
-    final elapsed = Stopwatch()..start();
-    while (elapsed.elapsed < deadline) {
-      if (_isCancelled(generation)) return false;
-      // A process that exited during startup cannot become ready. Try the
-      // next port or fall back without waiting out the 20-second deadline.
-      if (Platform.isWindows && _windowsProcess == null) return false;
-      if (await _supportsMangatanMihonBridge(
+    final readiness =
+        _windowsReadiness ?? ExtensionServerReadiness(Uri.parse(baseUrl).port);
+    return readiness.wait(
+      probe: () => _supportsMangatanMihonBridge(
         baseUrl,
         timeout: const Duration(milliseconds: 500),
-      )) {
-        return true;
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-    }
-    return false;
+      ),
+      cancelled: () =>
+          _isCancelled(generation) ||
+          (Platform.isWindows && _windowsProcess == null),
+      deadline: deadline,
+    );
+  }
+
+  Future<void> _discardLaunch(String baseUrl) async {
+    // A failed Windows launch owns only its child process. The port may
+    // still be closed (or belong to another application). Do not wait for
+    // /stop and health timeouts on each failed attempt.
+    if (Platform.isWindows) return _stopWindowsProcess();
+    return _stopDesktopServer(baseUrl);
   }
 
   Future<void> _stopDesktopServer(String baseUrl) async {

@@ -13,7 +13,6 @@ import 'package:path/path.dart' as p; // For manipulating file system paths
 import 'package:bot_toast/bot_toast.dart'; // For Exceptions
 import 'package:mangayomi/models/manga.dart'; // Has Manga model and ItemType enum
 import 'package:mangayomi/models/chapter.dart'; // Has Chapter model with archivePath
-import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:flutter/foundation.dart';
 import 'package:mangayomi/repositories/settings_repository.dart';
 import 'package:mangayomi/repositories/db_write_queue.dart';
@@ -186,7 +185,6 @@ Future<void> _scanDirectory(Directory dir) async {
     existingPaths.addAll(paths.nonNulls.map(localLibraryPathKey));
   }
   final mangaByFolder = <String, Manga>{};
-  final newMangas = <Manga>[];
   final changedMangas = <Manga>{};
   final newChapters = <({String path, bool imageFolder})>[];
   List<EpubBookProgress>? cloudProgress;
@@ -303,7 +301,6 @@ Future<void> _scanDirectory(Directory dir) async {
           lastUpdate: dateNow,
           sourceId: null,
         );
-        newMangas.add(manga);
       }
     }
 
@@ -415,19 +412,15 @@ Future<void> _scanDirectory(Directory dir) async {
     }
   }
 
-  // Isar assigns the new IDs to these same objects on putAll. Nothing else
-  // needs to be reloaded, and no existing title should be written here.
-  if (newMangas.isNotEmpty) await mangaRepository.putAll(newMangas);
-
+  // Keep I/O and parsing outside the transaction. Persist new titles only
+  // after at least one chapter passed validation. No partial library should
+  // be left behind if an EPUB fails to open or a drive disappears.
   final chaptersToSave = <Chapter>[];
-  final epubProgressToSave = <EpubBookProgress>[];
-  final parents = <int, Manga>{};
+  final epubProgressToSave = <EpubBookProgress, Manga>{};
   for (final chapter in newChapters) {
     final chapterPath = chapter.path;
     final manga = mangaByFolder[localLibraryPathKey(p.dirname(chapterPath))];
     if (manga != null) {
-      parents[manga.id!] = manga;
-      if (manga.isLocalArchive != true) manga.hasLocalChapterOverlay = true;
       if (manga.itemType == ItemType.novel) {
         late final EpubNovel book;
         try {
@@ -455,12 +448,10 @@ Future<void> _scanDirectory(Directory dir) async {
             ..description = manga.description == chimahonMissingEpubGuidance
                 ? ''
                 : manga.description;
-          changedMangas.add(manga);
         }
 
         if (book.cover != null) {
           manga.customCoverImage = book.cover!.getCoverImage;
-          changedMangas.add(manga);
         }
         chaptersToSave.addAll(
           epubShortcutChapters(
@@ -471,17 +462,19 @@ Future<void> _scanDirectory(Directory dir) async {
           ),
         );
         final progress = materializer.progressForImportedEpub(
-          progresses: await isar.epubBookProgress
-              .where()
-              .mangaIdEqualToAnyArchivePath(manga.id!)
-              .findAll(),
+          progresses: manga.id == Isar.autoIncrement
+              ? const []
+              : await isar.epubBookProgress
+                    .where()
+                    .mangaIdEqualToAnyArchivePath(manga.id!)
+                    .findAll(),
           mangaId: manga.id!,
           archivePath: chapterPath,
           title: book.name,
           author: book.author,
           lang: book.language,
         );
-        epubProgressToSave.add(progress);
+        epubProgressToSave[progress] = manga;
       } else {
         final stat = await FileStat.stat(chapterPath);
         if (stat.type == FileSystemEntityType.notFound) continue;
@@ -496,27 +489,32 @@ Future<void> _scanDirectory(Directory dir) async {
               ? stat.size.formattedFileSize()
               : null,
         );
+        chap.manga.value = manga;
         chaptersToSave.add(chap);
       }
-      if (manga.lastUpdate != dateNow) {
-        manga.lastUpdate = dateNow;
-        changedMangas.add(manga);
-      }
+      if (manga.isLocalArchive != true) manga.hasLocalChapterOverlay = true;
+      manga.lastUpdate = dateNow;
+      changedMangas.add(manga);
     }
   }
-  if (chaptersToSave.isEmpty && changedMangas.isEmpty) return;
+  if (changedMangas.isEmpty) return;
   await dbWriteQueue.run(
     () => isar.writeTxn(() async {
-      if (changedMangas.isNotEmpty) {
-        await isar.mangas.putAll(changedMangas.toList());
-      }
+      // Isar assigns IDs to the same parent objects. Both native links
+      // and portable IDs must point at the generated rows.
+      await isar.mangas.putAll(changedMangas.toList());
       if (chaptersToSave.isEmpty) return;
+      for (final chapter in chaptersToSave) {
+        chapter.mangaId = chapter.manga.value!.id;
+      }
       await isar.chapters.putAll(chaptersToSave);
       if (epubProgressToSave.isNotEmpty) {
-        await isar.epubBookProgress.putAll(epubProgressToSave);
+        epubProgressToSave.forEach((progress, parent) {
+          progress.mangaId = parent.id!;
+        });
+        await isar.epubBookProgress.putAll(epubProgressToSave.keys.toList());
       }
       for (final chap in chaptersToSave) {
-        chap.manga.value = parents[chap.mangaId]!;
         await chap.manga.save();
       }
     }),

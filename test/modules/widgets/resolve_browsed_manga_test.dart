@@ -1,3 +1,4 @@
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -10,17 +11,18 @@ import 'package:mangayomi/modules/manga/widgets/manga_image_card_widget.dart';
 import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/services/local_source_browser.dart';
 
+import '../../test_utils/isar_library.dart';
+
 void main() {
   late Directory dir;
 
+  setUpAll(() async {
+    await Isar.initializeIsarCore(
+      libraries: {Abi.current(): await isarTestLibraryPath()},
+    );
+  });
+
   setUp(() async {
-    final overrides = HttpOverrides.current;
-    HttpOverrides.global = null;
-    try {
-      await Isar.initializeIsarCore(download: true);
-    } finally {
-      HttpOverrides.global = overrides;
-    }
     dir = await Directory.systemTemp.createTemp('resolve_browsed_manga');
     isar = await Isar.open(
       [MangaSchema, ChapterSchema],

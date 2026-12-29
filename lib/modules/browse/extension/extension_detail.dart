@@ -33,7 +33,6 @@ import 'package:mangayomi/services/reconcile_mihon_sources.dart';
 import 'package:mangayomi/services/uninstall_extension.dart';
 import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 import 'package:mangayomi/utils/language.dart';
-import 'package:mangayomi/repositories/db_write_queue.dart';
 import 'package:mangayomi/repositories/source_repository.dart';
 import 'package:mangayomi/utils/ascii_json.dart';
 
@@ -175,12 +174,13 @@ class _ExtensionDetailState extends ConsumerState<ExtensionDetail> {
     }
 
     final generation = ++_preferencePollGeneration;
+    bool current() => mounted && generation == _preferencePollGeneration;
     setState(() => _isRefreshingPreferences = true);
     final previous = sourcePreference ?? const <SourcePreference>[];
-    final client = MClient.init(reqcopyWith: {'useDartHttpClient': true});
     try {
+      final client = MClient.init(reqcopyWith: {'useDartHttpClient': true});
       await MExtensionServerPlatform(ref).startServer();
-      if (!mounted) return;
+      if (!current()) return;
       final proxyServer = ref.read(androidProxyServerStateProvider);
       var fresh = await fetchPreferencesDalvik(
         client,
@@ -189,6 +189,7 @@ class _ExtensionDetailState extends ConsumerState<ExtensionDetail> {
         preferences: previous,
         changedPreferenceKey: changedPreference?.key,
       );
+      if (!current()) return;
       var appliedPreferences = previous;
       final changedKey = changedPreference?.key;
       if (fresh != null && changedKey != null) {
@@ -208,30 +209,30 @@ class _ExtensionDetailState extends ConsumerState<ExtensionDetail> {
         );
       }
 
-      if (fresh == null) return;
+      if (fresh == null || !current()) return;
       var merged = mergeMihonPreferenceValues(fresh, appliedPreferences);
-      source.preferenceList = asciiJson(
-        jsonEncode(merged.map((preference) => preference.toJson()).toList()),
+      final stored = await applyMihonPreferenceRefresh(
+        requested: source,
+        preferences: asciiJson(
+          jsonEncode(merged.map((p) => p.toJson()).toList()),
+        ),
+        isCurrent: current,
+        accepted: changedKey == null
+            ? null
+            : merged.where((p) => p.key == changedKey).firstOrNull,
       );
-      if (changedKey != null) {
-        final acceptedPreference = merged
-            .where((preference) => preference.key == changedKey)
-            .firstOrNull;
-        if (acceptedPreference != null) {
-          setPreferenceSetting(acceptedPreference, source);
-        }
-      }
-      await dbWriteQueue.run(
-        () => isar.writeTxn(() => isar.sources.put(source)),
-      );
+      if (stored == null || !current()) return;
+      source = stored;
       final descriptors = await fetchMihonSourceDescriptors(
         client,
         source,
         proxyServer,
         preferences: merged,
       );
+      if (!current()) return;
       if (descriptors != null) {
         await reconcileMihonFactorySources(source, descriptors);
+        if (!current()) return;
         final canonical = isar.sources.getSync(source.id!);
         if (canonical != null) {
           source = canonical;
@@ -279,7 +280,8 @@ class _ExtensionDetailState extends ConsumerState<ExtensionDetail> {
         proxyServer,
         preferences: merged,
       );
-      if (refreshed == null || !current()) continue;
+      if (!current()) return;
+      if (refreshed == null) continue;
       final previousJson = asciiJson(
         jsonEncode(merged.map((p) => p.toJson()).toList()),
       );
@@ -288,11 +290,13 @@ class _ExtensionDetailState extends ConsumerState<ExtensionDetail> {
         jsonEncode(merged.map((p) => p.toJson()).toList()),
       );
       if (mergedJson == previousJson) continue;
-      source.preferenceList = mergedJson;
-      await dbWriteQueue.run(
-        () => isar.writeTxn(() => isar.sources.put(source)),
+      final stored = await applyMihonPreferenceRefresh(
+        requested: source,
+        preferences: mergedJson,
+        isCurrent: current,
       );
-      if (!current()) return;
+      if (stored == null || !current()) return;
+      source = stored;
       setState(() => sourcePreference = merged);
     }
   }
@@ -555,6 +559,7 @@ class _ExtensionDetailState extends ConsumerState<ExtensionDetail> {
                                 const SizedBox(width: 15),
                                 TextButton(
                                   onPressed: () async {
+                                    _preferencePollGeneration++;
                                     final syncNotifier = ref.read(
                                       synchingProvider(syncId: 1).notifier,
                                     );

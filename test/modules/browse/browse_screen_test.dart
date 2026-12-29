@@ -23,6 +23,7 @@ import 'package:mangayomi/providers/reader_state_provider.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
 import 'package:mangayomi/repositories/db_write_queue.dart';
 import 'package:mangayomi/repositories/source_repository.dart';
+import 'package:mangayomi/services/extension_preferences_service.dart';
 import 'package:mangayomi/services/fetch_item_sources.dart';
 import 'package:shiori/shiori.dart';
 
@@ -149,6 +150,42 @@ void main() {
           null,
         ]),
       );
+    },
+  );
+
+  test(
+    'late preference refreshes preserve pins and never restore an old APK',
+    () async {
+      dbWriteQueue.reset();
+      const id = 820;
+      final original = Source(id: id, sourceCode: 'apk', isAdded: true)
+        ..sourceCodeLanguage = SourceCodeLanguage.mihon;
+      await db.writeTxn(() => db.sources.put(original));
+      addTearDown(() => db.writeTxn(() => db.sources.delete(id)));
+
+      final stored = (await db.sources.get(id))!..isPinned = true;
+      await db.writeTxn(() => db.sources.put(stored));
+      Future<Source?> refresh(Source requested, {bool current = true}) =>
+          applyMihonPreferenceRefresh(
+            requested: requested,
+            preferences: '[]',
+            isCurrent: () => current,
+          );
+      expect(await refresh(original, current: false), isNull);
+      expect((await db.sources.get(id))!.preferenceList, isNull);
+      final updated = await refresh(original);
+      expect(updated!.isPinned, isTrue);
+      expect(updated.preferenceList, '[]');
+      expect(await refresh(original), isNull);
+
+      final replacement = (await db.sources.get(id))!
+        ..sourceCode = 'updated apk';
+      await db.writeTxn(() => db.sources.put(replacement));
+      expect(await refresh(updated), isNull);
+      expect((await db.sources.get(id))!.sourceCode, 'updated apk');
+      await db.writeTxn(() => db.sources.delete(id));
+      expect(await refresh(replacement), isNull);
+      expect(await db.sources.get(id), isNull);
     },
   );
 

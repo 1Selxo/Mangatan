@@ -13,6 +13,39 @@ import 'package:mangayomi/main.dart';
 import 'package:mangayomi/eval/aidoku/aidoku_ext_dart.dart' as aidoku;
 import 'package:mangayomi/utils/ascii_json.dart';
 
+/// A preferences request can outlive the settings page or the installation.
+/// Merge the new values into the current row so a late reply cannot reinstall
+/// a deleted APK, roll back an update, or overwrite an unrelated pin change.
+Future<Source?> applyMihonPreferenceRefresh({
+  required Source requested,
+  required String preferences,
+  required bool Function() isCurrent,
+  SourcePreference? accepted,
+}) => sourceRepository.transaction<Source?>(() {
+  final id = requested.id;
+  if (!isCurrent() || id == null) return null;
+  final stored = sourceRepository.getById(id);
+  if (stored == null ||
+      stored.sourceCodeLanguage != SourceCodeLanguage.mihon ||
+      stored.sourceCode?.isNotEmpty != true ||
+      stored.sourceCode != requested.sourceCode ||
+      stored.sourceCodeUrl != requested.sourceCodeUrl ||
+      stored.version != requested.version ||
+      stored.preferenceList != requested.preferenceList) {
+    return null;
+  }
+  if (accepted != null) {
+    // The accepted key is in the new list. setPreferenceSetting persists
+    // that list together with the per-key value in its own transaction.
+    stored.preferenceList = preferences;
+    setPreferenceSetting(accepted, stored);
+  } else if (stored.preferenceList != preferences) {
+    stored.preferenceList = preferences;
+    isar.writeTxnSync(() => isar.sources.putSync(stored));
+  }
+  return stored;
+});
+
 // Written synchronously: extensions read a value back through the database
 // right after setting it, and a queued write would return the stale value.
 void setPreferenceSetting(SourcePreference sourcePreference, Source source) {

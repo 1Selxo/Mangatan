@@ -115,6 +115,26 @@ void main() {
   });
 
   test(
+    'an idle backend releases the previous caller’s async context',
+    () async {
+      final backend = HoshidictsLookupBackend.instance;
+      var scheduled = 0;
+      final first = Zone.current.fork(
+        specification: ZoneSpecification(
+          scheduleMicrotask: (_, parent, zone, task) {
+            scheduled++;
+            parent.scheduleMicrotask(zone, task);
+          },
+        ),
+      );
+      await first.run(backend.clearSession);
+      final before = scheduled;
+      await backend.clearSession();
+      expect(scheduled, before);
+    },
+  );
+
+  test(
     'file changes release mappings and queue fresh lookups until commit',
     () async {
       final backend = HoshidictsLookupBackend.instance;

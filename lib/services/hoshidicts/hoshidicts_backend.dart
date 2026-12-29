@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -27,7 +28,7 @@ class HoshidictsLookupBackend {
   Future<hoshidicts.HoshiLookupSession>? _initializing;
   bool _configured = false;
   String? _configuredProfileKey;
-  Future<void> _queryQueue = Future.value();
+  Future<void>? _queryQueue;
   int _queryGeneration = 0;
   final Map<_LookupRequest, List<HoshiLookupResult>> _lookupCache = {};
   final Map<_LookupRequest, Future<List<HoshiLookupResult>>> _lookupsInFlight =
@@ -445,10 +446,19 @@ class HoshidictsLookupBackend {
     _stylesInFlight.clear();
   }
 
-  Future<T> _enqueueQuery<T>(Future<T> Function() operation) {
-    final result = _queryQueue.then((_) => operation());
-    _queryQueue = result.then<void>((_) {}, onError: (_, _) {});
-    return result;
+  Future<T> _enqueueQuery<T>(Future<T> Function() operation) async {
+    // Store only active work. A completed Future retains its originating
+    // zone and schedules later listeners there even after that owner closed.
+    final previous = _queryQueue;
+    final finished = Completer<void>();
+    _queryQueue = finished.future;
+    try {
+      if (previous != null) await previous;
+      return await operation();
+    } finally {
+      if (identical(_queryQueue, finished.future)) _queryQueue = null;
+      finished.complete();
+    }
   }
 
   bool _matchesConfiguredProfile(

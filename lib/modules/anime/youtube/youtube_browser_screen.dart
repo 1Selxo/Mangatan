@@ -6,7 +6,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mangayomi/main.dart';
+import 'package:mangayomi/modules/webview/browser_unavailable.dart';
 import 'package:mangayomi/services/youtube/youtube_service.dart';
+import 'package:mangayomi/utils/error_toast.dart';
 
 const _youtubeHomeUrl = 'https://m.youtube.com/';
 const _youtubeBridgeName = 'openYouTubeVideo';
@@ -163,6 +165,9 @@ class _YouTubeBrowserScreenState extends State<YouTubeBrowserScreen> {
   Webview? _desktopWebview;
   double _progress = 0;
   String _title = 'YouTube';
+  Timer? _startupTimer;
+  bool _browserUnavailable = false;
+  String _initialUrl = _youtubeHomeUrl;
   bool _openingVideo = false;
   bool _externalWindowClosed = false;
   // The published desktop_webview_window cannot hide its window, so the
@@ -184,33 +189,82 @@ class _YouTubeBrowserScreenState extends State<YouTubeBrowserScreen> {
     super.initState();
     if (_usesExternalWindow) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _openDesktop());
+    } else if (defaultTargetPlatform == TargetPlatform.windows) {
+      // Failed WebView2 initialization can leave the widget blank without
+      // delivering onWebViewCreated or an onReceivedError callback.
+      _watchStartup();
     }
   }
 
   @override
   void dispose() {
     _disposing = true;
+    _startupTimer?.cancel();
     _youtube.close();
-    if (!_externalWindowClosed) _desktopWebview?.close();
+    final view = _desktopWebview;
+    if (view != null && !_externalWindowClosed) unawaited(_closeDesktop(view));
     super.dispose();
+  }
+
+  void _watchStartup() {
+    _startupTimer?.cancel();
+    _startupTimer = Timer(browserStartupTimeout, () {
+      _showOpenFailure(TimeoutException('Browser creation timed out'));
+    });
+  }
+
+  void _showOpenFailure(Object error, [StackTrace? stack]) {
+    _startupTimer?.cancel();
+    if (!mounted || _disposing || _browserUnavailable) return;
+    recordError(error, stack: stack, source: 'YouTube browser startup');
+    setState(() => _browserUnavailable = true);
+  }
+
+  void _browserReady() {
+    _startupTimer?.cancel();
+    if (_browserUnavailable) setState(() => _browserUnavailable = false);
+  }
+
+  Future<void> _closeDesktop(Webview view) async {
+    try {
+      await view.close();
+    } catch (error, stack) {
+      recordError(error, stack: stack, source: 'YouTube browser close');
+    }
   }
 
   Future<void> _openDesktop({String initialUrl = _youtubeHomeUrl}) async {
     if (!mounted) return;
-    final view = await WebviewWindow.create(
-      configuration: const CreateConfiguration(
-        title: 'Mangatan - YouTube',
-        openMaximized: true,
-      ),
-    );
-    if (!mounted) {
-      view.close();
-      return;
-    }
-    _desktopWebview = view;
-    view
-      ..addScriptToExecuteOnDocumentCreated(youtubeInterceptScript)
-      ..setOnUrlRequestCallback((url) {
+    _initialUrl = initialUrl;
+    _watchStartup();
+    try {
+      final view = await WebviewWindow.create(
+        configuration: const CreateConfiguration(
+          title: 'Mangatan - YouTube',
+          openMaximized: true,
+        ),
+      );
+      if (!mounted) {
+        await _closeDesktop(view);
+        return;
+      }
+      _desktopWebview = view;
+      unawaited(
+        view.onClose.then((_) {
+          if (identical(_windowClosedForPlayback, view)) {
+            _windowClosedForPlayback = null;
+            return;
+          }
+          if (!identical(_desktopWebview, view)) return;
+          _desktopWebview = null;
+          _externalWindowClosed = true;
+          _startupTimer?.cancel();
+          if (mounted && !_disposing && !_openingVideo) context.pop();
+        }),
+      );
+      await view.addScriptToExecuteOnDocumentCreated(youtubeInterceptScript);
+      if (!mounted || view != _desktopWebview) return;
+      await view.setOnUrlRequestCallback((url) {
         final bridgedUrl = _desktopBridgeVideoUrl(url);
         final playableUrl = bridgedUrl ?? url;
         final videoId = directYouTubeVideoId(playableUrl);
@@ -220,16 +274,17 @@ class _YouTubeBrowserScreenState extends State<YouTubeBrowserScreen> {
           return false;
         }
         return true;
-      })
-      ..launch(initialUrl);
-    view.onClose.whenComplete(() {
-      if (identical(_windowClosedForPlayback, view)) {
-        _windowClosedForPlayback = null;
-        return;
-      }
-      _externalWindowClosed = true;
-      if (mounted && !_disposing && !_openingVideo) context.pop();
-    });
+      });
+      if (!mounted || view != _desktopWebview) return;
+      await view.launch(initialUrl);
+      if (mounted && view == _desktopWebview) _browserReady();
+    } catch (error, stack) {
+      if (!mounted || _externalWindowClosed) return;
+      _showOpenFailure(error, stack);
+      final view = _desktopWebview;
+      _desktopWebview = null;
+      if (view != null) await _closeDesktop(view);
+    }
   }
 
   void _installBridge(InAppWebViewController controller) {
@@ -290,7 +345,7 @@ class _YouTubeBrowserScreenState extends State<YouTubeBrowserScreen> {
 
   Future<void> _openVideo(String url) async {
     final videoId = directYouTubeVideoId(url);
-    if (videoId == null || _openingVideo) return;
+    if (!mounted || _disposing || videoId == null || _openingVideo) return;
     if (videoId == _sitePlaybackVideoId) return;
     final now = DateTime.now();
     if (_lastVideoId == videoId &&
@@ -317,7 +372,7 @@ class _YouTubeBrowserScreenState extends State<YouTubeBrowserScreen> {
       if (view != null) {
         _windowClosedForPlayback = view;
         _desktopWebview = null;
-        view.close();
+        unawaited(_closeDesktop(view));
       }
       await context.push('/animePlayerView', extra: chapterId);
       if (view != null && mounted && !_disposing) {
@@ -337,7 +392,7 @@ class _YouTubeBrowserScreenState extends State<YouTubeBrowserScreen> {
       }
     } finally {
       _openingVideo = false;
-      if (extractionError != null && !_externalWindowClosed) {
+      if (mounted && extractionError != null && !_externalWindowClosed) {
         if (_usesExternalWindow) {
           _desktopWebview?.launch(url);
         } else {
@@ -430,9 +485,11 @@ class _YouTubeBrowserScreenState extends State<YouTubeBrowserScreen> {
             ),
           ],
         ),
-        body: const Center(
-          child: Text('YouTube is open in its browser window.'),
-        ),
+        body: _browserUnavailable
+            ? BrowserUnavailable(url: _initialUrl)
+            : const Center(
+                child: Text('YouTube is open in its browser window.'),
+              ),
       );
     }
 
@@ -456,64 +513,76 @@ class _YouTubeBrowserScreenState extends State<YouTubeBrowserScreen> {
               icon: const Icon(Icons.settings_rounded),
             ),
           ],
-          bottom: _progress < 1
+          bottom: !_browserUnavailable && _progress < 1
               ? PreferredSize(
                   preferredSize: const Size.fromHeight(3),
                   child: LinearProgressIndicator(value: _progress),
                 )
               : null,
         ),
-        body: InAppWebView(
-          webViewEnvironment: webViewEnvironment,
-          initialUrlRequest: URLRequest(url: WebUri(_youtubeHomeUrl)),
-          initialSettings: InAppWebViewSettings(
-            isInspectable: kDebugMode,
-            javaScriptEnabled: true,
-            domStorageEnabled: true,
-            databaseEnabled: true,
-            mediaPlaybackRequiresUserGesture: false,
-            useShouldOverrideUrlLoading: true,
-            supportMultipleWindows: false,
-            thirdPartyCookiesEnabled: true,
-            sharedCookiesEnabled: true,
-          ),
-          onWebViewCreated: (controller) {
-            _controller = controller;
-            _installBridge(controller);
-          },
-          shouldOverrideUrlLoading: (_, action) {
-            if (action.isForMainFrame == false) {
-              return Future.value(NavigationActionPolicy.ALLOW);
-            }
-            return _handleNavigation(action.request.url?.toString());
-          },
-          onLoadStart: (_, url) async {
-            final value = url?.toString();
-            final videoId = directYouTubeVideoId(value ?? '');
-            if (videoId != null && videoId != _sitePlaybackVideoId) {
-              unawaited(_openVideo(value!));
-            }
-          },
-          onLoadStop: (controller, url) async {
-            _updateProgress(100);
-            _updateTitle(await controller.getTitle());
-            await _injectInterception();
-            final value = url?.toString();
-            final videoId = directYouTubeVideoId(value ?? '');
-            if (videoId != null && videoId != _sitePlaybackVideoId) {
-              unawaited(_openVideo(value!));
-            }
-          },
-          onProgressChanged: (_, progress) => _updateProgress(progress),
-          onTitleChanged: (_, title) => _updateTitle(title),
-          onUpdateVisitedHistory: (_, url, _) async {
-            await _injectInterception();
-            final value = url?.toString();
-            final videoId = directYouTubeVideoId(value ?? '');
-            if (videoId != null && videoId != _sitePlaybackVideoId) {
-              unawaited(_openVideo(value!));
-            }
-          },
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            // A late native creation must still have a mounted platform view.
+            Visibility(
+              visible: !_browserUnavailable,
+              maintainState: true,
+              child: InAppWebView(
+                webViewEnvironment: webViewEnvironment,
+                initialUrlRequest: URLRequest(url: WebUri(_youtubeHomeUrl)),
+                initialSettings: InAppWebViewSettings(
+                  isInspectable: kDebugMode,
+                  javaScriptEnabled: true,
+                  domStorageEnabled: true,
+                  databaseEnabled: true,
+                  mediaPlaybackRequiresUserGesture: false,
+                  useShouldOverrideUrlLoading: true,
+                  supportMultipleWindows: false,
+                  thirdPartyCookiesEnabled: true,
+                  sharedCookiesEnabled: true,
+                ),
+                onWebViewCreated: (controller) {
+                  if (!mounted) return;
+                  _browserReady();
+                  _controller = controller;
+                  _installBridge(controller);
+                },
+                shouldOverrideUrlLoading: (_, action) {
+                  if (action.isForMainFrame == false) {
+                    return Future.value(NavigationActionPolicy.ALLOW);
+                  }
+                  return _handleNavigation(action.request.url?.toString());
+                },
+                onLoadStart: (_, url) async {
+                  final value = url?.toString();
+                  final videoId = directYouTubeVideoId(value ?? '');
+                  if (videoId != null && videoId != _sitePlaybackVideoId) {
+                    unawaited(_openVideo(value!));
+                  }
+                },
+                onLoadStop: (controller, url) async {
+                  _updateProgress(100);
+                  _updateTitle(await controller.getTitle());
+                  final value = url?.toString();
+                  final videoId = directYouTubeVideoId(value ?? '');
+                  if (videoId != null && videoId != _sitePlaybackVideoId) {
+                    unawaited(_openVideo(value!));
+                  }
+                },
+                onProgressChanged: (_, progress) => _updateProgress(progress),
+                onTitleChanged: (_, title) => _updateTitle(title),
+                onUpdateVisitedHistory: (_, url, _) async {
+                  await _injectInterception();
+                  final value = url?.toString();
+                  final videoId = directYouTubeVideoId(value ?? '');
+                  if (videoId != null && videoId != _sitePlaybackVideoId) {
+                    unawaited(_openVideo(value!));
+                  }
+                },
+              ),
+            ),
+            if (_browserUnavailable) BrowserUnavailable(url: _initialUrl),
+          ],
         ),
       ),
     );

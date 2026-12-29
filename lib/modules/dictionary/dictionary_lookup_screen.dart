@@ -227,13 +227,14 @@ class _DictionaryLookupScreenState extends State<DictionaryLookupScreen> {
                                       borderRadius: BorderRadius.circular(12),
                                       clipBehavior: Clip.antiAlias,
                                       child: HoshiDictionaryPopup(
-                                        linuxFallback: (_) =>
+                                        nativeFallback: (_, results) =>
                                             DictionaryLookupResultsView(
                                               key: ValueKey((
                                                 data.preferences,
                                                 _lookupRevision,
                                               )),
                                               text: _lookupText,
+                                              initialResults: results,
                                               miningContext: MiningContext(
                                                 sentence: _lookupText,
                                               ),

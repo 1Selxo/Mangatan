@@ -40,31 +40,37 @@ Widget _dictionaryPopupRenderer({
   onTextSelected,
   VoidCallback? onTapOutside,
 }) {
-  Widget buildNative(MiningContext context) => DictionaryLookupResultsView(
+  Widget buildNative(
+    MiningContext? context,
+    Future<List<HoshiLookupResult>>? results,
+  ) => DictionaryLookupResultsView(
     text: text,
-    miningContext: context,
+    miningContext: context ?? const MiningContext(),
     profile: profile,
-    initialResults: initialResults,
+    initialResults: results,
     preferences: preferences,
     onMatchChanged: onMatchChanged,
     compact: true,
+    showAnkiButton: context != null,
     maxResults: hoshiPopupMaxResults,
     scanLength: hoshiPopupScanLength,
   );
 
   return HoshiDictionaryPopup(
     key: key,
-    linuxFallback: (_) {
-      if (miningContext is MiningContext) return buildNative(miningContext);
+    nativeFallback: (_, results) {
+      if (miningContext is MiningContext) {
+        return buildNative(miningContext, results);
+      }
+      // A pending or failed screenshot should only delay Anki export.
       return FutureBuilder<MiningContext?>(
         future: Future<MiningContext?>.value(miningContext),
-        builder: (context, snapshot) {
-          final resolved = snapshot.data;
-          if (resolved == null) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          return buildNative(resolved);
-        },
+        builder: (context, snapshot) => buildNative(
+          snapshot.connectionState == ConnectionState.done
+              ? snapshot.data
+              : null,
+          results,
+        ),
       );
     },
     controller: controller,
@@ -296,6 +302,10 @@ class _DictionaryPopupHostController {
           scanLength: hoshiPopupScanLength,
           profile: profile,
         );
+    // The overlay may still be loading or be dismissed before resolve()
+    // subscribes. Observe errors immediately without consuming the retryable
+    // Future that will be passed to the renderer.
+    results.ignore();
     final Future<MiningContext?> miningContextFuture =
         resolvedMiningContext != null
         ? Future<MiningContext?>.value(resolvedMiningContext)
@@ -405,6 +415,23 @@ class _DictionaryChildPopup {
   final _DictionaryPopupRequest request;
   final Rect rect;
   final controller = HoshiDictionaryPopupController();
+}
+
+/// A miss suppresses the child. A failure should still open it with the
+/// original future, so the renderer can offer a retry without highlighting
+/// an unknown span in the parent.
+@visibleForTesting
+Future<int?> dictionaryPopupChildMatchLength(
+  Future<List<HoshiLookupResult>> lookup,
+) async {
+  final List<HoshiLookupResult> results;
+  try {
+    results = await lookup;
+  } catch (_) {
+    return 0;
+  }
+  // selection.js walks a code point at a time, including supplementary Han.
+  return results.isEmpty ? null : results.first.matched.runes.length;
 }
 
 /// The root has its own persistent WebView. On Windows, keep three more for
@@ -764,11 +791,10 @@ class _DictionaryPopupOverlayHostState
       query,
       profile: _request.profile,
     );
-    final results = await resultsFuture;
-    if (!mounted || !_children.isCurrent(generation) || results.isEmpty) {
+    final matched = await dictionaryPopupChildMatchLength(resultsFuture);
+    if (!mounted || !_children.isCurrent(generation) || matched == null) {
       return 0;
     }
-    final matched = results.first.matched.length;
     final anchor = dictionaryPopupChildAnchor(
       parentRect: parentRect,
       localSelectionRect: selection.rect,
@@ -1097,6 +1123,9 @@ class DictionaryLookupPopup extends StatelessWidget {
               profile: resolvedProfile,
             ),
           );
+    // A speculative hover may never be presented.
+    if (query.isEmpty) profileFuture.ignore();
+    results.ignore();
     return DictionaryLookupPrefetch._(
       text: query,
       profile: profileFuture,
@@ -1272,6 +1301,8 @@ bool _sameDictionaryProfileContext(MiningContext left, MiningContext right) =>
 
 class _DictionaryLookupResultsViewState
     extends State<DictionaryLookupResultsView> {
+  int _generation = 0;
+  int _matchLength = 0;
   late Future<_LookupPayload> _future = _lookup();
   bool _exporting = false;
   AnkiExportJobController? _activeExportJob;
@@ -1297,28 +1328,41 @@ class _DictionaryLookupResultsViewState
           widget.miningContext,
         )) {
       _future = _lookup();
+    } else if (_matchLength > 0 &&
+        oldWidget.onMatchChanged != widget.onMatchChanged) {
+      // A prefetch may finish offstage, before the reader has a highlight
+      // callback. Replay the match once that same result is made visible.
+      final generation = _generation;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && generation == _generation) {
+          widget.onMatchChanged?.call(_matchLength);
+        }
+      });
     }
   }
 
-  Future<_LookupPayload> _lookup() async {
+  Future<_LookupPayload> _lookup({bool retry = false}) async {
+    final generation = ++_generation;
+    _matchLength = 0;
+    final request = widget;
     final profile =
-        widget.profile ??
+        request.profile ??
         await DictionaryProfileResolver.resolveMiningContext(
-          widget.miningContext,
+          request.miningContext,
         );
     final preferences =
-        widget.preferences ??
+        request.preferences ??
         await MiningPreferences.getDictionaryPopupPreferences();
-    final lookupText = widget.text.trim();
-    if (lookupText.isEmpty) {
+    final lookupText = request.text.trim();
+    if (!mounted || generation != _generation || lookupText.isEmpty) {
       return _LookupPayload.empty(preferences, profile);
     }
     final values = await Future.wait<dynamic>([
-      widget.initialResults ??
+      (retry ? null : request.initialResults) ??
           DictionaryReadFacade.instance.lookup(
             lookupText,
-            maxResults: widget.maxResults,
-            scanLength: widget.scanLength,
+            maxResults: request.maxResults,
+            scanLength: request.scanLength,
             profile: profile,
           ),
       DictionaryReadFacade.instance
@@ -1326,8 +1370,9 @@ class _DictionaryLookupResultsViewState
           .catchError((_) => <HoshiDictionaryStyle>[]),
     ]);
     final results = values[0] as List<HoshiLookupResult>;
-    if (results.isNotEmpty) {
-      widget.onMatchChanged?.call(results.first.matched.length);
+    if (mounted && generation == _generation && results.isNotEmpty) {
+      _matchLength = results.first.matched.length;
+      widget.onMatchChanged?.call(_matchLength);
     }
     final styles = values[1] as List<HoshiDictionaryStyle>;
     return _LookupPayload(
@@ -1428,7 +1473,13 @@ class _DictionaryLookupResultsViewState
           return const Center(child: CircularProgressIndicator());
         }
         if (snapshot.hasError) {
-          return _EmptyLookupState(text: 'Lookup failed: ${snapshot.error}');
+          return Center(
+            child: TextButton.icon(
+              onPressed: () => setState(() => _future = _lookup(retry: true)),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Dictionary lookup failed. Retry lookup'),
+            ),
+          );
         }
         final payload = snapshot.data;
         if (payload == null) {

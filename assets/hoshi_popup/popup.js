@@ -116,6 +116,11 @@ function scopeDictionaryStyleRules(rules, scopeSelector) {
     }
 }
 
+function dictionaryStyle(name) {
+    const css = window.dictionaryStyles?.[name];
+    return typeof css === 'string' ? css : '';
+}
+
 function installScopedDictionaryStyle(dictWrapper, css) {
     if (!css.trim()) return;
 
@@ -429,8 +434,7 @@ function appendExpressionText(parent, text) {
             event.preventDefault();
             event.stopPropagation();
             if (hasPopupTextSelection()) return;
-            const count = await webkit.messageHandlers.kanjiLookup.postMessage(character);
-            if (count > 0) redirect(count);
+            await followDictionaryLink(webkit.messageHandlers.kanjiLookup, character);
         });
         parent.appendChild(link);
     }
@@ -596,7 +600,7 @@ function constructSingleGlossaryHtml(entryIndex) {
     }
     
     const entry = window.lookupEntries[entryIndex];
-    const glossaries = {};
+    const glossaries = Object.create(null);
     
     let lastDict = null;
     let currentGlossary = '';
@@ -607,7 +611,7 @@ function constructSingleGlossaryHtml(entryIndex) {
         }
         
         let html = `<div style="text-align: left;" class="yomitan-glossary"><ol>${currentGlossary}</ol>`;
-        const css = window.dictionaryStyles?.[lastDict] ?? '';
+        const css = dictionaryStyle(lastDict);
         if (css) {
             const scopedCss = constructDictCss(css, lastDict);
             const formatted = scopedCss
@@ -669,7 +673,7 @@ function constructGlossaryHtml(entryIndex) {
     
     const entry = window.lookupEntries[entryIndex];
     let glossaryItems = '';
-    const styles = {};
+    const styles = Object.create(null);
     let lastDict = '';
     let prevTags = null;
     let index = 0;
@@ -704,7 +708,7 @@ function constructGlossaryHtml(entryIndex) {
         glossaryItems += `<li data-dictionary="${dictName}"><i>${label}</i> <span>${content}</span></li>`;
         prevTags = currentTags;
         
-        const css = window.dictionaryStyles?.[dictName];
+        const css = dictionaryStyle(dictName);
         if (css && !styles[dictName]) {
             styles[dictName] = css;
         }
@@ -1207,10 +1211,7 @@ function renderStructuredContent(parent, node, language = null, dictName = null,
             } else {
                 const i = node.href.indexOf('?');
                 const query = i < 0 ? null : new URLSearchParams(node.href.slice(i + 1)).get('query');
-                const count = query ? await webkit.messageHandlers.lookupRedirect.postMessage(query) : 0;
-                if (count > 0) {
-                    redirect(count);
-                }
+                if (query) await followDictionaryLink(webkit.messageHandlers.lookupRedirect, query);
             }
         };
     }
@@ -1958,7 +1959,7 @@ function createGlossarySection(dictName, contents, initiallyOpen, entryIdx) {
     dictWrapper.setAttribute('data-dictionary', dictName);
     dictWrapper.style.color = 'var(--text-color)';
     
-    const dictStyle = window.dictionaryStyles?.[dictName] ?? '';
+    const dictStyle = dictionaryStyle(dictName);
     installScopedDictionaryStyle(dictWrapper, dictStyle);
     
     const termTags = [...new Set(parseTags(contents[0]?.termTags))];
@@ -2015,11 +2016,19 @@ function createGlossarySection(dictName, contents, initiallyOpen, entryIdx) {
 
 const backStack = [];
 const forwardStack = [];
+let pageRender = null;
+
+async function followDictionaryLink(handler, query) {
+    const source = pageRender;
+    const count = await handler.postMessage(query);
+    if (count > 0 && pageRender === source) redirect(count);
+}
 
 function reportNavigationState() {
     webkit.messageHandlers.navigationChanged.postMessage({
         canGoBack: backStack.length > 0,
         canGoForward: forwardStack.length > 0,
+        historyIndex: backStack.length,
     });
 }
 
@@ -2045,7 +2054,9 @@ function redirect(count) {
 function snapshot() {
     const container = document.getElementById('entries-container');
     return {
-        nodes: [...container.childNodes],
+        // A click can occur between frames of a multi-dictionary render.
+        // Restore a completed page as-is, or rebuild an interrupted one.
+        nodes: pageRender?.complete ? [...container.childNodes] : null,
         scrollTop: document.scrollingElement.scrollTop,
         lookupEntries: window.lookupEntries,
         entryCount: window.entryCount,
@@ -2055,12 +2066,18 @@ function snapshot() {
 function restore(s) {
     const container = document.getElementById('entries-container');
     resetDictionaryMediaObserver();
-    container.replaceChildren(...s.nodes);
-    observePendingDictionaryMedia(container);
+    pageRender = null;
+    container.replaceChildren(...(s.nodes || []));
     window.lookupEntries = s.lookupEntries;
     window.entryCount = s.entryCount;
     resetAudioCaches();
     selectedDictionaries = {};
+    if (s.nodes) {
+        pageRender = { complete: true };
+        observePendingDictionaryMedia(container);
+    } else {
+        window.renderPopup();
+    }
     requestAnimationFrame(reportButtonRects);
     requestAnimationFrame(() => {
         document.scrollingElement.scrollTop = s.scrollTop;
@@ -2072,12 +2089,14 @@ function navigate(org, to) {
         return;
     }
     to.push(snapshot());
-    restore(org.pop());
+    const page = org.pop();
     reportNavigationState();
+    restore(page);
 }
 window.navigateBack = () => navigate(backStack, forwardStack);
 window.navigateForward = () => navigate(forwardStack, backStack);
 window.resetHoshiNavigation = () => {
+    pageRender = null;
     resetDictionaryMediaObserver();
     // A reused popup may now belong to a different parent or mining context.
     selectedDictionaries = {};
@@ -2155,7 +2174,10 @@ window.renderPopup = function() {
         return;
     }
     const renderToken = window.__mangayomiHoshiRenderToken;
-    const isCurrentRender = () => renderToken === window.__mangayomiHoshiRenderToken;
+    // One lookup token can span several redirects and history restorations.
+    const page = { complete: false };
+    pageRender = page;
+    const isCurrentRender = () => pageRender === page && renderToken === window.__mangayomiHoshiRenderToken;
     
     (async () => {
         for (let idx = 0; idx < window.entryCount; idx++) {
@@ -2206,7 +2228,7 @@ window.renderPopup = function() {
             const glossarySections = el('div', { className: 'glossary-sections' });
             entryDiv.appendChild(glossarySections);
             
-            const grouped = {};
+            const grouped = Object.create(null);
             entry.glossaries.forEach(g => {
                 (grouped[g.dictionary] ??= []).push({
                     content: g.content,
@@ -2247,8 +2269,13 @@ window.renderPopup = function() {
                 }
             });
         });
-    })();
-    
+        page.complete = true;
+    })().catch(() => {
+        if (isCurrentRender()) {
+            window.hoshiBridge?.messageHandlers?.renderFailed?.postMessage(renderToken);
+        }
+    });
+
     if (window.twoColumnLayout && !document.getElementById('popup-two-column-layout')) {
         const layoutStyle = document.createElement('style');
         layoutStyle.id = 'popup-two-column-layout';

@@ -90,7 +90,7 @@ class HoshiDictionaryPopup extends StatefulWidget {
     required this.preferences,
     required this.onMatchChanged,
     required this.onDismiss,
-    required this.linuxFallback,
+    required this.nativeFallback,
     this.onLoadingChanged,
     this.onLookupError,
     this.onNavigationChanged,
@@ -106,7 +106,10 @@ class HoshiDictionaryPopup extends StatefulWidget {
   final DictionaryPopupPreferences preferences;
   final ValueChanged<int> onMatchChanged;
   final VoidCallback onDismiss;
-  final WidgetBuilder linuxFallback;
+
+  /// The Flutter view receives the current lookup, including a successful retry.
+  final Widget Function(BuildContext, Future<List<HoshiLookupResult>>?)
+  nativeFallback;
   final ValueChanged<bool>? onLoadingChanged;
   final ValueChanged<Object>? onLookupError;
   final ValueChanged<HoshiDictionaryNavigationState>? onNavigationChanged;
@@ -119,12 +122,21 @@ class HoshiDictionaryPopup extends StatefulWidget {
 }
 
 class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
+  static const _webViewTimeout = Duration(seconds: 5);
+  Timer? _webViewStartup;
   Future<_HoshiPopupData>? _shellFuture;
   late Future<Map<String, String>> _stylesFuture;
   ReaderBrowser? _controller;
-  bool _webKitFailed = false;
+  bool _useNativeView = false;
+  bool _lookupFailed = false;
+  bool _retrying = false;
+  Future<List<HoshiLookupResult>>? _activeLookup;
   List<HoshiLookupResult> _results = const [];
   List<Map<String, dynamic>> _entries = const [];
+  // The browser restores DOM nodes on back/forward. Anki needs the original
+  // native terms for that same page, including data omitted from the DOM.
+  final _pages = <({String query, List<HoshiLookupResult> results})>[];
+  int _pageIndex = 0;
   bool _exporting = false;
   AnkiExportJobController? _activeExportJob;
   StreamSubscription<AnkiExportJobState>? _exportJobSubscription;
@@ -139,7 +151,6 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
   String? _requestedQuery;
   String? _resultQuery;
   String? _renderedQuery;
-  String _emptyMessage = 'No dictionary results found.';
 
   @override
   void initState() {
@@ -170,9 +181,22 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
       _resultQuery = null;
       _renderedQuery = null;
     }
-    if (_webKitFailed) return;
     final profileChanged =
+        !identical(oldWidget.profile, widget.profile) &&
         _profileRevision(oldWidget.profile) != _profileRevision(widget.profile);
+    final lookupChanged =
+        reassigned ||
+        oldWidget.text != widget.text ||
+        profileChanged ||
+        oldWidget.initialResults != widget.initialResults;
+    if (_useNativeView) {
+      if (lookupChanged) {
+        _activeLookup = widget.initialResults;
+        // Subsequent searches own their loading indicator in the Flutter view.
+        _notifyLoadingChanged(false);
+      }
+      return;
+    }
     final preferencesChanged = oldWidget.preferences != widget.preferences;
     if (profileChanged || preferencesChanged) {
       _shellFuture = null;
@@ -181,7 +205,10 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
       _documentRevision++;
       if (profileChanged) _stylesFuture = _loadStyles();
     }
-    if (reassigned || oldWidget.text != widget.text || profileChanged) {
+    // A refreshed lookup for the same spelling may come from a reloaded
+    // dictionary or a newly linked library. Let the result identity check in
+    // _lookupAndRender decide whether to reuse the current DOM.
+    if (lookupChanged) {
       unawaited(
         _lookupAndRender(
           widget.text,
@@ -189,20 +216,6 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
           initialResults: widget.initialResults,
         ),
       );
-    } else if (oldWidget.initialResults != widget.initialResults) {
-      if (_resultQuery == widget.text.trim() && _results.isNotEmpty) {
-        _notifyCachedMatchAfterBuild();
-      } else {
-        // Retry an empty or stale result even when the spelling is unchanged
-        // (for example after a failed lookup or dictionary reload).
-        unawaited(
-          _lookupAndRender(
-            widget.text,
-            notifyMatch: true,
-            initialResults: widget.initialResults,
-          ),
-        );
-      }
     } else if (oldWidget.onMatchChanged != widget.onMatchChanged &&
         _resultQuery == widget.text.trim() &&
         _renderedQuery == widget.text.trim() &&
@@ -216,6 +229,7 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (_useNativeView) return;
     final revision = Object.hash(
       Theme.of(context).brightness,
       Theme.of(context).colorScheme,
@@ -249,12 +263,13 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
     required ThemeData theme,
     required bool dark,
   }) async {
+    final revision = _documentRevision;
     final profile = await _resolvedProfile();
     final (assets, audio) = await (
       loadHoshiPopupAssets(profile.languageCode),
       MiningPreferences.getAnkiAudioPreferences(),
     ).wait;
-    return _HoshiPopupData(
+    final data = _HoshiPopupData(
       html: buildHoshiPopupHtml(
         popupCss: assets.css,
         popupJs: assets.popup,
@@ -267,6 +282,22 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
         dark: dark,
       ),
     );
+    // WebView2 can fail to create its graphics surface before the plugin
+    // provides a controller or any navigation callback. Start the clock only
+    // after the local page is ready, independently of the actual lookup.
+    if (defaultTargetPlatform == TargetPlatform.windows &&
+        mounted &&
+        _documentRevision == revision) {
+      _webViewStartup?.cancel();
+      _webViewStartup = Timer(_webViewTimeout, () {
+        if (_documentRevision == revision) {
+          _useNativeFallback(
+            TimeoutException('WebView2 did not load the dictionary popup.'),
+          );
+        }
+      });
+    }
+    return data;
   }
 
   Future<Map<String, String>> _loadStyles() async {
@@ -276,7 +307,11 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
     return {for (final style in styles) style.dictName: style.styles};
   }
 
-  void _setResults(List<HoshiLookupResult> results) {
+  void _setResults(List<HoshiLookupResult> results, {bool navigating = false}) {
+    if (!navigating) {
+      _pages.clear();
+      _pageIndex = 0;
+    }
     _results = results;
     _entries = hoshiPopupEntries(results);
   }
@@ -291,22 +326,47 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
     final query = text.trim();
     _requestedQuery = query;
     _notifyLoadingChanged(query.isNotEmpty);
+    if (_lookupFailed) setState(() => _retrying = true);
     try {
-      final results = query.isEmpty
-          ? <HoshiLookupResult>[]
-          : await (initialResults ??
-                DictionaryReadFacade.instance.lookup(
-                  query,
-                  maxResults: hoshiPopupMaxResults,
-                  scanLength: hoshiPopupScanLength,
-                  profile: widget.profile,
-                ));
+      final List<HoshiLookupResult> results;
+      try {
+        _activeLookup = query.isEmpty
+            ? null
+            : initialResults ??
+                  DictionaryReadFacade.instance.lookup(
+                    query,
+                    maxResults: hoshiPopupMaxResults,
+                    scanLength: hoshiPopupScanLength,
+                    profile: widget.profile,
+                  );
+        results = await _activeLookup ?? const [];
+      } catch (error, stack) {
+        if (!mounted || generation != _lookupGeneration) return;
+        _renderToken++;
+        _setResults(const []);
+        _resultQuery = null;
+        _renderedQuery = null;
+        setState(() {
+          _lookupFailed = true;
+          _retrying = false;
+        });
+        recordError(error, stack: stack, source: 'dictionary_lookup');
+        widget.onLookupError?.call(error);
+        return;
+      }
       if (!mounted || generation != _lookupGeneration) return;
+      if (_lookupFailed) {
+        setState(() {
+          _lookupFailed = false;
+          _retrying = false;
+        });
+      }
       final unchanged = query == _resultQuery && identical(results, _results);
-      _setResults(results);
-      _resultQuery = query;
-      _emptyMessage = 'No dictionary results found.';
-      if (!unchanged) await _replaceRender();
+      if (!unchanged) {
+        _setResults(results);
+        _resultQuery = query;
+        await _render();
+      }
       if (!mounted || generation != _lookupGeneration) return;
       if (_webReady) _renderedQuery = query;
       if (notifyMatch && _webReady && results.isNotEmpty) {
@@ -314,16 +374,6 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
         // render request. A prefetched hidden render can therefore complete
         // before presentation without moving the reader highlight early.
         widget.onMatchChanged(results.first.matched.length);
-      }
-    } catch (error) {
-      if (!mounted || generation != _lookupGeneration) return;
-      _setResults(const []);
-      _resultQuery = query;
-      _emptyMessage = 'Dictionary lookup failed. Search again to retry.';
-      widget.onLookupError?.call(error);
-      await _replaceRender();
-      if (mounted && generation == _lookupGeneration && _webReady) {
-        _renderedQuery = query;
       }
     } finally {
       if (mounted && generation == _lookupGeneration) {
@@ -342,7 +392,6 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
   Future<int> _lookupRedirect(String query) async {
     final generation = ++_lookupGeneration;
     final normalized = query.trim();
-    _requestedQuery = normalized;
     final results = await DictionaryReadFacade.instance.lookup(
       normalized,
       maxResults: hoshiPopupMaxResults,
@@ -350,10 +399,7 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
       profile: widget.profile,
     );
     if (!mounted || generation != _lookupGeneration) return 0;
-    _setResults(results);
-    _resultQuery = normalized;
-    _renderedQuery = normalized;
-    return _entries.length;
+    return _pushPage(normalized, results);
   }
 
   Future<int> _lookupKanjiRedirect(String character) async {
@@ -363,10 +409,33 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
       profile: widget.profile,
     );
     if (!mounted || generation != _lookupGeneration) return 0;
-    _setResults(results);
-    _resultQuery = character;
-    _renderedQuery = character;
+    return _pushPage(character, results);
+  }
+
+  int _pushPage(String query, List<HoshiLookupResult> results) {
+    // With no kanji bank, clicking a character leaves the current word visible.
+    // Keep that word available for export and subsequent selection.
+    if (results.isEmpty) return 0;
+    if (_pages.isEmpty) {
+      _pages.add((
+        query: _resultQuery ?? widget.text.trim(),
+        results: _results,
+      ));
+    }
+    _pages.removeRange(_pageIndex + 1, _pages.length);
+    _pages.add((query: query, results: results));
+    _restorePage(_pages.length - 1);
     return _entries.length;
+  }
+
+  void _restorePage(int index) {
+    if (index == _pageIndex || index < 0 || index >= _pages.length) return;
+    _lookupGeneration++;
+    _pageIndex = index;
+    final page = _pages[index];
+    _resultQuery = _renderedQuery = page.query;
+    _activeLookup = Future.value(page.results);
+    _setResults(page.results, navigating: true);
   }
 
   Future<bool> _usesAnkiMobile() async {
@@ -622,6 +691,18 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
     if (!mounted) return;
     _controller = controller;
     controller.addJavaScriptHandler(
+      handlerName: 'renderFailed',
+      callback: (arguments) {
+        if (controller == _controller &&
+            arguments.firstOrNull == _renderToken) {
+          _useNativeFallback(
+            StateError('Dictionary renderer rejected entries.'),
+          );
+        }
+        return null;
+      },
+    );
+    controller.addJavaScriptHandler(
       handlerName: 'getEntries',
       callback: (arguments) {
         final body = _argumentMap(arguments);
@@ -751,6 +832,9 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
       handlerName: 'navigationChanged',
       callback: (arguments) {
         final state = _argumentMap(arguments);
+        if (state['historyIndex'] case final num index) {
+          _restorePage(index.toInt());
+        }
         widget.onNavigationChanged?.call(
           HoshiDictionaryNavigationState(
             canGoBack: state['canGoBack'] == true,
@@ -830,29 +914,47 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
     );
   }
 
-  String _renderScript() => hoshiReplaceRenderScriptForEntries(
-    _entries,
-    emptyMessage: _emptyMessage,
-    renderToken: ++_renderToken,
-  );
-
-  Future<void> _render(Map<String, String> styles) async {
-    await _evaluateJavascript(
-      'window.dictionaryStyles = ${jsonEncode(styles)};${_renderScript()}',
-    );
-  }
-
-  Future<void> _replaceRender() async {
+  Future<void> _render([Map<String, String>? styles]) async {
     if (!_webReady) return;
-    await _evaluateJavascript(_renderScript());
+    // Replacing the document also clears both browser navigation stacks.
+    _pages.clear();
+    _pageIndex = 0;
+    final browser = _controller;
+    final token = ++_renderToken;
+    try {
+      final script = hoshiReplaceRenderScriptForEntries(
+        _entries,
+        renderToken: token,
+      );
+      final render = _evaluateJavascript(
+        styles == null
+            ? script
+            : 'window.dictionaryStyles = ${jsonEncode(styles)};$script',
+        verifyRender: _entries.isNotEmpty,
+      );
+      if (defaultTargetPlatform == TargetPlatform.windows) {
+        await render.timeout(_webViewTimeout);
+      } else {
+        await render;
+      }
+    } catch (error, stack) {
+      // A WebView failure must not erase a successful backend lookup.
+      if (_controller == browser && token == _renderToken) {
+        _useNativeFallback(error, stack);
+      }
+    }
   }
 
-  Future<void> _evaluateJavascript(String source) {
+  Future<void> _evaluateJavascript(String source, {bool verifyRender = false}) {
     final controller = _controller;
     if (controller == null || !_webReady) return Future<void>.value();
     final current = _javascriptQueue.then((_) async {
       if (!mounted || _controller != controller || !_webReady) return;
-      await controller.evaluateJavascript(source: source);
+      final result = await controller.evaluateJavascript(source: source);
+      // WebView2 can resolve Runtime.evaluate to null on a script exception.
+      if (verifyRender && result != true && result != 'true') {
+        throw StateError('Dictionary renderer did not accept entries.');
+      }
     });
     _javascriptQueue = current.catchError((_) {});
     return current;
@@ -934,6 +1036,7 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
   @override
   void dispose() {
     widget.controller?._detach(this);
+    _webViewStartup?.cancel();
     _webReady = false;
     _controller = null;
     _audioPlayer?.dispose();
@@ -944,17 +1047,22 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
   @override
   void reassemble() {
     super.reassemble();
-    if (!_webReady) _shellFuture = null;
+    if (!_webReady && !_useNativeView) _shellFuture = null;
   }
 
   Future<void> _onPopupReady() async {
-    if (!mounted || _webKitFailed) return;
+    if (!mounted || _useNativeView) return;
     final browser = _controller;
-    _webReady = true;
+    if (browser == null) return;
+    _webViewStartup?.cancel();
     final styles = await _stylesFuture;
     if (!mounted || _controller != browser) return;
+    _webReady = true;
+    final generation = _lookupGeneration;
     await _render(styles);
-    if (!mounted || _controller != browser) return;
+    if (!mounted || _controller != browser || generation != _lookupGeneration) {
+      return;
+    }
     _renderedQuery = _resultQuery;
     if (_resultQuery == widget.text.trim() && _results.isNotEmpty) {
       widget.onMatchChanged(_results.first.matched.length);
@@ -968,19 +1076,23 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
     }
   }
 
-  void _useLinuxFallback() {
-    if (!mounted || _webKitFailed) return;
+  void _useNativeFallback(Object error, [StackTrace? stack]) {
+    if (!mounted || _useNativeView) return;
+    _webViewStartup?.cancel();
+    recordError(error, stack: stack, source: 'dictionary_popup_render');
     _lookupGeneration++;
     _webReady = false;
     _controller = null;
     _notifyLoadingChanged(false);
     widget.onNavigationChanged?.call(HoshiDictionaryNavigationState.empty);
-    setState(() => _webKitFailed = true);
+    setState(() => _useNativeView = true);
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_webKitFailed) return widget.linuxFallback(context);
+    if (_useNativeView && defaultTargetPlatform != TargetPlatform.windows) {
+      return widget.nativeFallback(context, _activeLookup);
+    }
     final theme = Theme.of(context);
     final shellFuture = _shellFuture ??= _loadShell(
       theme: theme,
@@ -993,19 +1105,10 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
           return const Center(child: CircularProgressIndicator());
         }
         if (snapshot.hasError) {
-          if (defaultTargetPlatform == TargetPlatform.linux) {
-            return widget.linuxFallback(context);
-          }
-          return Center(
-            child: TextButton(
-              onPressed: () => setState(() => _shellFuture = null),
-              child: const Text(
-                'Dictionary popup failed to load. Tap to retry.',
-              ),
-            ),
-          );
+          return widget.nativeFallback(context, _activeLookup);
         }
         final data = snapshot.data!;
+        final revision = _documentRevision;
         return Listener(
           onPointerSignal: (event) {
             if (event is PointerScrollEvent) {
@@ -1027,32 +1130,79 @@ class _HoshiDictionaryPopupState extends State<HoshiDictionaryPopup> {
                       callback: (_) => _onPopupReady(),
                     );
                   },
-                  onFailure: (_) => _useLinuxFallback(),
+                  onFailure: _useNativeFallback,
                 )
               else
-                InAppWebView(
-                  key: ValueKey(_documentRevision),
-                  webViewEnvironment: webViewEnvironment,
-                  initialData: InAppWebViewInitialData(
-                    data: data.html,
-                    baseUrl: WebUri('https://hoshi-popup.local/'),
+                // WebView2 may still deliver a texture or script callback
+                // after a timeout. Keep its existing surface offstage until
+                // the host closes, just like a dismissed child popup.
+                Visibility(
+                  visible: !_useNativeView,
+                  maintainState: true,
+                  child: InAppWebView(
+                    key: ValueKey(_documentRevision),
+                    webViewEnvironment: webViewEnvironment,
+                    initialData: InAppWebViewInitialData(
+                      data: data.html,
+                      baseUrl: WebUri('https://hoshi-popup.local/'),
+                    ),
+                    initialSettings: InAppWebViewSettings(
+                      transparentBackground: true,
+                      resourceCustomSchemes: _usesStableCustomSchemes
+                          ? const ['image']
+                          : const [],
+                      supportZoom: false,
+                      disableHorizontalScroll: true,
+                      horizontalScrollBarEnabled: false,
+                      verticalScrollBarEnabled: true,
+                      isInspectable: kDebugMode,
+                    ),
+                    onWebViewCreated: (controller) {
+                      if (revision == _documentRevision && !_useNativeView) {
+                        _onWebViewCreated(controller);
+                      }
+                    },
+                    onLoadStop: (_, _) {
+                      if (revision == _documentRevision) {
+                        unawaited(_onPopupReady());
+                      }
+                    },
+                    onReceivedError: (_, request, error) {
+                      if (revision == _documentRevision &&
+                          request.isForMainFrame == true) {
+                        _useNativeFallback(StateError(error.description));
+                      }
+                    },
+                    onLoadResourceWithCustomScheme: _usesStableCustomSchemes
+                        ? (_, request) => _loadDictionaryMedia(request)
+                        : null,
                   ),
-                  initialSettings: InAppWebViewSettings(
-                    transparentBackground: true,
-                    resourceCustomSchemes: _usesStableCustomSchemes
-                        ? const ['image']
-                        : const [],
-                    supportZoom: false,
-                    disableHorizontalScroll: true,
-                    horizontalScrollBarEnabled: false,
-                    verticalScrollBarEnabled: true,
-                    isInspectable: kDebugMode,
+                ),
+              if (_useNativeView)
+                widget.nativeFallback(context, _activeLookup)
+              else if (_lookupFailed)
+                Material(
+                  color: theme.colorScheme.surface,
+                  child: Center(
+                    child: TextButton.icon(
+                      // A failed prefetch stays failed. Start a fresh lookup
+                      // with the same profile, even for the same spelling.
+                      onPressed: _retrying
+                          ? null
+                          : () => _lookupAndRender(
+                              widget.text,
+                              notifyMatch: true,
+                            ),
+                      icon: const Icon(Icons.refresh),
+                      label: Text(
+                        _retrying
+                            ? 'Retrying lookup…'
+                            : DictionaryReadFacade.instance.remoteEnabled
+                            ? 'Hachidori lookup failed. Retry lookup'
+                            : 'Dictionary lookup failed. Retry lookup',
+                      ),
+                    ),
                   ),
-                  onWebViewCreated: _onWebViewCreated,
-                  onLoadStop: (_, _) => _onPopupReady(),
-                  onLoadResourceWithCustomScheme: _usesStableCustomSchemes
-                      ? (_, request) => _loadDictionaryMedia(request)
-                      : null,
                 ),
               if (_activeExportJob?.state case final state?
                   when state != AnkiExportJobState.idle)
@@ -1122,7 +1272,9 @@ String hoshiReplaceRenderScriptForEntries(
     '}'
     'return;'
     '}'
+    'if (!container || typeof window.renderPopup !== "function") return false;'
     'window.renderPopup();'
+    'return true;'
     '})();';
 
 List<Map<String, dynamic>> hoshiPopupEntries(List<HoshiLookupResult> results) =>
@@ -1284,7 +1436,11 @@ String buildHoshiPopupHtml({
   required bool dark,
 }) {
   final scale = preferences.fontSize / 15;
-  final customCss = jsonEncode(preferences.customCss);
+  // A literal closing script tag in a synced setting or dictionary title
+  // would end the configuration block before the bridge is installed.
+  String scriptValue(Object? value) =>
+      jsonEncode(value).replaceAll('<', r'\u003c');
+  final customCss = scriptValue(preferences.customCss);
   final colorScheme = dark ? 'dark' : 'light';
   final language = const HtmlEscape(HtmlEscapeMode.attribute)
       .convert(profile.languageCode);
@@ -1323,6 +1479,7 @@ String buildHoshiPopupHtml({
   final firstAudioSource = audioPreferences.effectiveSources.firstOrNull;
   const nativeHandlers = [
     'getEntries',
+    'renderFailed',
     'swipeDismiss',
     'tapOutside',
     'dictionaryMedia',
@@ -1433,18 +1590,18 @@ String buildHoshiPopupHtml({
 	    .button-slot[data-enabled="false"] { opacity: .45; pointer-events: none; }
 	  </style>
   <script>
-    window.dictionaryCollapseMode = ${jsonEncode(profile.dictionaryCollapseMode)};
-    window.dictionaryDisplayModes = ${jsonEncode(profile.dictionaryDisplayModes)};
-    window.dictionaryOrder = ${jsonEncode(profile.dictionaryOrder)};
+    window.dictionaryCollapseMode = ${scriptValue(profile.dictionaryCollapseMode)};
+    window.dictionaryDisplayModes = ${scriptValue(profile.dictionaryDisplayModes)};
+    window.dictionaryOrder = ${scriptValue(profile.dictionaryOrder)};
     window.twoColumnLayout = false;
     window.compactGlossaries = false;
     window.showExpressionTags = false;
     window.harmonicFrequency = ${preferences.showFrequencyHarmonic};
     window.deduplicatePitchAccents = true;
     window.compactPitchAccents = false;
-	    window.audioSources = ${jsonEncode(audioSources)};
-	    window.audioSourceType = ${jsonEncode(firstAudioSource?.type.name ?? '')};
-	    window.audioSourceLanguage = ${jsonEncode(audioPreferences.language)};
+	    window.audioSources = ${scriptValue(audioSources)};
+	    window.audioSourceType = ${scriptValue(firstAudioSource?.type.name ?? '')};
+	    window.audioSourceLanguage = ${scriptValue(audioPreferences.language)};
 	    window.audioEnableAutoplay = false;
 	    window.audioPlaybackMode = 'interrupt';
 	    window.needsAudio = ${audioSources.isNotEmpty};
@@ -1463,7 +1620,7 @@ String buildHoshiPopupHtml({
     window.reducedMotionSwipeThreshold = 32;
     window.showPitchNumber = ${preferences.showPitchNumber};
     window.showPitchText = ${preferences.showPitchText};
-    window.dictionaryCategories = ${jsonEncode(profile.dictionaryCategories).replaceAll('<', r'\u003c')};
+    window.dictionaryCategories = ${scriptValue(profile.dictionaryCategories)};
     const gtkPopup = window.webkit?.messageHandlers?.mangatanPopup;
     const callHost = (name, payload) => gtkPopup
         ? gtkPopup.postMessage([name, payload])

@@ -197,6 +197,23 @@ void main() {
       ),
     );
     expect(html, contains('window.dictionaryOrder = ["Frequency","Terms"];'));
+
+    final escaped = buildHoshiPopupHtml(
+      popupCss: '',
+      popupJs: '',
+      selectionJs: '',
+      audioPreferences: AnkiAudioPreferences.defaults,
+      allowDuplicates: false,
+      profile: profile.copyWith(dictionaryOrder: ['a</script>b']),
+      preferences: preferences.copyWith(customCss: '/* </script> */'),
+      theme: ThemeData.light(),
+      dark: false,
+    );
+    expect(
+      escaped,
+      contains(r'window.dictionaryOrder = ["a\u003c/script>b"];'),
+    );
+    expect(escaped, contains(r'window.customCSS = "/* \u003c/script> */";'));
   });
 
   test('injects enabled audio preferences into popup document', () {
@@ -333,7 +350,7 @@ void main() {
     expect(
       script,
       contains(
-        'const isCurrentRender = () => renderToken === '
+        'const isCurrentRender = () => pageRender === page && renderToken === '
         'window.__mangayomiHoshiRenderToken;',
       ),
     );
@@ -349,8 +366,12 @@ void main() {
 
     expect(
       script,
-      contains('webkit.messageHandlers.kanjiLookup.postMessage(character)'),
+      contains(
+        'followDictionaryLink(webkit.messageHandlers.kanjiLookup, character)',
+      ),
     );
+    expect(script, contains('await handler.postMessage(query)'));
+    expect(script, contains('historyIndex: backStack.length'));
     expect(script, contains("entry.type === 'mangatan-yomitan-kanji-v1'"));
     expect(script, contains('...(entry.stats?.class || [])'));
     expect(script, contains('...(entry.stats?.code || [])'));

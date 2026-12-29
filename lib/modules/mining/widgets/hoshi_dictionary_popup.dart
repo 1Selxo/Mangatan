@@ -1632,6 +1632,7 @@ String buildHoshiPopupHtml({
 	    .button-slot[data-enabled="false"] { opacity: .45; pointer-events: none; }
 	  </style>
   <script>
+    ${defaultTargetPlatform == TargetPlatform.linux ? LinuxReaderView.pointerCancellationScript : ''}
     window.dictionaryCollapseMode = ${scriptValue(profile.dictionaryCollapseMode)};
     window.dictionaryDisplayModes = ${scriptValue(profile.dictionaryDisplayModes)};
     window.dictionaryOrder = ${scriptValue(profile.dictionaryOrder)};

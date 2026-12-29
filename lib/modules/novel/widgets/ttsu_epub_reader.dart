@@ -1772,6 +1772,7 @@ String buildTtsuEpubDocument({
     ${enableHighlights ? '<button type="button" data-highlight>Highlight</button>' : ''}
   </div>
   <script>
+    ${Platform.isLinux ? LinuxReaderView.pointerCancellationScript : ''}
     (() => {
       const initialProgress = $progress;
       const initialPassage = ${initialPassage == null ? 'null' : jsonEncode([initialPassage.paragraph, initialPassage.offset])};

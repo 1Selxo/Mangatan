@@ -16,6 +16,44 @@ class _UnusedBuildContext implements BuildContext {
 }
 
 void main() {
+  testWidgets('WebKit forwards one active pointer and never clicks on cancel', (
+    tester,
+  ) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const factory = MethodChannel('mangatan/novel');
+    const reader = MethodChannel('mangatan/novel/42');
+    final presses = <dynamic>[];
+    messenger.setMockMethodCallHandler(factory, (_) async => 42);
+    messenger.setMockMethodCallHandler(reader, (call) async {
+      if (call.method == 'pointer') presses.add(call.arguments);
+      return null;
+    });
+    await tester.pumpWidget(
+      LinuxReaderView(
+        uri: Uri.parse('file:///chapter.html'),
+        onCreated: (_) {},
+        onFailure: fail,
+      ),
+    );
+    await tester.pump();
+    final first = await tester.startGesture(const Offset(40, 40), pointer: 1);
+    final second = await tester.startGesture(const Offset(90, 50), pointer: 2);
+    await second.moveTo(const Offset(90, 70));
+    await second.up();
+    await first.moveTo(const Offset(44, 40));
+    await first.cancel();
+    await tester.tapAt(const Offset(55, 80));
+    await tester.pump();
+    expect(presses, [
+      [1, 40.0, 40.0, 1],
+      [0, 44.0, 40.0, 1],
+      [2, -1.0, -1.0, 1],
+      [1, 55.0, 80.0, 1],
+      [2, 55.0, 80.0, 1],
+    ]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('WebKit popup answers host requests and falls back on timeout', (
     tester,
   ) async {

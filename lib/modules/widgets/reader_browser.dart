@@ -25,6 +25,32 @@ class ReaderBrowser {
 /// WebKitGTK is already part of Mangatan's Linux install. Keeping the web
 /// content inside a texture lets Flutter draw menus and popups above it.
 class LinuxReaderView extends StatefulWidget {
+  // WebKitGTK needs a matching mouse release to reset its pressed state.
+  // A release alone still fires a click, even outside the surface. Translate
+  // the cancellation coordinate back before the document handles the event.
+  static const pointerCancellationScript = r'''
+(() => {
+  let pressed;
+  window.addEventListener('pointerdown', e => { pressed = e.target; }, true);
+  for (const type of ['pointerup', 'mouseup', 'click', 'auxclick']) {
+    window.addEventListener(type, e => {
+      const target = pressed;
+      if (type === 'pointerup') pressed = null;
+      if (e.clientX !== -1 || e.clientY !== -1) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (type === 'pointerup') {
+        (target?.isConnected ? target : document).dispatchEvent(
+          new PointerEvent('pointercancel', {
+            bubbles: true, pointerId: e.pointerId, pointerType: e.pointerType
+          })
+        );
+      }
+    }, true);
+  }
+})();
+''';
+
   const LinuxReaderView({
     super.key,
     required Uri this.uri,
@@ -54,7 +80,7 @@ class _LinuxReaderViewState extends State<LinuxReaderView> {
   MethodChannel? _channel;
   int? _texture;
   Size? _size;
-  int _button = 0;
+  ({int id, int button})? _press;
   Timer? _loadTimeout;
 
   Future<void> _create(Size size) async {
@@ -123,21 +149,27 @@ class _LinuxReaderViewState extends State<LinuxReaderView> {
 
   void _pointer(PointerEvent event) {
     if (event is PointerDownEvent) {
-      _button = switch (event.buttons) {
+      if (_press != null) return;
+      final button = switch (event.buttons) {
         kPrimaryButton => 1,
         kMiddleMouseButton => 2,
         _ => 0,
       };
+      if (button == 0) return;
+      _press = (id: event.pointer, button: button);
     }
-    if (_button == 0) return;
-    final p = event.localPosition;
+    final press = _press;
+    if (press == null || event.pointer != press.id) return;
+    final p = event is PointerCancelEvent
+        ? const Offset(-1, -1)
+        : event.localPosition;
     final kind = event is PointerDownEvent
         ? 1
         : event is PointerMoveEvent
         ? 0
         : 2;
-    _channel?.invokeMethod<void>('pointer', [kind, p.dx, p.dy, _button]);
-    if (kind == 2) _button = 0;
+    _channel?.invokeMethod<void>('pointer', [kind, p.dx, p.dy, press.button]);
+    if (kind == 2) _press = null;
   }
 
   @override

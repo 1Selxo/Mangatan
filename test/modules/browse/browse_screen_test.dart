@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:flex_color_scheme/flex_color_scheme.dart';
@@ -12,18 +14,25 @@ import 'package:mangayomi/main.dart' as app;
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/modules/browse/browse_screen.dart';
+import 'package:mangayomi/modules/browse/extension/extension_package.dart';
 import 'package:mangayomi/modules/browse/extension/extension_screen.dart';
+import 'package:mangayomi/modules/browse/extension/providers/extensions_provider.dart';
 import 'package:mangayomi/modules/browse/sources/sources_screen.dart';
 import 'package:mangayomi/providers/reader_state_provider.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
+import 'package:mangayomi/services/fetch_item_sources.dart';
 import 'package:shiori/shiori.dart';
+
+import '../../test_utils/isar_library.dart';
 
 void main() {
   late Directory dir;
   late Isar db;
 
   setUpAll(() async {
-    await Isar.initializeIsarCore(download: true);
+    await Isar.initializeIsarCore(
+      libraries: {Abi.current(): await isarTestLibraryPath()},
+    );
     dir = await Directory.systemTemp.createTemp('mangayomi-browse-');
     db = await StorageProvider().initDB(dir.path);
     app.isar = db;
@@ -60,6 +69,85 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await settle(tester);
   }
+
+  testWidgets(
+    'Update all survives a disappearing section and does not run twice',
+    (tester) async {
+      const type = ItemType.manga;
+      final query = ValueNotifier('');
+      addTearDown(query.dispose);
+      final updates = Completer<void>();
+      var started = 0;
+      final packages = groupExtensionPackages([
+        Source(
+          id: 77,
+          name: 'Sample',
+          lang: 'en',
+          version: '1.0',
+          versionLast: '2.0',
+          isAdded: true,
+          isActive: true,
+          itemType: type,
+        ),
+      ]);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            extensionPackagesProvider(type)
+                .overrideWithValue(AsyncData(packages)),
+            fetchItemSourcesListProvider(
+              reFresh: false,
+              itemType: type,
+            ).overrideWith((_) async {}),
+            fetchItemSourcesListProvider(
+              id: 77,
+              reFresh: true,
+              itemType: type,
+            ).overrideWith((_) {
+              started++;
+              return updates.future;
+            }),
+          ],
+          child: MaterialApp(
+            theme: buildShioriTheme(
+              brightness: Brightness.dark,
+              colors: FlexColor.schemesList[2].dark,
+              tintSurfaces: false,
+              blendLevel: 10,
+              density: ShioriDensity.phone,
+            ),
+            localizationsDelegates: appLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ValueListenableBuilder<String>(
+                valueListenable: query,
+                builder: (_, value, _) =>
+                    ExtensionScreen(itemType: type, query: value),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final header = find.byType(ShioriSectionHeader);
+      final updateAll = tester.widget<ShioriSectionHeader>(header).onAction!;
+      updateAll();
+      updateAll();
+      await tester.pump();
+      expect(started, 1);
+      expect(tester.widget<ShioriSectionHeader>(header).actionBusy, isTrue);
+      query.value = 'unrelated';
+      await tester.pump();
+      expect(header, findsNothing);
+      updates.complete();
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      query.value = '';
+      await tester.pump();
+      expect(tester.widget<ShioriSectionHeader>(header).actionBusy, isFalse);
+      await unmountBrowse(tester);
+    },
+  );
 
   testWidgets('a swipe moves from the sources to the extensions', (
     tester,

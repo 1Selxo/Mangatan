@@ -4,6 +4,24 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mangayomi/services/fetch_gate.dart';
 
 void main() {
+  test(
+    'a fresh query cannot claim a slot already handed to a waiter',
+    () async {
+      final gate = FetchGate(1);
+      await gate.acquire();
+      final started = <String>[];
+      final waiting = gate.acquire().then((_) => started.add('waiting'));
+      gate.release();
+      final fresh = gate.acquire().then((_) => started.add('fresh'));
+      await pumpEventQueue();
+      expect(started, ['waiting']);
+      gate.release();
+      await Future.wait([waiting, fresh]);
+      expect(started, ['waiting', 'fresh']);
+      gate.release();
+    },
+  );
+
   test('lets only so many fetch at once, then the rest in turn', () async {
     final gate = FetchGate(2);
     final started = <int>[];

@@ -33,7 +33,7 @@ class ExtensionScreen extends ConsumerStatefulWidget {
 
 class _ExtensionScreenState extends ConsumerState<ExtensionScreen> {
   final ScrollController controller = ScrollController();
-  bool isUpdating = false;
+  final _updating = ValueNotifier(false);
   Future<void> _refreshSources() {
     return ref.refresh(
       fetchItemSourcesListProvider(
@@ -46,27 +46,16 @@ class _ExtensionScreenState extends ConsumerState<ExtensionScreen> {
 
   @override
   void dispose() {
+    _updating.dispose();
     controller.dispose();
     super.dispose();
-  }
-
-  Future<void> _updateSource(Source source) {
-    final provider = fetchItemSourcesListProvider(
-      id: source.id,
-      reFresh: true,
-      itemType: source.itemType,
-    );
-    ref.invalidate(provider);
-    return ref.read(provider.future);
   }
 
   /// Updates [entries], asking first, once for all of them, about those
   /// whose update comes from another repository. One that fails doesn't stop
   /// the others, and says so.
-  Future<void> _updateAll(
-    List<ExtensionCatalogEntry> updateEntries,
-    void Function(VoidCallback) setRowState,
-  ) async {
+  Future<void> _updateAll(List<ExtensionCatalogEntry> updateEntries) async {
+    if (_updating.value) return;
     final entries = [for (final entry in updateEntries) entry.source];
     final foreign = entries.where(isForeignUpdate).toList();
     var toUpdate = entries;
@@ -76,22 +65,31 @@ class _ExtensionScreenState extends ConsumerState<ExtensionScreen> {
         foreign: foreign,
         hasOthers: foreign.length < entries.length,
       );
-      if (choice == null || !mounted) return;
+      if (choice == null || !mounted || _updating.value) return;
       if (choice == ForeignUpdatesChoice.skipThem) {
         toUpdate = entries.where((s) => !isForeignUpdate(s)).toList();
       }
     }
-    setRowState(() => isUpdating = true);
+    // The last successful update removes the section header. Keep the busy
+    // state on the screen and finish the requested batch even if its tab closes.
+    final container = ProviderScope.containerOf(context, listen: false);
+    _updating.value = true;
     try {
       for (final source in toUpdate) {
         try {
-          await _updateSource(source);
+          await container.refresh(
+            fetchItemSourcesListProvider(
+              id: source.id,
+              reFresh: true,
+              itemType: source.itemType,
+            ).future,
+          );
         } catch (e, stack) {
           toastError(e, stack: stack, source: 'extension update all');
         }
       }
     } finally {
-      if (mounted) setRowState(() => isUpdating = false);
+      if (mounted) _updating.value = false;
     }
   }
 
@@ -215,8 +213,9 @@ class _ExtensionScreenState extends ConsumerState<ExtensionScreen> {
     return CustomSliverGroupedListView<ExtensionCatalogEntry, String>(
       elements: updateEntries,
       groupBy: (_) => "",
-      groupSeparatorBuilder: (_) => StatefulBuilder(
-        builder: (context, setState) {
+      groupSeparatorBuilder: (_) => ValueListenableBuilder<bool>(
+        valueListenable: _updating,
+        builder: (context, isUpdating, _) {
           // The group's label as the other groups', with Update all as its
           // action, as Download all heads a day of updates: a full button
           // stood taller than the label and pushed into the row above.
@@ -231,7 +230,7 @@ class _ExtensionScreenState extends ConsumerState<ExtensionScreen> {
             ),
             actionLabel: l10n.update_all,
             actionBusy: isUpdating,
-            onAction: () => _updateAll(updateEntries, setState),
+            onAction: () => _updateAll(updateEntries),
           );
         },
       ),

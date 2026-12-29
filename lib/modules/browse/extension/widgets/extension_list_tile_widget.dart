@@ -38,11 +38,13 @@ class _ExtensionListTileWidgetState
   bool get _sourceNotEmpty => widget.entry.package.hasInstalledCode;
 
   Future<void> _handleSourceFetch() async {
+    if (_isLoading) return;
     if (_updateAvailable &&
         isForeignUpdate(_source) &&
         !await _confirmForeignUpdate()) {
       return;
     }
+    if (!mounted || _isLoading) return;
     setState(() => _isLoading = true);
 
     try {

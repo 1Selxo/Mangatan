@@ -27,27 +27,24 @@ extension ChapterExtension on Chapter {
   Future<void> pushToReaderView(
     BuildContext context, {
     bool ignoreIsRead = false,
-  }) async {
-    if (ignoreIsRead || !isRead!) {
-      await pushMangaReaderView(context: context, chapter: this);
-    } else {
-      final filteredChaps = manga.value!.getChapterListForReading();
-      bool exist = false;
-      for (var filteredChap in filteredChaps) {
-        if (filteredChap.toJson().toString() == toJson().toString()) {
-          exist = true;
+  }) {
+    final parent = !ignoreIsRead && isRead == true ? manga.value : null;
+    if (parent != null &&
+        parent.id == mangaId &&
+        id != null &&
+        id != Isar.autoIncrement) {
+      // Reading progress and bookmarks can change while this tile is
+      // mounted. The ID still identifies its position in the filtered list.
+      var found = false;
+      for (final chapter in parent.getChapterListForReading(current: this)) {
+        if (found && chapter.isRead != true) {
+          return pushMangaReaderView(context: context, chapter: chapter);
         }
-        if (exist && !filteredChap.isRead!) {
-          await pushMangaReaderView(context: context, chapter: filteredChap);
-          return;
-        }
-      }
-      // Nothing unread after it (the last chapter, all read, or hidden by
-      // the filters): open this one again rather than do nothing.
-      if (context.mounted) {
-        await pushMangaReaderView(context: context, chapter: this);
+        if (chapter.id == id) found = true;
       }
     }
+    // When there is no subsequent unread chapter, reopen this one.
+    return pushMangaReaderView(context: context, chapter: this);
   }
 
   void cancelDownloads(int? downloadId) {

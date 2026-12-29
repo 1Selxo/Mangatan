@@ -67,7 +67,7 @@ class NativeLibraryRestore {
       };
       seriesIds = {
         for (final m in db.mangas.where().findAllSync())
-          if (newIds[nativeSeriesKey(m)] case final newId?) m.id!: newId,
+          m.id!: ?newIds[nativeSeriesKey(m)],
       };
     }
     int? targetSeries(int? id) => seriesIds == null ? id : seriesIds[id];

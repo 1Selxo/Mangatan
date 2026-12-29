@@ -2287,8 +2287,9 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
           start: start,
         ),
       );
-      if (!mounted || generation != _mediaGeneration || _routeExitInProgress)
+      if (!mounted || generation != _mediaGeneration || _routeExitInProgress) {
         return;
+      }
       _scheduleVideoOutputResize();
       if (_openError == null) {
         _resumeSeek.begin(start);

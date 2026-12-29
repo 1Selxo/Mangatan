@@ -308,7 +308,8 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
             )
           : null;
 
-      if (!_isCurrent(generation)) return;
+      if (!mounted || generation != _loadGeneration) return;
+      final media = MediaQuery.of(context);
 
       final bool isRotated = widget.rotation == 90 || widget.rotation == 270;
       final double aspect = isRotated
@@ -319,13 +320,11 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
 
       if (widget.isHorizontal) {
         final screenHeight =
-            MediaQuery.of(context).size.height -
-            MediaQuery.of(context).padding.top -
-            MediaQuery.of(context).padding.bottom;
+            media.size.height - media.padding.top - media.padding.bottom;
         targetHeight = screenHeight;
         targetWidth = screenHeight * aspect;
       } else {
-        final screenWidth = MediaQuery.of(context).size.width;
+        final screenWidth = media.size.width;
         targetWidth = screenWidth;
         targetHeight = screenWidth / aspect;
       }

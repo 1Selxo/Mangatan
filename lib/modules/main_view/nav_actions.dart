@@ -9,7 +9,7 @@ import 'package:mangayomi/modules/history/providers/isar_providers.dart';
 import 'package:mangayomi/modules/main_view/nav_groups.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/providers/reader_state_provider.dart';
-import 'package:mangayomi/repositories/chapter_repository.dart';
+import 'package:mangayomi/providers/incognito_mode_state_provider.dart';
 import 'package:mangayomi/repositories/history_repository.dart';
 import 'package:mangayomi/router/push_router.dart';
 import 'package:mangayomi/utils/item_type_filters.dart';
@@ -42,16 +42,10 @@ Future<void> resumeLatestHistory(
   BuildContext context, [
   ItemType? itemType,
 ]) async {
-  // When an itemType is specified (e.g. from the active tab), strictly query that itemType.
-  final history = itemType != null
-      ? historyRepository.getLatestHistory(itemType)
-      : historyRepository.getLatestHistory();
-  if (history != null && history.chapterId != null) {
-    final chapter = chapterRepository.findByIdSync(history.chapterId!);
-    if (chapter != null && chapter.manga.value != null) {
-      await pushMangaReaderView(context: context, chapter: chapter);
-      return;
-    }
+  final chapter = historyRepository.getLatestChapter(itemType);
+  if (chapter != null) {
+    await pushMangaReaderView(context: context, chapter: chapter);
+    return;
   }
   if (context.mounted) {
     botToast(context.l10n.no_next_chapter, second: 2);
@@ -96,8 +90,10 @@ void openNavDestination(
     final effectiveType = visibleTypes.contains(activeType)
         ? activeType
         : visibleTypes.firstOrNull;
-    unawaited(resumeLatestHistory(context, effectiveType));
-    return;
+    if (effectiveType != null && !ref.read(incognitoModeStateProvider)) {
+      unawaited(resumeLatestHistory(context, effectiveType));
+      return;
+    }
   }
   final itemType = itemTypeForNavDest(target);
   if (isDoubleTap && itemType != null) {

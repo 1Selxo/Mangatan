@@ -67,6 +67,24 @@ void main() {
     expect(out, isEmpty);
   });
 
+  test('a reused chapter ID cannot suggest an unrelated title', () {
+    final out = continueEntries(
+      [_history(20, 1, 500), _history(11, 1, 100)],
+      chapterById: chapters,
+      mangaById: mangas,
+    );
+    expect(out.single.chapter.id, 11);
+    expect(
+      continueEntries(
+        [_history(11, 1, 100)],
+        chapterById: chapters,
+        mangaById: mangas,
+        limit: 0,
+      ),
+      isEmpty,
+    );
+  });
+
   test('stops at the limit', () {
     final out = continueEntries(
       [_history(10, 1, 1), _history(20, 2, 2)],

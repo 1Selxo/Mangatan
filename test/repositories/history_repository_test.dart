@@ -103,6 +103,44 @@ void main() {
   );
 
   test(
+    'global resume skips deleted and reassigned rows across batches',
+    () async {
+      final manga = Manga(
+        id: 1,
+        name: 'Show',
+        source: 'Local',
+        sourceId: null,
+        lang: 'en',
+        author: '',
+        artist: '',
+        description: '',
+        link: '',
+        genre: const [],
+        status: Status.unknown,
+        imageUrl: '',
+        itemType: ItemType.anime,
+      );
+      final chapter = Chapter(id: 10, mangaId: 1, name: 'Episode')
+        ..manga.value = manga;
+      isar.writeTxnSync(() {
+        isar.mangas.putSync(manga);
+        isar.chapters.putSync(chapter);
+        chapter.manga.saveSync();
+        isar.historys.putAllSync([
+          for (var i = 0; i < 32; i++) entry(1, 100 + i)..date = '300',
+          entry(2, 10)..date = '200',
+          entry(1, 10)..date = '100',
+        ]);
+      });
+      expect(historyRepository.getLatestChapter()?.id, 10);
+      expect(historyRepository.getLatestChapter(ItemType.anime)?.id, 10);
+      expect(historyRepository.getLatestChapter(ItemType.novel), isNull);
+      final rows = await historyRepository.watchRecentChapters(limit: 34).first;
+      expect(rows.nonNulls.single.id, 10);
+    },
+  );
+
+  test(
     'bulk history removal queues actual remote identities only when syncing',
     () async {
       isar.writeTxnSync(() {

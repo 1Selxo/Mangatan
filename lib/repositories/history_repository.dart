@@ -18,9 +18,15 @@ class HistoryRepository {
       .sortByDateDesc()
       .limit(limit)
       .watch(fireImmediately: true)
-      .asyncMap(
-        (rows) => isar.chapters.getAll(rows.map((r) => r.chapterId!).toList()),
-      );
+      .asyncMap((rows) async {
+        final chapters = await isar.chapters.getAll(
+          rows.map((row) => row.chapterId!).toList(),
+        );
+        return [
+          for (var i = 0; i < rows.length; i++)
+            chapters[i]?.mangaId == rows[i].mangaId ? chapters[i] : null,
+        ];
+      });
 
   /// Restores and sync can insert chapters out of reading order. Ignore
   /// orphaned records and never resume another title through a reused ID.
@@ -53,26 +59,34 @@ class HistoryRepository {
       ? null
       : isar.historys.where().chapterIdEqualTo(chapterId).findFirstSync();
 
-  History? getLatestHistory([ItemType? itemType]) {
-    if (itemType == null) {
-      return isar.historys
-          .filter()
-          .chapterIdIsNotNull()
-          .sortByDateDesc()
-          .findFirstSync();
+  // History and chapter rows may have been imported independently. Skip
+  // deleted chapters and reused IDs, then resume the next valid entry.
+  Chapter? getLatestChapter([ItemType? itemType]) {
+    var filter = isar.historys.filter().chapterIdIsNotNull();
+    if (itemType != null) {
+      filter = filter.and().group(
+        (q) => q
+            .itemTypeEqualTo(itemType)
+            .or()
+            .chapter((q) => q.manga((q) => q.itemTypeEqualTo(itemType))),
+      );
     }
-    return isar.historys
-        .filter()
-        .chapterIdIsNotNull()
-        .and()
-        .group(
-          (q) => q
-              .itemTypeEqualTo(itemType)
-              .or()
-              .chapter((q) => q.manga((q) => q.itemTypeEqualTo(itemType))),
-        )
-        .sortByDateDesc()
-        .findFirstSync();
+    final query = filter.sortByDateDesc();
+    const batchSize = 32;
+    for (var offset = 0; ; offset += batchSize) {
+      final rows = query.offset(offset).limit(batchSize).findAllSync();
+      for (final row in rows) {
+        final chapter = isar.chapters.getSync(row.chapterId!);
+        if (chapter == null || chapter.mangaId != row.mangaId) continue;
+        final parent = chapter.manga.value;
+        if (parent != null &&
+            parent.id == row.mangaId &&
+            (itemType == null || itemType == parent.itemType)) {
+          return chapter;
+        }
+      }
+      if (rows.length < batchSize) return null;
+    }
   }
 
   List<History> getAll() => isar.historys.filter().idIsNotNull().findAllSync();

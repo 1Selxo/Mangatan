@@ -6,10 +6,12 @@ import 'package:mangayomi/models/history.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/modules/history/providers/isar_providers.dart';
 import 'package:mangayomi/modules/library/widgets/library_entry_utils.dart';
+import 'package:mangayomi/providers/incognito_mode_state_provider.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/repositories/chapter_repository.dart';
 import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/repositories/settings_repository.dart';
+import 'package:mangayomi/utils/activity_timestamp.dart';
 import 'package:mangayomi/utils/extensions/chapter_extensions.dart';
 import 'package:shiori/shiori.dart';
 
@@ -55,14 +57,16 @@ List<ContinueEntry> continueEntries(
   required Map<int, Manga> mangaById,
   int limit = 12,
 }) {
-  int when(History h) => int.tryParse(h.date ?? '') ?? 0;
+  if (limit <= 0) return const [];
+  int when(History h) => activityTimestamp(h.date, h.updatedAt);
   final sorted = [...history]..sort((a, b) => when(b).compareTo(when(a)));
   final seen = <int>{};
   final out = <ContinueEntry>[];
   for (final h in sorted) {
     final chapter = chapterById[h.chapterId];
-    final manga = mangaById[chapter?.mangaId ?? h.mangaId];
-    if (chapter == null || manga == null || manga.id == null) continue;
+    if (chapter == null || chapter.mangaId != h.mangaId) continue;
+    final manga = mangaById[h.mangaId];
+    if (manga == null || manga.id == null) continue;
     if (!(manga.favorite ?? false) || !seen.add(manga.id!)) continue;
     final chapters = manga.chapters.toList();
     final read = chapters.where((c) => c.isRead ?? false).length;
@@ -89,7 +93,10 @@ class ContinueShelf extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    if (!ref.watch(continueShelfProvider)) return const SizedBox.shrink();
+    if (!ref.watch(continueShelfProvider) ||
+        ref.watch(incognitoModeStateProvider)) {
+      return const SizedBox.shrink();
+    }
     final history = ref.watch(getAllHistoryStreamProvider(itemType: itemType));
     final entries = history.whenOrNull(
       data: (rows) {

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/modules/manga/reader/u_chap_data_preload.dart';
+import 'package:mangayomi/modules/manga/reader/widgets/reader_archive_image.dart';
 import 'package:mangayomi/utils/extensions/others.dart';
 import 'package:shiori/shiori.dart';
 
@@ -58,6 +59,10 @@ class _PagePreview extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final colors = context.shiori.color;
+    final unavailable = Icon(
+      Symbols.broken_image_rounded,
+      color: colors.fgMuted,
+    );
     return InkWell(
       onTap: onTap,
       child: Stack(
@@ -68,12 +73,17 @@ class _PagePreview extends ConsumerWidget {
               color: colors.ink1,
               border: Border.all(color: colors.hairline),
             ),
-            child: Image(
-              image: page.getImageProvider(ref, true),
-              fit: BoxFit.contain,
-              errorBuilder: (_, _, _) =>
-                  Icon(Symbols.broken_image_rounded, color: colors.fgMuted),
-            ),
+            child:
+                restoreReaderArchiveImage(
+                  ref,
+                  page,
+                  errorPreview: unavailable,
+                ) ??
+                Image(
+                  image: page.getImageProvider(ref, true),
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, _, _) => unavailable,
+                ),
           ),
           Align(
             alignment: Alignment.bottomCenter,

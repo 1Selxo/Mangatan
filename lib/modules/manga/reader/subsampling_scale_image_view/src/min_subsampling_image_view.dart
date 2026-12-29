@@ -66,6 +66,9 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
   ImageStreamListener? _streamListener;
   ImageStream? _imageStream;
   ImageChunkEvent? _loadingProgress;
+  int _loadGeneration = 0;
+
+  bool _isCurrent(int generation) => mounted && generation == _loadGeneration;
 
   /// Where the image shown lies in the whole original image, in its pixels:
   /// cropped borders or half of a page leave out part of it. Null while it
@@ -89,10 +92,12 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
     super.didUpdateWidget(oldWidget);
     final bool dataChanged = widget.data != oldWidget.data;
     if (dataChanged) {
+      _loadGeneration++;
       _cleanStream();
       ffiImageDecoder.cancel(this);
       _uiImage?.dispose();
       _uiImage = null;
+      _wholeImage = null;
       if (widget.data.decodedImage != null) {
         _uiImage = widget.data.decodedImage!.clone();
         _isLoading = false;
@@ -119,6 +124,7 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
 
   @override
   void dispose() {
+    _loadGeneration++;
     _cleanStream();
     ffiImageDecoder.cancel(this);
     _uiImage?.dispose();
@@ -137,6 +143,7 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
     bool refresh = false,
     bool evictCache = false,
   }) async {
+    final generation = ++_loadGeneration;
     _cleanStream();
     ffiImageDecoder.cancel(this);
 
@@ -150,6 +157,7 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
         final provider = widget.data.getImageProvider(ref, true);
         await provider.evict();
       } catch (_) {}
+      if (!_isCurrent(generation)) return;
     } else if (refresh) {
       widget.data.decodedImage?.dispose();
       widget.data.decodedImage = null;
@@ -175,33 +183,37 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
       });
     }
 
-    final String? path =
-        widget.data.resolvedFilePath ?? await widget.data.getLocalFilePath;
-    if (path != null) {
-      widget.data.resolvedFilePath = path;
-    }
-    // A slice of a page is decoded on its own, from the file.
-    if (path != null && (widget.cropBorders || widget.data.srcRect != null)) {
-      await _loadFromPath(path);
-    } else {
+    try {
+      final path =
+          widget.data.resolvedFilePath ?? await widget.data.getLocalFilePath;
+      if (!_isCurrent(generation)) return;
+      if (path != null) {
+        widget.data.resolvedFilePath = path;
+      }
+      // A slice of a page is decoded on its own, from the file.
+      if (path != null && (widget.cropBorders || widget.data.srcRect != null)) {
+        await _loadFromPath(path, generation);
+        return;
+      }
       final provider = widget.data.getImageProvider(ref, true);
       _imageStream = provider.resolve(ImageConfiguration.empty);
       _streamListener = ImageStreamListener(
         (info, syncCall) async {
-          _cleanStream();
-          final cachedPath =
-              widget.data.resolvedFilePath ??
-              await widget.data.getLocalFilePath;
-          if (cachedPath != null) {
-            widget.data.resolvedFilePath = cachedPath;
-          }
-          if (widget.cropBorders || widget.data.srcRect != null) {
+          try {
+            if (!_isCurrent(generation)) return;
+            _cleanStream();
+            final cachedPath =
+                widget.data.resolvedFilePath ??
+                await widget.data.getLocalFilePath;
+            if (!_isCurrent(generation)) return;
             if (cachedPath != null) {
-              await _loadFromPath(cachedPath);
+              widget.data.resolvedFilePath = cachedPath;
+            }
+            if (cachedPath != null &&
+                (widget.cropBorders || widget.data.srcRect != null)) {
+              await _loadFromPath(cachedPath, generation);
               return;
             }
-          }
-          if (mounted) {
             widget.data.loadedWidth = info.image.width.toDouble();
             widget.data.loadedHeight = info.image.height.toDouble();
             widget.data.decodedImage?.dispose();
@@ -219,33 +231,42 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
               info.image.width.toDouble(),
               info.image.height.toDouble(),
             );
+          } catch (_) {
+            _failLoad(generation);
+          } finally {
+            // The stream hands each listener an owned handle. Only the
+            // clones held by the widget and its page should survive.
+            info.dispose();
           }
         },
         onChunk: (ImageChunkEvent event) {
-          if (mounted) {
+          if (_isCurrent(generation)) {
             setState(() {
               _loadingProgress = event;
             });
           }
         },
-        onError: (err, stack) {
-          _cleanStream();
-          if (mounted) {
-            setState(() {
-              _hasError = true;
-              _isLoading = false;
-              _loadingProgress = null;
-            });
-            widget.failedToLoadImage(true);
-          }
-        },
+        onError: (err, stack) => _failLoad(generation),
       );
       _imageStream!.addListener(_streamListener!);
+    } catch (_) {
+      _failLoad(generation);
     }
   }
 
-  Future<void> _loadFromPath(String path) async {
-    if (!mounted) return;
+  void _failLoad(int generation) {
+    if (!_isCurrent(generation)) return;
+    _cleanStream();
+    setState(() {
+      _hasError = true;
+      _isLoading = false;
+      _loadingProgress = null;
+    });
+    widget.failedToLoadImage(true);
+  }
+
+  Future<void> _loadFromPath(String path, int generation) async {
+    if (!_isCurrent(generation)) return;
 
     try {
       // A slice is a region of the whole image, so its borders are not
@@ -260,8 +281,9 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
               cancelToken: this,
             );
 
-      if (dims == null || dims.length < 2) {
-        // If operation was cancelled by a quick toggle, return quietly without error
+      if (!_isCurrent(generation)) return;
+      if (dims == null || dims.length < 2 || dims[0] <= 0 || dims[1] <= 0) {
+        _failLoad(generation);
         return;
       }
 
@@ -286,7 +308,7 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
             )
           : null;
 
-      if (!mounted) return;
+      if (!_isCurrent(generation)) return;
 
       final bool isRotated = widget.rotation == 90 || widget.rotation == 270;
       final double aspect = isRotated
@@ -326,12 +348,18 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
         cancelToken: this,
       );
 
-      if (result == null || result.error == 'Cancelled') {
+      if (!_isCurrent(generation)) {
+        // Cancellation removes queued jobs. An already dispatched decode
+        // can still return an allocated buffer after this page was replaced.
+        final address = result?.pointerAddress;
+        if (address != null) calloc.free(Pointer<Uint8>.fromAddress(address));
         return;
       }
-
-      if (result.pointerAddress == null || result.error != null) {
-        throw Exception(result.error ?? "Failed to decode region");
+      if (result == null ||
+          result.pointerAddress == null ||
+          result.error != null) {
+        _failLoad(generation);
+        return;
       }
 
       final decodedWidth = croppedWidth ~/ sampleSize;
@@ -359,7 +387,7 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
 
       final ui.Image img = await completer.future;
 
-      if (mounted) {
+      if (_isCurrent(generation)) {
         widget.data.resolvedFilePath = path;
         widget.data.decodedImage?.dispose();
         widget.data.decodedImage = img.clone();
@@ -379,16 +407,8 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
       } else {
         img.dispose();
       }
-    } catch (e) {
-      if (e.toString().contains('Cancelled')) return;
-      if (mounted) {
-        setState(() {
-          _hasError = true;
-          _isLoading = false;
-          _loadingProgress = null;
-        });
-        widget.failedToLoadImage(true);
-      }
+    } catch (_) {
+      _failLoad(generation);
     }
   }
 

@@ -51,7 +51,6 @@ import 'package:mangayomi/modules/library/widgets/category_selection_dialog.dart
 import 'package:mangayomi/modules/widgets/custom_draggable_tabbar.dart';
 import 'package:mangayomi/modules/widgets/custom_extended_image_provider.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
-import 'package:mangayomi/providers/storage_provider.dart';
 import 'package:mangayomi/services/http/m_client.dart';
 import 'package:mangayomi/services/get_chapter_pages.dart';
 import 'package:mangayomi/services/lnreader_epub.dart';
@@ -64,11 +63,9 @@ import 'package:mangayomi/services/sync/chimahon_local_chapter_policy.dart';
 import 'package:mangayomi/services/sync/chimahon_novel_progress_adapter.dart';
 import 'package:mangayomi/services/webview_url.dart';
 import 'package:mangayomi/utils/riverpod.dart';
-import 'package:mangayomi/utils/share.dart';
 import 'package:mangayomi/utils/utils.dart';
 import 'package:mangayomi/modules/manga/detail/widgets/detail_banner.dart';
 import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
-import 'package:mangayomi/utils/extensions/others.dart';
 import 'package:mangayomi/utils/global_style.dart';
 import 'package:mangayomi/utils/headers.dart';
 import 'package:mangayomi/modules/manga/detail/providers/isar_providers.dart';
@@ -2194,51 +2191,24 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                               child: Row(
                                 children: [
                                   GestureDetector(
-                                    onTap: () async {
-                                      final bytes = await imageProvider
-                                          .getBytes(context);
-                                      if (bytes != null) {
-                                        await shareOrCopy(
-                                          ShareParams(
-                                            files: [
-                                              XFile.fromData(
-                                                bytes,
-                                                name: widget.manga!.name,
-                                                mimeType: 'image/png',
-                                              ),
-                                            ],
-                                          ),
-                                          fallbackName: widget.manga!.name,
-                                        );
-                                      }
-                                    },
+                                    onTap: () => exportMangaCover(
+                                      context,
+                                      imageProvider,
+                                      widget.manga!.name,
+                                      share: true,
+                                    ),
                                     child: const Padding(
                                       padding: EdgeInsets.all(8.0),
                                       child: Icon(Icons.share),
                                     ),
                                   ),
                                   GestureDetector(
-                                    onTap: () async {
-                                      final dir = await StorageProvider()
-                                          .getGalleryDirectory();
-                                      if (context.mounted) {
-                                        final bytes = await imageProvider
-                                            .getBytes(context);
-                                        if (bytes != null && context.mounted) {
-                                          final file = File(
-                                            p.join(
-                                              dir!.path,
-                                              "${widget.manga!.name}.png",
-                                            ),
-                                          );
-                                          file.writeAsBytesSync(bytes);
-                                          botToast(
-                                            context.l10n.cover_saved,
-                                            second: 3,
-                                          );
-                                        }
-                                      }
-                                    },
+                                    onTap: () => exportMangaCover(
+                                      context,
+                                      imageProvider,
+                                      widget.manga!.name,
+                                      share: false,
+                                    ),
                                     child: const Padding(
                                       padding: EdgeInsets.all(8.0),
                                       child: Icon(Icons.save_outlined),
@@ -2274,22 +2244,7 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                                         );
                                         Navigator.pop(context);
                                       } else if (value == 1) {
-                                        final file = await FilePicker.pickFile(
-                                          type: FileType.image,
-                                        );
-                                        if (file?.path != null &&
-                                            context.mounted) {
-                                          final bytes = File(file!.path!)
-                                              .readAsBytesSync();
-                                          await applyMangaCover(
-                                            context,
-                                            manga,
-                                            bytes,
-                                          );
-                                        }
-                                        if (context.mounted) {
-                                          Navigator.pop(context);
-                                        }
+                                        await pickMangaCover(context, manga);
                                       }
                                     },
                                     child: Padding(

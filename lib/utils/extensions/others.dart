@@ -62,24 +62,47 @@ extension ImageProviderExtension on ImageProvider {
     ImageByteFormat format = ImageByteFormat.png,
   }) async {
     final imageStream = resolve(createLocalImageConfiguration(context));
-    final Completer<Uint8List?> completer = Completer<Uint8List?>();
-    final ImageStreamListener listener = ImageStreamListener((
-      imageInfo,
-      synchronousCall,
-    ) async {
-      final bytes = await imageInfo.image.toByteData(format: format);
-      if (!completer.isCompleted) {
-        completer.complete(bytes?.buffer.asUint8List());
-      }
-    });
+    final frame = Completer<ImageInfo?>();
+    final listener = ImageStreamListener(
+      (info, _) {
+        if (frame.isCompleted) {
+          info.dispose();
+        } else {
+          frame.complete(info);
+        }
+      },
+      onError: (Object error, StackTrace? stack) {
+        if (!frame.isCompleted) frame.complete(null);
+      },
+    );
     imageStream.addListener(listener);
-    final imageBytes = await completer.future;
-    imageStream.removeListener(listener);
-    return imageBytes;
+    // Detach before encoding so animated covers stop sending extra frames.
+    final ImageInfo? info;
+    try {
+      info = await frame.future.timeout(
+        const Duration(seconds: 30),
+        onTimeout: () => null,
+      );
+    } finally {
+      imageStream.removeListener(listener);
+    }
+    if (info == null) return null;
+    try {
+      final bytes = await info.image.toByteData(format: format);
+      return bytes == null ? null : Uint8List.sublistView(bytes);
+    } finally {
+      info.dispose();
+    }
   }
 }
 
 extension UChapDataPreloadExtensions on UChapDataPreload {
+  bool get needsArchiveImage =>
+      isLocale == true &&
+      localArtifactPath?.isNotEmpty == true &&
+      localImagePath == null &&
+      archiveImage == null;
+
   Future<String?> get getLocalFilePath async {
     if (isTransitionPage) return null;
     if (resolvedFilePath != null) return resolvedFilePath;
@@ -110,8 +133,9 @@ extension UChapDataPreloadExtensions on UChapDataPreload {
     if (isLocale == true && directory != null && index != null) {
       return (await findDownloadedPageFileAsync(directory!, index!))?.path;
     }
-    if (pageUrl != null) {
-      final cachedImage = await _getCachedImageFile(pageUrl!.url);
+    final url = pageUrl?.url.trim();
+    if (url != null && url.isNotEmpty) {
+      final cachedImage = await _getCachedImageFile(url);
       if (cachedImage != null) {
         return cachedImage.path;
       }
@@ -130,11 +154,14 @@ extension UChapDataPreloadExtensions on UChapDataPreload {
       imageBytes = await file?.readAsBytes();
     } else {
       File? cachedImage;
-      if (pageUrl != null) {
-        cachedImage = await _getCachedImageFile(pageUrl!.url);
+      // Local archives have an empty placeholder URL. Looking that up also
+      // imposed a three-second network retry on every pending local page.
+      final url = pageUrl?.url.trim();
+      if (url != null && url.isNotEmpty) {
+        cachedImage = await _getCachedImageFile(url);
         if (cachedImage == null) {
           await Future.delayed(const Duration(seconds: 3));
-          cachedImage = await _getCachedImageFile(pageUrl!.url);
+          cachedImage = await _getCachedImageFile(url);
         }
       }
       imageBytes = await cachedImage?.readAsBytes();

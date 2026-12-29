@@ -96,7 +96,7 @@ mixin ReaderLearningMixin<T extends ConsumerStatefulWidget>
         chapterPages,
         startIndex: startIndex,
         preparePage: (page) async {
-          if (!mounted) return;
+          if (!mounted || page.needsArchiveImage) return;
           // A page that cannot be decoded shows as failed in the reader;
           // reading ahead for OCR must not report it as an app error (S11).
           await precacheImage(

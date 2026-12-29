@@ -1,4 +1,5 @@
 import 'dart:ui';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mangayomi/models/chapter.dart';
@@ -6,6 +7,7 @@ import 'package:mangayomi/modules/manga/reader/managers/chapter_preload_manager.
 import 'package:mangayomi/modules/manga/reader/u_chap_data_preload.dart';
 import 'package:mangayomi/modules/manga/reader/utils/reader_page_index_math.dart';
 import 'package:mangayomi/services/get_chapter_pages.dart';
+import 'package:mangayomi/services/reader/decoded_image_budget.dart';
 
 final ch1 = Chapter(id: 101, mangaId: 1, name: 'Chapter 1', url: '/c1');
 final ch2 = Chapter(id: 102, mangaId: 1, name: 'Chapter 2', url: '/c2');
@@ -94,6 +96,23 @@ void main() {
   });
 
   group('splitting a wide page', () {
+    test('replacing a page releases its cached decoded pixels', () {
+      final manager = ChapterPreloadManager()..initialize(chapterPages(ch1, 1));
+      final original = manager.pages.single;
+      final budget = DecodedImageBudget.instance;
+      final bytes = budget.totalBytes;
+      final recorder = PictureRecorder();
+      Canvas(recorder);
+      final picture = recorder.endRecording();
+      original.decodedImage = picture.toImageSync(4, 5);
+      picture.dispose();
+      expect(budget.totalBytes, bytes + 80);
+
+      manager.splitPage(0, page(ch1, 0), page(ch1, 0));
+      expect(original.decodedImage, isNull);
+      expect(budget.totalBytes, bytes);
+    });
+
     test('every later page moves one slot down', () {
       final manager = ChapterPreloadManager()..initialize(chapterPages(ch1, 4));
       final wide = manager.pages[1];
@@ -126,6 +145,74 @@ void main() {
   });
 
   group('preloading', () {
+    test(
+      'revisiting an evicted chapter preserves neighbors and page slots',
+      () async {
+        final ch3 = Chapter(id: 103, mangaId: 1, name: 'Chapter 3', url: '/c3');
+        final ch4 = Chapter(id: 104, mangaId: 1, name: 'Chapter 4', url: '/c4');
+        final manager = ChapterPreloadManager()
+          ..initialize(chapterPages(ch2, 1));
+        await manager.preloadPrevChapter(_model(chapterPages(ch1, 1)), ch2);
+        await manager.preloadNextChapter(_model(chapterPages(ch3, 1)), ch2);
+        await manager.preloadNextChapter(_model(chapterPages(ch4, 1)), ch3);
+
+        manager.evictOldChapters(ch3);
+        expect(manager.isChapterEvicted(ch1), isTrue);
+        expect(
+          await manager.preloadPrevChapter(_model(chapterPages(ch1, 1)), ch2),
+          0,
+        );
+        expect(
+          await manager.preloadNextChapter(_model(chapterPages(ch1, 1)), ch2),
+          isFalse,
+        );
+        expect(manager.pages, hasLength(7));
+
+        manager.markChapterAsLoaded(ch1);
+        manager.evictOldChapters(ch1);
+        expect(manager.isChapterLoaded(ch1), isTrue);
+        expect(manager.isChapterLoaded(ch2), isTrue);
+        expect(manager.isChapterEvicted(ch3), isTrue);
+        expect(manager.isChapterEvicted(ch4), isTrue);
+        await manager.dispose();
+        manager.markChapterAsLoaded(ch4);
+        expect(manager.loadedChapterCount, 0);
+      },
+    );
+
+    test('archive eviction and reload include split originals and the chapter model', () async {
+      final ch3 = Chapter(id: 103, mangaId: 1, name: 'Chapter 3', url: '/c3');
+      final original = page(ch1, 0);
+      final model = _model([original]);
+      final bytes = Uint8List.fromList([1, 2, 3]);
+      model.archiveImages.add(bytes);
+      final left = page(ch1, 0);
+      final right = page(ch1, 0);
+      for (final p in [original, left, right]) {
+        p.chapterUrlModel = model;
+        p.archiveImage = bytes;
+      }
+      final manager = ChapterPreloadManager()
+        ..initialize(model.uChapDataPreload);
+      manager.splitPage(0, left, right);
+      await manager.preloadNextChapter(_model(chapterPages(ch2, 1)), ch1);
+      await manager.preloadNextChapter(_model(chapterPages(ch3, 1)), ch2);
+      expect(manager.evictOldChapters(ch3), [0, 1]);
+      expect(model.archiveImages, [null]);
+      for (final p in [original, left, right]) {
+        expect(p.archiveImage, isNull);
+      }
+      expect(manager.restoreArchiveImages(ch1, []), isFalse);
+      expect(manager.restoreArchiveImages(ch1, [null]), isFalse);
+      expect(manager.isChapterEvicted(ch1), isTrue);
+      expect(manager.restoreArchiveImages(ch1, [bytes]), isTrue);
+      for (final p in [original, left, right]) {
+        expect(p.archiveImage, same(bytes));
+      }
+      expect(model.archiveImages.single, same(bytes));
+      expect(manager.isChapterLoaded(ch1), isTrue);
+    });
+
     test('scrolling shares a read-only list with live page data', () {
       final manager = ChapterPreloadManager()..initialize(chapterPages(ch1, 3));
       final pages = manager.pages;

@@ -13,6 +13,7 @@ import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/utils/downloaded_page_file.dart';
 import 'package:mangayomi/modules/manga/reader/u_chap_data_preload.dart';
 import 'package:mangayomi/modules/manga/reader/widgets/color_filter_widget.dart';
+import 'package:mangayomi/modules/manga/reader/widgets/reader_archive_image.dart';
 import 'package:mangayomi/modules/manga/reader/providers/reader_controller_provider.dart';
 import 'package:mangayomi/providers/reader_state_provider.dart';
 import 'package:mangayomi/modules/manga/reader/subsampling_scale_image_view/subsampling_scale_image_view.dart'
@@ -91,6 +92,7 @@ class _ImageViewPagedState extends ConsumerState<ImageViewPaged>
   }
 
   Future<void> _checkIfAnimated() async {
+    final data = widget.data;
     bool isAnimated = false;
     final url = widget.data.pageUrl?.url.trim().toLowerCase() ?? '';
     if (url.contains('.gif')) {
@@ -131,7 +133,7 @@ class _ImageViewPagedState extends ConsumerState<ImageViewPaged>
       } catch (_) {}
     }
 
-    if (mounted && _isAnimated != isAnimated) {
+    if (mounted && identical(widget.data, data) && _isAnimated != isAnimated) {
       setState(() {
         _isAnimated = isAnimated;
       });
@@ -147,15 +149,11 @@ class _ImageViewPagedState extends ConsumerState<ImageViewPaged>
       }
       return;
     }
-    final path = await widget.data.getLocalFilePath;
-    if (path != null) {
-      widget.data.resolvedFilePath = path;
-      if (mounted) {
-        setState(() {
-          _resolvedFilePath = path;
-        });
-      }
-    }
+    final data = widget.data;
+    final path = await data.getLocalFilePath;
+    if (!mounted || !identical(widget.data, data) || path == null) return;
+    data.resolvedFilePath = path;
+    setState(() => _resolvedFilePath = path);
   }
 
   @override
@@ -272,6 +270,8 @@ class _ImageViewPagedState extends ConsumerState<ImageViewPaged>
 
   @override
   Widget build(BuildContext context) {
+    final placeholder = restoreReaderArchiveImage(ref, widget.data);
+    if (placeholder != null) return placeholder;
     final scaleType = ref.watch(scaleTypeStateProvider);
     final image = widget.data.getImageProvider(ref, true);
     final (colorBlendMode, color) = chapterColorFIlterValues(context, ref);
@@ -307,7 +307,11 @@ class _ImageViewPagedState extends ConsumerState<ImageViewPaged>
       _resolvedFilePath = widget.data.resolvedFilePath;
     }
 
-    final bool isAnimated = _isAnimated;
+    // Restoring an evicted archive can supply bytes after didUpdateWidget.
+    final archiveBytes = widget.data.archiveImage;
+    final bool isAnimated = archiveBytes != null
+        ? isGifImage(archiveBytes)
+        : _isAnimated;
     final profile = ReadingProfile.series(
       'manga',
       widget.data.chapter?.mangaId,

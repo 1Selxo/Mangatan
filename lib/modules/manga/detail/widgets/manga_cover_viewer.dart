@@ -1,6 +1,3 @@
-import 'dart:io';
-
-import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
 import 'package:mangayomi/eval/model/m_bridge.dart';
@@ -10,18 +7,13 @@ import 'package:mangayomi/models/track_preference.dart';
 import 'package:mangayomi/modules/manga/detail/widgets/tracker_search_widget.dart';
 import 'package:mangayomi/modules/widgets/progress_center.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
-import 'package:mangayomi/providers/storage_provider.dart';
 import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/repositories/track_repository.dart';
 import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
-import 'package:mangayomi/utils/extensions/others.dart';
 import 'package:mangayomi/utils/manga_cover_actions.dart';
-import 'package:mangayomi/utils/share.dart';
-import 'package:path/path.dart' as p;
 import 'package:mangayomi/utils/constant.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:photo_view/photo_view_gallery.dart';
-import 'package:share_plus/share_plus.dart';
 
 /// Full-screen cover viewer: pinch-zoom the cover, plus - along the bottom -
 /// a picker for any tracker's cover for this manga, and share/save/edit/
@@ -157,48 +149,22 @@ void showMangaCoverViewer(
                             children: [
                               IconButton(
                                 tooltip: context.l10n.share,
-                                onPressed: () async {
-                                  final bytes = await imageProvider.getBytes(
-                                    context,
-                                  );
-                                  if (bytes != null) {
-                                    await shareOrCopy(
-                                      ShareParams(
-                                        files: [
-                                          XFile.fromData(
-                                            bytes,
-                                            name: manga.name,
-                                            mimeType: 'image/png',
-                                          ),
-                                        ],
-                                      ),
-                                      fallbackName: manga.name,
-                                    );
-                                  }
-                                },
+                                onPressed: () => exportMangaCover(
+                                  context,
+                                  imageProvider,
+                                  manga.name,
+                                  share: true,
+                                ),
                                 icon: const Icon(Symbols.share_rounded),
                               ),
                               IconButton(
                                 tooltip: context.l10n.save,
-                                onPressed: () async {
-                                  final dir = await StorageProvider()
-                                      .getGalleryDirectory();
-                                  if (context.mounted) {
-                                    final bytes = await imageProvider.getBytes(
-                                      context,
-                                    );
-                                    if (bytes != null && context.mounted) {
-                                      final file = File(
-                                        p.join(dir!.path, "${manga.name}.png"),
-                                      );
-                                      file.writeAsBytesSync(bytes);
-                                      botToast(
-                                        context.l10n.cover_saved,
-                                        second: 3,
-                                      );
-                                    }
-                                  }
-                                },
+                                onPressed: () => exportMangaCover(
+                                  context,
+                                  imageProvider,
+                                  manga.name,
+                                  share: false,
+                                ),
                                 icon: const Icon(Symbols.save_rounded),
                               ),
                               ShioriMenuButton(
@@ -208,27 +174,8 @@ void showMangaCoverViewer(
                                   ShioriMenuItem(
                                     label: context.l10n.edit,
                                     icon: Symbols.image_rounded,
-                                    onSelected: () async {
-                                      final file = await FilePicker.pickFile(
-                                        type: FileType.image,
-                                        linuxOptions: const LinuxOptions(
-                                          lockParentWindow: true,
-                                        ),
-                                      );
-                                      if (file?.path != null &&
-                                          context.mounted) {
-                                        final bytes = File(file!.path!)
-                                            .readAsBytesSync();
-                                        await applyMangaCover(
-                                          context,
-                                          manga,
-                                          bytes,
-                                        );
-                                      }
-                                      if (context.mounted) {
-                                        Navigator.pop(context);
-                                      }
-                                    },
+                                    onSelected: () =>
+                                        pickMangaCover(context, manga),
                                   ),
                                   if (manga.customCoverImage != null ||
                                       manga.customCoverFromTracker != null)

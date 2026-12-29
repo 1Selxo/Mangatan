@@ -57,6 +57,7 @@ mixin ReaderPrefetchMixin<T extends ConsumerStatefulWidget>
   void onPagesInsertedBeforeCurrent(int count);
 
   void disposePrefetchMixin() {
+    _prefetchSessionId++;
     evictionAndPrefetchDebounce?.cancel();
   }
 
@@ -97,17 +98,22 @@ mixin ReaderPrefetchMixin<T extends ConsumerStatefulWidget>
 
   /// Fires off next-chapter page fetching if not already in progress.
   Future<void> triggerNextChapterPreload() async {
-    if (isNextChapterPreloading || isLastPageTransition) return;
+    if (!mounted || isNextChapterPreloading || isLastPageTransition) return;
     isNextChapterPreloading = true;
     final chapter = activeChapterForPrefetch;
     try {
-      if (!mounted) {
-        isNextChapterPreloading = false;
+      final Chapter nextChapter;
+      try {
+        nextChapter = activeReaderControllerForPrefetch.getNextChapter();
+      } on RangeError {
+        // Only reaching the end of the chapter list is terminal. A range
+        // error loading the next chapter's data can be retried.
+        addLastPageTransition(chapter);
         return;
       }
-      final nextChapter = activeReaderControllerForPrefetch.getNextChapter();
-      if (isChapterLoaded(nextChapter)) {
-        isNextChapterPreloading = false;
+      if (isChapterLoaded(nextChapter)) return;
+      if (isChapterEvicted(nextChapter)) {
+        await checkAndReloadEvictedPages(nextChapter);
         return;
       }
       final value = await ref.read(
@@ -116,11 +122,9 @@ mixin ReaderPrefetchMixin<T extends ConsumerStatefulWidget>
       if (mounted) {
         preloadNextChapterData(value, chapter);
       }
-      isNextChapterPreloading = false;
-    } on RangeError {
-      isNextChapterPreloading = false;
-      addLastPageTransition(chapter);
     } catch (_) {
+      // A speculative preload can be retried when the reader advances.
+    } finally {
       isNextChapterPreloading = false;
     }
   }
@@ -143,36 +147,36 @@ mixin ReaderPrefetchMixin<T extends ConsumerStatefulWidget>
       }
     }
 
-    if (needsReload) {
+    if (!needsReload) {
+      // Network and image-folder pages still have their URL or file path.
+      preloadManager.markChapterAsLoaded(currentChapter);
+      return;
+    }
+
+    try {
       final isLocalArchive = (currentChapter.archivePath ?? '').isNotEmpty;
       final archivePath = isLocalArchive
           ? await resolveLocalArchivePath(currentChapter.archivePath!)
           : (await findDownloadedChapter(currentChapter))?.archive?.path;
 
-      if (archivePath != null && await File(archivePath).exists()) {
-        try {
-          final local = await ref.read(
-            getArchiveDataFromFileProvider(archivePath).future,
-          );
-          final images = local.images ?? [];
-          for (final page in pages) {
-            final imgIdx = page.index;
-            if (page.chapter?.id == currentChapter.id &&
-                !page.isTransitionPage &&
-                imgIdx != null &&
-                imgIdx < images.length) {
-              page.archiveImage = images[imgIdx].image;
-            }
-          }
-          preloadManager.markChapterAsLoaded(currentChapter);
-          if (mounted) {
-            setState(() {});
-          }
-        } catch (e) {
-          if (kDebugMode) {
-            debugPrint('Error reloading evicted chapter pages: $e');
-          }
-        }
+      if (archivePath == null ||
+          !await File(archivePath).exists() ||
+          !mounted) {
+        return;
+      }
+      final local = await ref.read(
+        getArchiveDataFromFileProvider(archivePath).future,
+      );
+      if (!mounted) return;
+      final images = local.images ?? [];
+      if (preloadManager.restoreArchiveImages(currentChapter, [
+        for (final image in images) image.image,
+      ])) {
+        setState(() {});
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('Error reloading evicted chapter pages: $e');
       }
     }
   }
@@ -211,15 +215,18 @@ mixin ReaderPrefetchMixin<T extends ConsumerStatefulWidget>
         try {
           if (page.resolvedFilePath == null) {
             final path = await page.getLocalFilePath;
+            if (sessionId != _prefetchSessionId || !mounted) return;
             if (path != null) {
               page.resolvedFilePath = path;
             }
           }
 
+          if (page.isLocale == true) continue;
           final provider = page.getImageProvider(ref, true);
           if (provider is CustomExtendedNetworkImageProvider) {
             final clock = Stopwatch()..start();
             final bytes = await provider.getNetworkImageData();
+            if (sessionId != _prefetchSessionId || !mounted) return;
             final elapsed = clock.elapsedMilliseconds;
             if (bytes != null && elapsed >= 80) {
               final sample = bytes.length * 1000 / 1024 / elapsed;
@@ -228,6 +235,7 @@ mixin ReaderPrefetchMixin<T extends ConsumerStatefulWidget>
             }
             if (page.resolvedFilePath == null) {
               final path = await page.getLocalFilePath;
+              if (sessionId != _prefetchSessionId || !mounted) return;
               if (path != null) {
                 page.resolvedFilePath = path;
               }
@@ -245,6 +253,7 @@ mixin ReaderPrefetchMixin<T extends ConsumerStatefulWidget>
   Future<void> handleEvictionsAndPrefetch() async {
     final chapter = activeChapterForPrefetch;
     await checkAndReloadEvictedPages(chapter);
+    if (!mounted || activeChapterForPrefetch.id != chapter.id) return;
 
     final evictedIndices = preloadManager.evictOldChapters(chapter);
     for (final evictedIdx in evictedIndices) {
@@ -295,8 +304,10 @@ mixin ReaderPrefetchMixin<T extends ConsumerStatefulWidget>
             page.chapterUrlModel,
             page.pageIndex,
             srcRect: firstRect,
+            localArtifactPath: page.localArtifactPath,
             localImagePath: page.localImagePath,
           )
+          ..resolvedFilePath = page.resolvedFilePath
           ..loadedWidth = halfWidth
           ..loadedHeight = height;
 
@@ -311,8 +322,10 @@ mixin ReaderPrefetchMixin<T extends ConsumerStatefulWidget>
             page.chapterUrlModel,
             page.pageIndex,
             srcRect: secondRect,
+            localArtifactPath: page.localArtifactPath,
             localImagePath: page.localImagePath,
           )
+          ..resolvedFilePath = page.resolvedFilePath
           ..loadedWidth = halfWidth
           ..loadedHeight = height;
 
@@ -345,6 +358,7 @@ mixin ReaderPrefetchMixin<T extends ConsumerStatefulWidget>
             page.chapterUrlModel,
             page.pageIndex,
             srcRect: slice,
+            localArtifactPath: page.localArtifactPath,
             localImagePath: page.localImagePath,
           )
           ..resolvedFilePath = page.resolvedFilePath

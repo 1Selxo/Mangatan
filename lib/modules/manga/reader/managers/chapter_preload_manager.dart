@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 import 'package:mangayomi/models/chapter.dart';
@@ -18,8 +17,9 @@ class ChapterPreloadManager {
   /// Set of chapter IDs currently in memory
   final Set<String> _loadedChapterIds = {};
 
-  /// Queue of chapter IDs in order of loading (for LRU eviction)
-  final Queue<String> _chapterLoadOrder = Queue();
+  /// Reading order includes evicted chapters because their page slots stay
+  /// put. Restoring an earlier chapter must not move it to the far end.
+  final List<String> _chapterOrder = [];
 
   /// Set of chapter IDs whose page data has been evicted (image/archive data
   /// cleared but the pages themselves still sit in [_pages]). Lets callers
@@ -70,7 +70,7 @@ class ChapterPreloadManager {
     _pageSnapshot = null;
     _pages.clear();
     _loadedChapterIds.clear();
-    _chapterLoadOrder.clear();
+    _chapterOrder.clear();
     _evictedChapterIds.clear();
 
     _pages.addAll(initialPages);
@@ -80,7 +80,7 @@ class ChapterPreloadManager {
       final chapterId = _getChapterIdentifier(initialPages.first.chapter);
       if (chapterId != null) {
         _loadedChapterIds.add(chapterId);
-        _chapterLoadOrder.add(chapterId);
+        _chapterOrder.add(chapterId);
       }
     }
 
@@ -142,7 +142,8 @@ class ChapterPreloadManager {
       }
 
       final chapterId = _getChapterIdentifier(firstPage.chapter);
-      if (chapterId != null && _loadedChapterIds.contains(chapterId)) {
+      if (_loadedChapterIds.contains(chapterId) ||
+          _evictedChapterIds.contains(chapterId)) {
         if (kDebugMode) {
           debugPrint(
             '[ChapterPreload] Next chapter already loaded: $chapterId',
@@ -173,7 +174,7 @@ class ChapterPreloadManager {
       // Track the new chapter
       if (chapterId != null) {
         _loadedChapterIds.add(chapterId);
-        _chapterLoadOrder.add(chapterId);
+        _chapterOrder.add(chapterId);
       }
 
       _notifyPagesUpdated();
@@ -230,7 +231,8 @@ class ChapterPreloadManager {
       }
 
       final chapterId = _getChapterIdentifier(firstPage.chapter);
-      if (chapterId != null && _loadedChapterIds.contains(chapterId)) {
+      if (_loadedChapterIds.contains(chapterId) ||
+          _evictedChapterIds.contains(chapterId)) {
         if (kDebugMode) {
           debugPrint(
             '[ChapterPreload] Prev chapter already loaded: $chapterId',
@@ -270,7 +272,7 @@ class ChapterPreloadManager {
       // Track the new chapter
       if (chapterId != null) {
         _loadedChapterIds.add(chapterId);
-        _chapterLoadOrder.addFirst(chapterId);
+        _chapterOrder.insert(0, chapterId);
       }
 
       _notifyPagesUpdated();
@@ -341,27 +343,21 @@ class ChapterPreloadManager {
     final currentId = _getChapterIdentifier(currentChapter);
     if (currentId == null) return [];
 
-    // _chapterLoadOrder is already maintained incrementally in the same
-    // left-to-right order chapters appear in _pages (appended on next-chapter
-    // preload, prepended on prev-chapter preload, pruned on eviction) - reuse
-    // it directly instead of re-deriving the same ordering with a full O(N)
-    // scan over every page on every call.
-    final loadedIdsInOrder = _chapterLoadOrder.toList();
-
-    final currentIndex = loadedIdsInOrder.indexOf(currentId);
+    final currentIndex = _chapterOrder.indexOf(currentId);
     if (currentIndex == -1) return [];
 
     final idsToKeep = <String>{currentId};
     if (currentIndex - 1 >= 0) {
-      idsToKeep.add(loadedIdsInOrder[currentIndex - 1]);
+      idsToKeep.add(_chapterOrder[currentIndex - 1]);
     }
-    if (currentIndex + 1 < loadedIdsInOrder.length) {
-      idsToKeep.add(loadedIdsInOrder[currentIndex + 1]);
+    if (currentIndex + 1 < _chapterOrder.length) {
+      idsToKeep.add(_chapterOrder[currentIndex + 1]);
     }
 
     final evictedIndices = <int>[];
     final idsToEvict = _loadedChapterIds.difference(idsToKeep);
     if (idsToEvict.isEmpty) return [];
+    final releasedModels = <GetChapterPagesModel>{};
 
     // Single linear pass over pages to evict old chapters in O(N)
     for (int i = 0; i < _pages.length; i++) {
@@ -372,6 +368,15 @@ class ChapterPreloadManager {
         if (kDebugMode) {
           debugPrint('[ChapterPreload] Evicting chapter page index $i for $id');
         }
+        // The chapter model and the original pages of any split images are
+        // still reachable from every slot, even after its own bytes are gone.
+        final model = page.chapterUrlModel;
+        if (model != null && releasedModels.add(model)) {
+          model.archiveImages = List.filled(model.archiveImages.length, null);
+          for (final original in model.uChapDataPreload) {
+            original.archiveImage = null;
+          }
+        }
         page.archiveImage = null;
         page.decodedImage?.dispose();
         page.decodedImage = null;
@@ -381,7 +386,6 @@ class ChapterPreloadManager {
     }
 
     _loadedChapterIds.removeAll(idsToEvict);
-    _chapterLoadOrder.removeWhere((id) => idsToEvict.contains(id));
     _evictedChapterIds.addAll(idsToEvict);
 
     return evictedIndices;
@@ -390,13 +394,43 @@ class ChapterPreloadManager {
   /// Marks a chapter as loaded again (used after reloading evicted pages).
   void markChapterAsLoaded(Chapter chapter) {
     final chapterId = _getChapterIdentifier(chapter);
-    if (chapterId != null) {
+    if (chapterId != null && _evictedChapterIds.remove(chapterId)) {
       _loadedChapterIds.add(chapterId);
-      if (!_chapterLoadOrder.contains(chapterId)) {
-        _chapterLoadOrder.add(chapterId);
-      }
-      _evictedChapterIds.remove(chapterId);
     }
+  }
+
+  /// Restore both the original pages and any split views of the same image.
+  /// A replaced archive may have fewer pages, so validate before changing
+  /// the chapter or marking its data as loaded.
+  bool restoreArchiveImages(Chapter chapter, List<Uint8List?> images) {
+    if (!isChapterEvicted(chapter)) return false;
+    final id = _getChapterIdentifier(chapter);
+    final pages = _pages.where(
+      (page) =>
+          !page.isTransitionPage && _getChapterIdentifier(page.chapter) == id,
+    );
+    final originals = <UChapDataPreload>{...pages};
+    final models = pages.map((page) => page.chapterUrlModel).nonNulls.toSet();
+    for (final model in models) {
+      originals.addAll(model.uChapDataPreload);
+    }
+    for (final page in originals) {
+      final index = page.index;
+      if (index == null ||
+          index < 0 ||
+          index >= images.length ||
+          images[index] == null) {
+        return false;
+      }
+    }
+    for (final page in originals) {
+      page.archiveImage = images[page.index!];
+    }
+    for (final model in models) {
+      model.archiveImages = images;
+    }
+    markChapterAsLoaded(chapter);
+    return true;
   }
 
   /// Splits a single page into two pages dynamically.
@@ -412,6 +446,13 @@ class ChapterPreloadManager {
         index + count > _pages.length ||
         parts.isEmpty) {
       return;
+    }
+    // The decoded-image budget holds a strong reference to its owners.
+    // A removed page will no longer be visited by eviction or dispose().
+    for (final page in _pages.getRange(index, index + count)) {
+      if (parts.contains(page)) continue;
+      page.decodedImage?.dispose();
+      page.decodedImage = null;
     }
     _pages
       ..removeRange(index, index + count)
@@ -434,7 +475,7 @@ class ChapterPreloadManager {
     _pageSnapshot = null;
     _pages.clear();
     _loadedChapterIds.clear();
-    _chapterLoadOrder.clear();
+    _chapterOrder.clear();
     _evictedChapterIds.clear();
 
     // Clear callbacks

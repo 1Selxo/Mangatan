@@ -1,11 +1,10 @@
-import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
-import 'dart:ui' as ui;
 
 import 'package:mangayomi/providers/storage_provider.dart';
 import 'package:mangayomi/utils/downloaded_page_file.dart';
 import 'package:mangayomi/utils/share.dart';
+import 'package:mangayomi/utils/extensions/others.dart';
 import 'package:path/path.dart' as p;
 import 'package:share_plus/share_plus.dart';
 import 'package:mangayomi/services/download_manager/novel_images.dart';
@@ -194,35 +193,9 @@ class _GalleryState extends State<_Gallery> {
   // reuse the displayed frame and the provider's original request headers.
   Future<Uint8List> _bytes(ImageProvider provider) async {
     if (provider is MemoryImage) return provider.bytes;
-    final stream = provider.resolve(createLocalImageConfiguration(context));
-    final ready = Completer<ImageInfo>();
-    final listener = ImageStreamListener(
-      (info, _) {
-        if (ready.isCompleted) {
-          info.dispose();
-        } else {
-          ready.complete(info);
-        }
-      },
-      onError: (error, stack) {
-        if (!ready.isCompleted) ready.completeError(error, stack);
-      },
-    );
-    stream.addListener(listener);
-    try {
-      final frame = await ready.future.timeout(const Duration(seconds: 30));
-      try {
-        final bytes = await frame.image.toByteData(
-          format: ui.ImageByteFormat.png,
-        );
-        if (bytes == null) throw const FormatException();
-        return Uint8List.sublistView(bytes);
-      } finally {
-        frame.dispose();
-      }
-    } finally {
-      stream.removeListener(listener);
-    }
+    final bytes = await provider.getBytes(context);
+    if (bytes == null) throw const FormatException();
+    return bytes;
   }
 
   Future<void> _export({required bool share}) async {

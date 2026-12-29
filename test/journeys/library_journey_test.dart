@@ -1,5 +1,8 @@
 // Journeys through the library: what a person checks after an upstream merge
 // (the 2026-11-21 rebase checklist) and the library bugs fixed since.
+import 'dart:async';
+import 'dart:io' show Platform;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mangayomi/modules/manga/reader/reader_view.dart';
 import 'package:material_ui/material_ui.dart';
@@ -12,6 +15,28 @@ final resumeButton = find.byWidgetPredicate(
 );
 
 void main() {
+  testWidgets('the final library read finishes on its own test clock', (
+    tester,
+  ) async {
+    Isar? database;
+    int? count;
+    // Registered first so this runs after the journey's own teardown.
+    addTearDown(() {
+      expect(count, 1);
+      if (!Platform.isWindows) expect(database?.isOpen, isFalse);
+    });
+    final j = await Journey.start(
+      tester,
+      arrange: (seed) async {
+        await seed.manga('Last read');
+      },
+    );
+    database = j.db;
+    // A screen can start a read just before it is removed. Its Isar
+    // callback must finish before the next test takes over.
+    unawaited(j.db.mangas.count().then((value) => count = value));
+  });
+
   group('library categories', () {
     Future<Journey> withCategories(WidgetTester tester) => Journey.start(
       tester,

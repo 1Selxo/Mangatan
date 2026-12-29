@@ -60,8 +60,9 @@ A journey takes about a second (the longest settings search about 90 s), so
 `flutter_test_config.dart` fails any test after 3 minutes instead of 10.
 Real IO in the harness runs through `realWork`, which fails with what it was
 doing ("opening the test database did not finish ...") instead of blocking
-every later test of the process. All journeys of a process share one
-database, emptied before each: Isar's native library on Windows stops
+every later test of the process. Each journey closes its database while its
+test clock can still finish outstanding reads and writes. Windows reuses one
+database and clears it between journeys because its native library stops
 opening databases after about 118 opens in one process.
 
 ## Real fonts

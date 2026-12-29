@@ -137,7 +137,7 @@ class Journey {
       Hive.init(directory.path);
       platformDirectory = directory.path;
       MiningPreferences.configureStorageDirectory(directory.path);
-      final db = await _freshDatabase();
+      final db = await _freshDatabase(directory);
       app.isar = db;
       await db.writeTxn(
         () => db.settings.put(
@@ -150,11 +150,15 @@ class Journey {
       );
       final seed = Seed(directory);
       journey = Journey._(tester, directory, seed, locale);
-      if (arrange != null) await arrange(seed);
     });
     journey._overrides = overrides;
     await journey.resize(window);
     addTearDown(journey._dispose);
+    if (arrange != null) {
+      await realWork(tester, 'seeding the test database', () async {
+        await arrange(journey.seed);
+      });
+    }
     await journey._boot();
     return journey;
   }
@@ -208,7 +212,7 @@ class Journey {
     await tester.pump(const Duration(seconds: 30));
     _container?.dispose();
     _container = null;
-    await drive(old.close());
+    await _closeDatabase(old);
     if (identical(old, _shared)) _shared = null;
     await realWork(tester, 'reopening the database', () async {
       app.isar = await Isar.open(
@@ -456,13 +460,7 @@ class Journey {
     // Flush one-shot timers the screens started (delayed refreshes, toasts).
     await tester.pump(const Duration(seconds: 30));
     _container?.dispose();
-    // The process-wide database stays open for the next journey; a database
-    // reopened after a kill is this journey's own.
-    if (identical(db, _shared)) {
-      await _drainWrites();
-    } else {
-      await drive(db.close());
-    }
+    if (db.isOpen) await _drainWrites();
     // Hive closes its boxes on real time; boxes left open would carry this
     // test's preferences into the next one.
     await realWork(
@@ -475,16 +473,26 @@ class Journey {
     );
     // Timers started while closing (perf windows, delayed refreshes).
     await tester.pump(const Duration(seconds: 30));
-    if (identical(db, _shared) && db.isOpen) {
-      // A delayed reader save can start during that last pump. Let its
-      // callbacks run before this test's fake clock is discarded.
+    if (db.isOpen) {
+      // A delayed reader save can start during that last pump.
       await _drainWrites();
+      if (!identical(db, _shared)) await _closeDatabase(db);
     }
     try {
       directory.deleteSync(recursive: true);
     } on FileSystemException {
       // Windows can hold image files a moment longer; temp is cleaned later.
     }
+  }
+
+  Future<void> _closeDatabase(Isar database) async {
+    // Isar.close waits for pending reads as well as writes. Drive their
+    // callbacks on the clock that started them. Otherwise a read left on a
+    // discarded clock can hold a native worker across unrelated journeys.
+    final closing = database.close();
+    final drained = await drive(closing, limit: const Duration(seconds: 20));
+    expect(drained, isTrue, reason: "this journey's database closed");
+    await closing;
   }
 
   Future<void> _drainWrites() async {
@@ -496,23 +504,30 @@ class Journey {
   }
 }
 
-/// One database for all journeys of a test process, emptied before each.
-/// Isar's native library on Windows stops opening databases after about 118
-/// opens in one process (closing them does not help), and a sweep file
-/// launches the app more often than that.
+/// Windows alone shares one database. Its native library stops opening
+/// databases after about 118 opens in one process, even after closing them.
 Isar? _shared;
 
-Future<Isar> _freshDatabase() async {
+Future<Isar> _freshDatabase(Directory directory) async {
   await ensureIsar();
+  if (!Platform.isWindows) {
+    return Isar.open(
+      appIsarSchemas,
+      directory: directory.path,
+      name: 'journeys',
+    );
+  }
   final existing = _shared;
   if (existing != null && existing.isOpen) {
     await existing.writeTxn(existing.clear);
     return existing;
   }
-  final directory = await Directory.systemTemp.createTemp('mangatan-jdb-');
+  final sharedDirectory = await Directory.systemTemp.createTemp(
+    'mangatan-jdb-',
+  );
   return _shared = await Isar.open(
     appIsarSchemas,
-    directory: directory.path,
+    directory: sharedDirectory.path,
     name: 'journeys',
   );
 }

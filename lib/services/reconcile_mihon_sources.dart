@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:isar_community/isar.dart';
 import 'package:mangayomi/eval/mihon/bridge_protocol.dart';
+import 'package:mangayomi/eval/model/source_preference.dart';
 import 'package:mangayomi/main.dart';
 import 'package:mangayomi/services/mihon_source_ids.dart';
 import 'package:mangayomi/models/manga.dart';
@@ -86,19 +87,20 @@ Future<MihonFactoryRefreshResult> refreshInstalledMihonFactorySources(
   bool skipUnchanged = false,
 }) async {
   final totalWatch = Stopwatch()..start();
-  final candidates = isar.sources
-      .filter()
-      .isAddedEqualTo(true)
-      .sourceCodeLanguageEqualTo(SourceCodeLanguage.mihon)
-      .findAllSync()
-      .where(
-        (source) =>
-            source.sourceCodeLanguage == SourceCodeLanguage.mihon &&
-            source.isAdded == true &&
-            source.sourceCode?.isNotEmpty == true &&
-            mihonSourceMetadata(source) != null,
-      )
-      .toList(growable: false);
+  final candidates =
+      (await isar.sources
+              .filter()
+              .isAddedEqualTo(true)
+              .sourceCodeLanguageEqualTo(SourceCodeLanguage.mihon)
+              .findAll())
+          .where(
+            (source) =>
+                source.sourceCodeLanguage == SourceCodeLanguage.mihon &&
+                source.isAdded == true &&
+                source.sourceCode?.isNotEmpty == true &&
+                mihonSourceMetadata(source) != null,
+          )
+          .toList(growable: false);
   final groups = <String, List<Source>>{};
   for (final source in candidates) {
     groups.putIfAbsent(mihonExtensionGroupKey(source), () => []).add(source);
@@ -160,6 +162,9 @@ Future<MihonFactoryRefreshResult> refreshInstalledMihonFactorySources(
     );
   }
 
+  if (groups.isEmpty) {
+    return const MihonFactoryRefreshResult();
+  }
   final client = MClient.init(reqcopyWith: {'useDartHttpClient': true});
   var reconciledGroups = 0;
   var unresolvedGroups = 0;
@@ -181,6 +186,7 @@ Future<MihonFactoryRefreshResult> refreshInstalledMihonFactorySources(
     var template = sources.first;
     var groupReconciled = false;
     var groupFailed = false;
+    var refreshedSources = sources;
     try {
       final bridgeWatch = Stopwatch()..start();
       final proxyServer = await prepareMihonBridge(ref, template);
@@ -221,7 +227,12 @@ Future<MihonFactoryRefreshResult> refreshInstalledMihonFactorySources(
                 ? MihonPreferenceApplyMode.replacePresent
                 : MihonPreferenceApplyMode.bootstrap,
           );
-          if (fresh == null) continue;
+          if (fresh == null) {
+            // A descriptor response alone says nothing about a failed schema
+            // request. Leave this group eligible for the next launch.
+            groupFailed = true;
+            continue;
+          }
           final merged = mergeMihonPreferenceValues(fresh, persisted);
           final encoded = asciiJson(
             jsonEncode(
@@ -231,10 +242,22 @@ Future<MihonFactoryRefreshResult> refreshInstalledMihonFactorySources(
           // Unchanged on almost every launch; a write would store the APK
           // again for nothing.
           if (encoded == source.preferenceList) continue;
-          source.preferenceList = encoded;
           await dbWriteQueue.run(
-            () => isar.writeTxn(() => isar.sources.put(source)),
+            () => isar.writeTxn(() async {
+              // A slow JVM response can arrive after an uninstall, a preference
+              // edit or a pin change. Only amend the matching, current row.
+              final current = await isar.sources.get(source.id!);
+              if (current == null ||
+                  current.isAdded != source.isAdded ||
+                  current.sourceCode != source.sourceCode ||
+                  current.preferenceList != source.preferenceList ||
+                  !belongsToSameMihonExtension(source, current)) {
+                throw StateError('Source changed during preference refresh');
+              }
+              await isar.sources.put(current..preferenceList = encoded);
+            }),
           );
+          source.preferenceList = encoded;
         }
         if (remoteSourcePreferences.isNotEmpty) {
           await sourcePreferencesAdapter.importIntoAsync(
@@ -246,25 +269,27 @@ Future<MihonFactoryRefreshResult> refreshInstalledMihonFactorySources(
         preferenceWatch.stop();
         preferenceMicroseconds += preferenceWatch.elapsedMicroseconds;
 
-        List<MihonSourceDescriptor>? descriptors;
         final descriptorWatch = Stopwatch()..start();
-        for (final source in currentGroup) {
-          final refreshed = await fetchMihonSourceDescriptors(
+        final descriptors = await fetchMihonFactoryDescriptors(
+          currentGroup,
+          preferencesFor: (source) =>
+              loadPersistedMihonSourcePreferences(isar, source),
+          fetch: (source, preferences) => fetchMihonSourceDescriptors(
             client,
             source,
             proxyServer,
-            preferences: loadPersistedMihonSourcePreferences(isar, source),
+            preferences: preferences,
             preferenceApplyMode: replacePresentPreferences
                 ? MihonPreferenceApplyMode.replacePresent
                 : MihonPreferenceApplyMode.bootstrap,
-          );
-          if (refreshed != null && refreshed.isNotEmpty) {
-            descriptors = refreshed;
-          }
-        }
+          ),
+        );
         descriptorWatch.stop();
         descriptorMicroseconds += descriptorWatch.elapsedMicroseconds;
-        if (descriptors == null || descriptors.isEmpty) break;
+        if (descriptors == null || descriptors.isEmpty) {
+          groupFailed = true;
+          break;
+        }
         final descriptorIds = descriptors.map((item) => item.id).toSet();
         final currentDescriptorIds = {
           for (final source in currentGroup)
@@ -273,7 +298,14 @@ Future<MihonFactoryRefreshResult> refreshInstalledMihonFactorySources(
               metadata.sourceId,
         };
         final reconciliationWatch = Stopwatch()..start();
-        aggregate += await reconcileMihonFactorySources(template, descriptors);
+        // Read the accumulator after the await. Other factory workers can
+        // finish while this one is inside the database transaction.
+        final result = await reconcileMihonFactorySources(
+          template,
+          descriptors,
+        );
+        aggregate += result;
+        refreshedSources = currentGroup;
         reconciliationWatch.stop();
         reconciliationMicroseconds += reconciliationWatch.elapsedMicroseconds;
         groupReconciled = true;
@@ -297,8 +329,12 @@ Future<MihonFactoryRefreshResult> refreshInstalledMihonFactorySources(
     }
     if (groupFailed && groupReconciled) unresolvedGroups++;
     if (!groupFailed && groupReconciled) {
-      refreshedGroups.add(_factoryRefreshFingerprint(sources));
-      memory?.remember(mihonExtensionGroupKey(template), sources, bridge);
+      refreshedGroups.add(_factoryRefreshFingerprint(refreshedSources));
+      memory?.remember(
+        mihonExtensionGroupKey(template),
+        refreshedSources,
+        bridge,
+      );
     } else {
       memory?.forget(mihonExtensionGroupKey(template));
     }
@@ -330,6 +366,36 @@ Future<MihonFactoryRefreshResult> refreshInstalledMihonFactorySources(
     reconciliation: aggregate,
     unresolvedGroups: unresolvedGroups,
   );
+}
+
+/// A sources request applies the selected child's preferences, then rebuilds
+/// and returns the *entire* factory. A multilingual APK without preferences
+/// needs only one successful request, even if it exposes dozens of children.
+/// Retain the original order for settings-bearing children and fall through
+/// to another child when an earlier request couldn't resolve the factory.
+Future<List<MihonSourceDescriptor>?> fetchMihonFactoryDescriptors(
+  List<Source> sources, {
+  required List<SourcePreference> Function(Source) preferencesFor,
+  required Future<List<MihonSourceDescriptor>?> Function(
+    Source,
+    List<SourcePreference>,
+  )
+  fetch,
+}) async {
+  List<MihonSourceDescriptor>? result;
+  for (final source in sources) {
+    final preferences = preferencesFor(source);
+    if (preferences.isEmpty && result != null) continue;
+    final refreshed = await fetch(source, preferences);
+    if (refreshed != null && refreshed.isNotEmpty) {
+      result = refreshed;
+    } else if (preferences.isNotEmpty) {
+      // Earlier descriptors predate this child's settings. Using those could
+      // detach a library that becomes visible only after applying its login.
+      return null;
+    }
+  }
+  return result;
 }
 
 Future<void> _forEachConcurrent<T>(
@@ -389,6 +455,12 @@ Future<MihonFactoryReconcileResult> reconcileMihonFactorySources(
     for (final source in groupSources)
       if (source.id != null) source.id!: source,
   };
+  final storedTemplate = groupSourcesById[template.id];
+  if (template.isAdded == true &&
+      (storedTemplate?.isAdded != true ||
+          storedTemplate?.sourceCode != template.sourceCode)) {
+    throw StateError('Extension changed during factory discovery');
+  }
   final groupSourceIds = groupSourcesById.keys.toSet();
   final byNativeId = <String, Source>{};
   for (final source in groupSources) {
@@ -434,6 +506,10 @@ Future<MihonFactoryReconcileResult> reconcileMihonFactorySources(
     source.isObsolete,
     source.sourceCodeUrl,
   ].join('\u0000');
+  final previous = {
+    for (final source in {...groupSources, ...byNativeId.values})
+      source.id: fingerprint(source),
+  };
   var created = 0;
   var updated = 0;
   var unavailable = 0;
@@ -582,7 +658,25 @@ Future<MihonFactoryReconcileResult> reconcileMihonFactorySources(
           when installedNameCounts[name.toLowerCase()] == 1)
         name.toLowerCase(): source,
   };
-  for (final manga in await isar.mangas.where().findAll()) {
+  // A full library read here decoded every title, including custom cover
+  // bytes, once per installed extension. Keep the three paths below: local
+  // membership, native-id rebinding, and name-only backup restoration.
+  final candidates = await isar.mangas
+      .filter()
+      .anyOf(descriptorIds, (q, String id) => q.mihonSourceIdEqualTo(id))
+      .or()
+      .anyOf(groupSourceIds, (q, int id) => q.sourceIdEqualTo(id))
+      .or()
+      .group(
+        (q) => q
+            .sourceIdIsNull()
+            .mihonSourceIdIsNull()
+            .sourceIsNotNull()
+            .not()
+            .isLocalArchiveEqualTo(true),
+      )
+      .findAll();
+  for (final manga in candidates) {
     final mangaId = manga.id;
     if (mangaId == null) continue;
     var nativeId = manga.mihonSourceId;
@@ -639,7 +733,36 @@ Future<MihonFactoryReconcileResult> reconcileMihonFactorySources(
   if (writes.isNotEmpty || mangaUpdates.isNotEmpty) {
     await dbWriteQueue.run(
       () => isar.writeTxn(() async {
-        if (writes.isNotEmpty) await isar.sources.putAll(writes);
+        if (writes.isNotEmpty) {
+          final current = await isar.sources.getAll([
+            for (final write in writes) write.id!,
+          ]);
+          for (var i = 0; i < writes.length; i++) {
+            final write = writes[i];
+            final row = current[i];
+            final before = previous[write.id];
+            if (before == null && row == null) continue; // New child.
+            if (before == null ||
+                row == null ||
+                row.isAdded != write.isAdded ||
+                row.sourceCode != write.sourceCode ||
+                fingerprint(row) != before) {
+              throw StateError('Source changed during factory discovery');
+            }
+            // Preserve edits to fields the factory doesn't own (pins, user
+            // preferences, update notices) while applying its descriptor.
+            writes[i] = row
+              ..name = write.name
+              ..lang = write.lang
+              ..baseUrl = write.baseUrl
+              ..additionalParams = write.additionalParams
+              ..isActive = write.isActive
+              ..isObsolete = write.isObsolete
+              ..sourceCodeUrl = write.sourceCodeUrl
+              ..updatedAt = write.updatedAt;
+          }
+          await isar.sources.putAll(writes);
+        }
         if (mangaUpdates.isEmpty) return;
         final currentMangas = await isar.mangas.getAll(
           mangaUpdates.map((update) => update.id).toList(growable: false),

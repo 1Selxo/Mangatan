@@ -387,6 +387,109 @@ void main() {
       ),
     ];
 
+    test('a concurrent pin and preference edit survive discovery', () async {
+      final source = template();
+      await database.writeTxn(() => database.sources.put(source));
+
+      await reconcileMihonFactorySources(
+        source,
+        descriptors,
+        beforeReconciliationWrite: () async {
+          await database.writeTxn(() async {
+            final current = (await database.sources.get(201))!
+              ..isPinned = true
+              ..preferenceList = '[{"key":"quality"}]';
+            await database.sources.put(current);
+          });
+        },
+      );
+      final stored = (await database.sources.get(201))!;
+      expect(stored.isPinned, isTrue);
+      expect(stored.preferenceList, '[{"key":"quality"}]');
+      expect(stored.baseUrl, descriptors.single.baseUrl);
+    });
+
+    test(
+      'uninstalling during discovery cannot resurrect the extension',
+      () async {
+        final source = template();
+        await database.writeTxn(() => database.sources.put(source));
+        await expectLater(
+          reconcileMihonFactorySources(
+            source,
+            descriptors,
+            beforeReconciliationWrite: () async {
+              await database.writeTxn(() => database.sources.delete(201));
+            },
+          ),
+          throwsStateError,
+        );
+        expect(await database.sources.get(201), isNull);
+        await expectLater(
+          reconcileMihonFactorySources(source, descriptors),
+          throwsStateError,
+        );
+        expect(await database.sources.count(), 0);
+      },
+    );
+
+    test(
+      'only matching native IDs, local IDs and name-only orphans change',
+      () async {
+        final source = template();
+        final titles = [
+          orphan()
+            ..id = 1
+            ..source = 'KISSLOVE',
+          orphan()
+            ..id = 2
+            ..source = 'Old title'
+            ..sourceId = 201,
+          orphan()
+            ..id = 3
+            ..source = 'Old title'
+            ..mihonSourceId = '6304',
+          orphan()
+            ..id = 4
+            ..isLocalArchive = true,
+          orphan()
+            ..id = 5
+            ..sourceId = 799,
+          orphan()
+            ..id = 6
+            ..mihonSourceId = 'other',
+          orphan()
+            ..id = 7
+            ..source = 'Unrelated',
+        ];
+        await database.writeTxn(() async {
+          await database.sources.put(source);
+          await database.mangas.putAll(titles);
+        });
+        final result = await reconcileMihonFactorySources(source, descriptors);
+        expect(result.rebound, 3);
+        final stored = await database.mangas.where().findAll();
+        expect(stored.map((m) => m.sourceId), [
+          201,
+          201,
+          201,
+          null,
+          799,
+          null,
+          null,
+        ]);
+        expect(stored.map((m) => m.mihonSourceId), [
+          '6304',
+          '6304',
+          '6304',
+          null,
+          null,
+          'other',
+          null,
+        ]);
+      },
+    );
+
     test('is bound by its unique source name', () async {
       final source = template();
       await database.writeTxn(() async {

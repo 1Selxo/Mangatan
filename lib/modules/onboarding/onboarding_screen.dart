@@ -503,14 +503,17 @@ class _OnboardingScreenState extends ConsumerState<_OnboardingBody>
     ref.read(browseInitialTabProvider.notifier).request(landing);
     final router = ref.read(routerProvider);
     router.go('/browse');
-    // Browse stays underneath so Back lets people switch media types.
+    // The router is absent while the welcome screen is visible. Mount Browse
+    // before pushing the local source so Back returns to the right tab.
+    ref.read(onboardingCompletedStateProvider.notifier).complete();
+    if (landing.kind != BrowseTabKind.sources) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (landing.kind == BrowseTabKind.sources) {
-        final local = Source(name: 'local', lang: '', itemType: landing.type);
-        unawaited(router.push<void>('/mangaHome', extra: (local, false)));
+      if (router.routerDelegate.currentConfiguration.uri.path != '/browse' ||
+          router.canPop()) {
+        return;
       }
-      ref.read(onboardingCompletedStateProvider.notifier).complete();
+      final local = Source(name: 'local', lang: '', itemType: landing.type);
+      unawaited(router.push<void>('/mangaHome', extra: (local, false)));
     });
   }
 

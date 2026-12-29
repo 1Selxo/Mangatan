@@ -68,7 +68,15 @@ class _MainScreenState extends ConsumerState<MainScreen>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        context.go(_defaultLocation);
+        // The shell can mount on Browse after setup, or below a deep link.
+        // Only correct a stale home tab that the user has since hidden.
+        final router = GoRouter.of(context);
+        final location = router.routerDelegate.currentConfiguration.uri.path;
+        if (!router.canPop() &&
+            _navigationOrder.contains(location) &&
+            !visible.contains(location)) {
+          router.go(_defaultLocation);
+        }
         initLifecycleServices();
       }
     });

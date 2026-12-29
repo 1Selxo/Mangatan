@@ -4,6 +4,7 @@
 // Mihon, Komikku and Chimahon document) and Mangayomi's own keys.
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -52,6 +53,29 @@ Future<void> openLocalSource(Journey j) async {
 }
 
 void main() {
+  testWidgets('first-run import opens the titles and Back returns to Browse', (
+    tester,
+  ) async {
+    final j = await Journey.start(
+      tester,
+      arrange: (seed) => seed.settings((s) => s.onboardingCompleted = false),
+    );
+    await dropSeries(j, folder: 'River School');
+    final previous = FilePickerPlatform.instance;
+    FilePickerPlatform.instance = _FolderPicker(
+      p.join(platformDirectory!, 'documents', 'Mangatan', 'local'),
+    );
+    addTearDown(() => FilePickerPlatform.instance = previous);
+    await j.tapText('Next');
+    await j.tapText('Add a folder');
+    await j.waitFor(find.textContaining('titles found'));
+    await j.tapText('Continue');
+    await j.waitFor(find.text('River School'));
+    await j.back();
+    expect(j.router.routerDelegate.currentConfiguration.uri.path, '/browse');
+    expect(find.textContaining('Local source Manga'), findsWidgets);
+  });
+
   testWidgets('a series with Mihon\'s details.json shows under Local source '
       'with its title and status, and opens', (tester) async {
     final j = await Journey.start(tester);
@@ -121,4 +145,19 @@ void main() {
     await j.tapText('Broken json');
     await j.waitFor(find.text('Chapter 1'));
   });
+}
+
+class _FolderPicker extends FilePickerPlatform {
+  _FolderPicker(this.folder);
+  final String folder;
+
+  @override
+  Future<String?> getDirectoryPath({
+    String? dialogTitle,
+    String? initialDirectory,
+    AndroidOptions androidOptions = const AndroidOptions(),
+    WindowsOptions windowsOptions = const WindowsOptions(),
+    LinuxOptions linuxOptions = const LinuxOptions(),
+    WebOptions webOptions = const WebOptions(),
+  }) async => folder;
 }
